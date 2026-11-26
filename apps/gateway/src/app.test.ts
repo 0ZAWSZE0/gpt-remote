@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildGateway, type BuiltGateway } from "./app.js";
 import { SESSION_COOKIE, ensureBootstrapToken } from "./auth.js";
 import type { GatewayConfig } from "./config.js";
@@ -16,6 +16,35 @@ interface TestContext {
 }
 
 let context: TestContext;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function sessionHeader(token: string): { cookie: string } {
+  return { cookie: `${SESSION_COOKIE}=${token}` };
+}
+
+async function createOwnerSession(password = "correct-horse-battery"): Promise<string> {
+  const setup = await context.gateway.app.inject({
+    method: "POST",
+    url: "/api/setup",
+    payload: { token: context.bootstrapToken, password },
+  });
+  expect(setup.statusCode).toBe(200);
+  const token = setup.cookies.find((item) => item.name === SESSION_COOKIE)?.value;
+  if (!token) throw new Error("setup did not create a session");
+  return token;
+}
+
+async function createLoginSession(password = "correct-horse-battery"): Promise<string> {
+  const login = await context.gateway.app.inject({
+    method: "POST",
+    url: "/api/login",
+    payload: { password },
+  });
+  expect(login.statusCode).toBe(200);
+  const token = login.cookies.find((item) => item.name === SESSION_COOKIE)?.value;
+  if (!token) throw new Error("login did not create a session");
+  return token;
+}
 
 beforeEach(async () => {
   const directory = mkdtempSync(path.join(tmpdir(), "gpt-remote-gateway-"));
@@ -40,6 +69,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await context.gateway.app.close();
   context.database.sqlite.close();
   rmSync(context.directory, { recursive: true, force: true });
@@ -123,5 +153,138 @@ describe("Gateway owner authentication", () => {
       payload: { token: context.bootstrapToken, password: "second-password" },
     });
     expect(replay.statusCode).toBe(409);
+  });
+
+  it("logout revokes only the current Device session", async () => {
+    const firstDevice = await createOwnerSession();
+    const secondDevice = await createLoginSession();
+
+    const logout = await context.gateway.app.inject({
+      method: "POST",
+      url: "/api/logout",
+      headers: sessionHeader(firstDevice),
+    });
+    expect(logout.statusCode).toBe(200);
+    expect(logout.json()).toEqual({ ok: true });
+
+    const firstAfterLogout = await context.gateway.app.inject({
+      method: "GET",
+      url: "/api/me",
+      headers: sessionHeader(firstDevice),
+    });
+    expect(firstAfterLogout.json()).toEqual({ authenticated: false });
+
+    const firstHostsAfterLogout = await context.gateway.app.inject({
+      method: "GET",
+      url: "/api/hosts",
+      headers: sessionHeader(firstDevice),
+    });
+    expect(firstHostsAfterLogout.statusCode).toBe(401);
+
+    const secondStillActive = await context.gateway.app.inject({
+      method: "GET",
+      url: "/api/me",
+      headers: sessionHeader(secondDevice),
+    });
+    expect(secondStillActive.json()).toMatchObject({ authenticated: true });
+  });
+
+  it("logout-all revokes every Device session while allowing a fresh login", async () => {
+    const firstDevice = await createOwnerSession();
+    const secondDevice = await createLoginSession();
+
+    const logoutAll = await context.gateway.app.inject({
+      method: "POST",
+      url: "/api/logout-all",
+      headers: sessionHeader(secondDevice),
+    });
+    expect(logoutAll.statusCode).toBe(200);
+    expect(logoutAll.json()).toEqual({ ok: true });
+
+    for (const token of [firstDevice, secondDevice]) {
+      const me = await context.gateway.app.inject({
+        method: "GET",
+        url: "/api/me",
+        headers: sessionHeader(token),
+      });
+      expect(me.json()).toEqual({ authenticated: false });
+
+      const hosts = await context.gateway.app.inject({
+        method: "GET",
+        url: "/api/hosts",
+        headers: sessionHeader(token),
+      });
+      expect(hosts.statusCode).toBe(401);
+    }
+
+    const freshDevice = await createLoginSession();
+    const freshMe = await context.gateway.app.inject({
+      method: "GET",
+      url: "/api/me",
+      headers: sessionHeader(freshDevice),
+    });
+    expect(freshMe.json()).toMatchObject({ authenticated: true });
+  });
+
+  it("slides the session expiry and refreshes the cookie on authenticated use", async () => {
+    const setup = await context.gateway.app.inject({
+      method: "POST",
+      url: "/api/setup",
+      payload: { token: context.bootstrapToken, password: "correct-horse-battery" },
+    });
+    const token = setup.cookies.find((item) => item.name === SESSION_COOKIE)?.value;
+    if (!token) throw new Error("setup did not create a session");
+    const initialExpiresAt = setup.json<{ expiresAt: number }>().expiresAt;
+    const createdAt = initialExpiresAt - context.config.sessionDays * DAY_MS;
+    const activeAt = createdAt + 10 * DAY_MS;
+    vi.spyOn(Date, "now").mockReturnValue(activeAt);
+
+    const me = await context.gateway.app.inject({
+      method: "GET",
+      url: "/api/me",
+      headers: sessionHeader(token),
+    });
+    expect(me.json()).toMatchObject({
+      authenticated: true,
+      expiresAt: activeAt + context.config.sessionDays * DAY_MS,
+    });
+    const refreshedCookie = me.cookies.find((item) => item.name === SESSION_COOKIE);
+    expect(refreshedCookie?.maxAge).toBe(context.config.sessionDays * 24 * 60 * 60);
+  });
+
+  it("rejects an expired session without renewing it", async () => {
+    const setup = await context.gateway.app.inject({
+      method: "POST",
+      url: "/api/setup",
+      payload: { token: context.bootstrapToken, password: "correct-horse-battery" },
+    });
+    const token = setup.cookies.find((item) => item.name === SESSION_COOKIE)?.value;
+    if (!token) throw new Error("setup did not create a session");
+    const expiresAt = setup.json<{ expiresAt: number }>().expiresAt;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(expiresAt);
+
+    const expiredMe = await context.gateway.app.inject({
+      method: "GET",
+      url: "/api/me",
+      headers: sessionHeader(token),
+    });
+    expect(expiredMe.json()).toEqual({ authenticated: false });
+    expect(expiredMe.cookies.some((item) => item.name === SESSION_COOKIE)).toBe(false);
+
+    const expiredHosts = await context.gateway.app.inject({
+      method: "GET",
+      url: "/api/hosts",
+      headers: sessionHeader(token),
+    });
+    expect(expiredHosts.statusCode).toBe(401);
+
+    clock.mockReturnValue(expiresAt + DAY_MS);
+    const stillExpired = await context.gateway.app.inject({
+      method: "GET",
+      url: "/api/me",
+      headers: sessionHeader(token),
+    });
+    expect(stillExpired.json()).toEqual({ authenticated: false });
+    expect(stillExpired.cookies.some((item) => item.name === SESSION_COOKIE)).toBe(false);
   });
 });
