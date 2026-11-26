@@ -638,10 +638,14 @@ const artifacts = {
   [path.join(root, "dart/lib/operations_protocol.dart")]: dartSource,
 };
 
+function normalizeLineEndings(value) {
+  return value.replace(/\r\n/g, "\n");
+}
+
 let stale = false;
 for (const [file, expected] of Object.entries(artifacts)) {
   const actual = existsSync(file) ? readFileSync(file, "utf8") : "";
-  if (actual === expected) continue;
+  if (normalizeLineEndings(actual) === normalizeLineEndings(expected)) continue;
 
   stale = true;
   if (!check) {

@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
@@ -116,5 +125,41 @@ test("generated Rust and Dart DTOs track the contract", () => {
     assert.match(source, /protocol_?[Mm]ajor/);
     assert.match(source, /instance_?[Ii]d/);
     assert.match(source, /started_?[Aa]t/);
+  }
+});
+
+test("generator check accepts Windows checkout line endings", () => {
+  const fixture = mkdtempSync(path.join(tmpdir(), "operations-protocol-"));
+  try {
+    const fixtureFiles = [
+      "scripts/generate.mjs",
+      "openapi.json",
+      "websocket.schema.json",
+      "generated/rust/operations_contract.rs",
+      "dart/lib/operations_protocol.dart",
+    ];
+    for (const relativePath of fixtureFiles) {
+      const destination = path.join(fixture, relativePath);
+      mkdirSync(path.dirname(destination), { recursive: true });
+      cpSync(path.join(root, relativePath), destination);
+    }
+
+    for (const relativePath of [
+      "generated/rust/operations_contract.rs",
+      "dart/lib/operations_protocol.dart",
+    ]) {
+      const fixturePath = path.join(fixture, relativePath);
+      const crlf = readFileSync(fixturePath, "utf8").replace(/\r?\n/g, "\r\n");
+      writeFileSync(fixturePath, crlf, "utf8");
+    }
+
+    const result = spawnSync(
+      process.execPath,
+      ["scripts/generate.mjs", "--check"],
+      { cwd: fixture, encoding: "utf8", windowsHide: true }
+    );
+    assert.equal(result.status, 0, result.stderr);
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
   }
 });
