@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::{broadcast, mpsc, oneshot, Mutex};
+use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 use tokio::time::{Duration, timeout};
 use tracing::{debug, error, info, warn};
 
@@ -58,11 +58,19 @@ impl AppServer {
             .kill_on_drop(true);
         let mut child = command.spawn().context("spawn codex app-server")?;
         let stdin = child.stdin.take().context("app-server stdin unavailable")?;
-        let stdout = child.stdout.take().context("app-server stdout unavailable")?;
-        let stderr = child.stderr.take().context("app-server stderr unavailable")?;
+        let stdout = child
+            .stdout
+            .take()
+            .context("app-server stdout unavailable")?;
+        let stderr = child
+            .stderr
+            .take()
+            .context("app-server stderr unavailable")?;
 
         let (writer_tx, mut writer_rx) = mpsc::channel::<Value>(512);
-        let pending = Arc::new(Mutex::new(HashMap::<u64, oneshot::Sender<PendingResult>>::new()));
+        let pending = Arc::new(Mutex::new(
+            HashMap::<u64, oneshot::Sender<PendingResult>>::new(),
+        ));
         let server_request_ids = Arc::new(Mutex::new(HashMap::<String, Value>::new()));
         let (event_tx, _) = broadcast::channel::<AppEvent>(4096);
 
@@ -128,7 +136,10 @@ impl AppServer {
                                         let rpc_error = parse_rpc_error(error);
                                         let _ = sender.send(Err(rpc_error));
                                     } else {
-                                        let _ = sender.send(Ok(message.get("result").cloned().unwrap_or(Value::Null)));
+                                        let _ = sender.send(Ok(message
+                                            .get("result")
+                                            .cloned()
+                                            .unwrap_or(Value::Null)));
                                     }
                                 }
                             }
@@ -212,7 +223,11 @@ impl AppServer {
             .map_err(|_| anyhow!("app-server writer is closed"))?;
         match timeout(wait, receiver).await {
             Ok(Ok(Ok(result))) => Ok(result),
-            Ok(Ok(Err(error))) => Err(anyhow!("app-server error {}: {}", error.code, error.message)),
+            Ok(Ok(Err(error))) => Err(anyhow!(
+                "app-server error {}: {}",
+                error.code,
+                error.message
+            )),
             Ok(Err(_)) => Err(anyhow!("app-server response channel closed")),
             Err(_) => {
                 self.pending.lock().await.remove(&id);
@@ -295,15 +310,15 @@ fn parse_rpc_error(value: &Value) -> RpcError {
 fn build_command(codex_command: &str, subcommand: &str) -> Command {
     #[cfg(windows)]
     {
-        let ends_with_exe = codex_command.to_ascii_lowercase().ends_with(".exe");
-        if ends_with_exe {
+        if codex_command.to_ascii_lowercase().ends_with(".exe") {
             let mut command = Command::new(codex_command);
             command.arg(subcommand);
-            return command;
+            command
+        } else {
+            let mut command = Command::new("cmd.exe");
+            command.args(["/C", codex_command, subcommand]);
+            command
         }
-        let mut command = Command::new("cmd.exe");
-        command.args(["/C", codex_command, subcommand]);
-        return command;
     }
     #[cfg(not(windows))]
     {
@@ -312,4 +327,3 @@ fn build_command(codex_command: &str, subcommand: &str) -> Command {
         command
     }
 }
-
