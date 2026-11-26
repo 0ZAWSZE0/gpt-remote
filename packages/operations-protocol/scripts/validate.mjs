@@ -34,6 +34,8 @@ const requiredServicePaths = [
   "/v1/services",
   "/v1/services/{id}",
   "/v1/events",
+  "/v1/health",
+  "/v1/app-server",
 ];
 for (const route of requiredServicePaths) {
   assert(openapi.paths[route]?.get, `${route} GET operation is required`);
@@ -99,10 +101,17 @@ const expectedEnums = {
   HealthState: ["healthy", "unhealthy", "unknown"],
   DesiredState: ["running", "stopped"],
   GatewayConnectivity: ["connected", "disconnected", "unknown"],
+  AppServerInitializationState: [
+    "not-started",
+    "initializing",
+    "initialized",
+    "failed",
+  ],
   StackSummary: ["healthy", "degraded", "unhealthy", "stopped", "unknown"],
   FailureCategory: [
     "gateway_unreachable",
     "gateway_invalid_response",
+    "host_agent_invalid_response",
     "host_agent_unreachable",
     "host_agent_gateway_disconnected",
     "codex_cli_missing",
@@ -155,6 +164,7 @@ for (const field of [
   "desiredState",
   "gatewayConnectivity",
   "failureCategory",
+  "initializationState",
   "instanceKind",
   "healthEvidence",
   "instanceId",
@@ -167,6 +177,35 @@ for (const field of [
     `ServiceObservation missing ${field}`
   );
 }
+
+for (const route of ["/v1/health", "/v1/app-server"]) {
+  const operation = openapi.paths[route]?.get;
+  assert(operation, `${route} GET operation is required`);
+  assert(
+    operation.security?.some((entry) => Array.isArray(entry.bearerAuth)),
+    `${route} must require bearerAuth`
+  );
+}
+
+for (const name of ["HostAgentHealth", "AppServerObservation"]) {
+  const schema = openapi.components?.schemas?.[name];
+  assert(schema?.type === "object", `${name} must be an object schema`);
+  assert(
+    schema.additionalProperties === false,
+    `${name} must reject unknown fields`
+  );
+}
+assert(
+  openapi.components.schemas.HostAgentHealth.properties.service.const ===
+    "gpt-remote-host-agent",
+  "Host Agent management identity is not frozen"
+);
+assert(
+  openapi.components.schemas.AppServerObservation.required.includes(
+    "initializationState"
+  ),
+  "App-server observations must report initialization state"
+);
 
 assert(
   JSON.stringify(websocket.properties?.type?.enum) ===

@@ -1,5 +1,5 @@
 use crate::config::SupervisorConfig;
-use crate::operations_contract::{RestartPolicy, ServiceId};
+use crate::operations_contract::{HOST_AGENT_SERVICE_IDENTITY, RestartPolicy, ServiceId};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -14,6 +14,7 @@ pub struct ServiceDefinition {
     pub restart_policy: RestartPolicy,
     pub launch: LaunchSpec,
     pub health: HealthCheckSpec,
+    pub management: Option<ManagementEndpointSpec>,
 }
 
 #[derive(Clone, Debug)]
@@ -21,6 +22,14 @@ pub struct LaunchSpec {
     pub program: PathBuf,
     pub arguments: Vec<OsString>,
     pub environment: Vec<(OsString, OsString)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ManagementEndpointSpec {
+    pub health_url: String,
+    pub app_server_url: String,
+    pub token: String,
+    pub expected_service: String,
 }
 
 #[derive(Clone, Debug)]
@@ -71,6 +80,90 @@ impl ServiceDefinition {
                 timeout: config.health.timeout,
                 stale_after: config.health.stale_after,
             },
+            management: None,
+        }
+    }
+
+    pub fn host_agent(
+        config: &SupervisorConfig,
+        management_port: u16,
+        management_token: &str,
+    ) -> Self {
+        let host_agent = &config.host_agent;
+        let gateway_url = format!("ws://127.0.0.1:{}/ws/host", config.gateway.port);
+        let mut environment = vec![
+            (
+                OsString::from("GPT_REMOTE_GATEWAY_URL"),
+                OsString::from(gateway_url),
+            ),
+            (
+                OsString::from("GPT_REMOTE_AGENT_DATA_DIR"),
+                host_agent.data_dir.clone().into_os_string(),
+            ),
+            (
+                OsString::from("GPT_REMOTE_CODEX_PATH"),
+                host_agent.codex_path.clone().into_os_string(),
+            ),
+            (
+                OsString::from("GPT_REMOTE_MANAGEMENT_PORT"),
+                OsString::from(management_port.to_string()),
+            ),
+            (
+                OsString::from("GPT_REMOTE_MANAGEMENT_TOKEN"),
+                OsString::from(management_token),
+            ),
+        ];
+        if let Some(display_name) = &host_agent.display_name {
+            environment.push((
+                OsString::from("GPT_REMOTE_HOST_NAME"),
+                OsString::from(display_name),
+            ));
+        }
+        Self {
+            service_id: ServiceId::HostAgent,
+            parent_service_id: None,
+            restart_policy: RestartPolicy { automatic: true },
+            launch: LaunchSpec {
+                program: host_agent.program.clone(),
+                arguments: host_agent.arguments.clone(),
+                environment,
+            },
+            health: HealthCheckSpec {
+                url: format!("http://127.0.0.1:{management_port}/v1/health"),
+                expected_service: HOST_AGENT_SERVICE_IDENTITY.to_string(),
+                startup_interval: config.health.startup_interval,
+                interval: config.health.interval,
+                timeout: config.health.timeout,
+                stale_after: config.health.stale_after,
+            },
+            management: Some(ManagementEndpointSpec {
+                health_url: format!("http://127.0.0.1:{management_port}/v1/health"),
+                app_server_url: format!("http://127.0.0.1:{management_port}/v1/app-server"),
+                token: management_token.to_string(),
+                expected_service: HOST_AGENT_SERVICE_IDENTITY.to_string(),
+            }),
+        }
+    }
+
+    pub fn observed_app_server() -> Self {
+        Self {
+            service_id: ServiceId::CodexAppServer,
+            parent_service_id: Some(ServiceId::HostAgent),
+            restart_policy: RestartPolicy { automatic: false },
+            launch: LaunchSpec {
+                program: PathBuf::new(),
+                arguments: Vec::new(),
+                environment: Vec::new(),
+            },
+            health: HealthCheckSpec {
+                url: String::new(),
+                expected_service: String::new(),
+                startup_interval: Duration::from_secs(1),
+                interval: Duration::from_secs(1),
+                timeout: Duration::from_secs(1),
+                stale_after: Duration::from_secs(1),
+            },
+            management: None,
         }
     }
 

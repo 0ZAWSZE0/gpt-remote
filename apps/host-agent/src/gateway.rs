@@ -1,5 +1,8 @@
-use crate::app_server::{AppEvent, AppServer, RpcError};
+use crate::app_server::{AppEvent, RpcError};
+use crate::app_server_manager::AppServerManager;
 use crate::config::AgentConfig;
+use crate::connectivity::GatewayConnectivityState;
+use crate::operations_contract::GatewayConnectivity;
 use crate::state::AgentIdentity;
 use anyhow::{Context, Result, anyhow};
 use futures_util::{SinkExt, StreamExt};
@@ -17,11 +20,12 @@ const RPC_WAIT: Duration = Duration::from_secs(120);
 pub async fn run(
     config: AgentConfig,
     identity: Arc<Mutex<AgentIdentity>>,
-    app_server: Arc<AppServer>,
+    app_server: Arc<AppServerManager>,
+    connectivity: GatewayConnectivityState,
 ) -> Result<()> {
     let mut backoff = Duration::from_secs(1);
     loop {
-        match connect_once(&config, &identity, &app_server).await {
+        match connect_once(&config, &identity, &app_server, &connectivity).await {
             Ok(()) => {
                 backoff = Duration::from_secs(1);
                 warn!("gateway connection closed; reconnecting");
@@ -30,6 +34,7 @@ pub async fn run(
                 warn!(%error, "gateway connection failed");
             }
         }
+        connectivity.set(GatewayConnectivity::Disconnected);
         sleep(backoff).await;
         backoff = std::cmp::min(backoff.saturating_mul(2), Duration::from_secs(30));
     }
@@ -38,7 +43,8 @@ pub async fn run(
 async fn connect_once(
     config: &AgentConfig,
     identity: &Arc<Mutex<AgentIdentity>>,
-    app_server: &Arc<AppServer>,
+    app_server: &Arc<AppServerManager>,
+    connectivity: &GatewayConnectivityState,
 ) -> Result<()> {
     info!(url = %config.gateway_url, "connecting to Gateway");
     let (websocket, _) = connect_async(&config.gateway_url)
@@ -124,6 +130,7 @@ async fn connect_once(
                     }
                     "auth.ok" => {
                         authenticated = true;
+                        connectivity.set(GatewayConnectivity::Connected);
                         if !identity.lock().await.enrolled() {
                             identity.lock().await.mark_enrolled()?;
                         }
@@ -136,7 +143,14 @@ async fn connect_once(
                         let app_server = Arc::clone(app_server);
                         let outbound_tx = outbound_tx.clone();
                         tokio::spawn(async move {
-                            let result = app_server.request_result(&method, params, RPC_WAIT).await;
+                            let result = match app_server.server() {
+                                Some(server) => server.request_result(&method, params, RPC_WAIT).await,
+                                None => Err(RpcError {
+                                    code: -32001,
+                                    message: "nested Codex app-server is not available".to_string(),
+                                    data: None,
+                                }),
+                            };
                             let response = match result {
                                 Ok(value) => json!({"type": "rpc.response", "id": request_id, "result": value}),
                                 Err(error) => json!({"type": "rpc.response", "id": request_id, "error": error}),
@@ -148,7 +162,11 @@ async fn connect_once(
                         let request_id = value.get("id").and_then(Value::as_str).unwrap_or_default();
                         let result = value.get("result").cloned();
                         let error = value.get("error").and_then(|raw| serde_json::from_value::<RpcError>(raw.clone()).ok());
-                        if let Err(send_error) = app_server.send_server_response(request_id, result, error).await {
+                        let Some(server) = app_server.server() else {
+                            warn!("ignored approval response because the nested app-server is unavailable");
+                            continue;
+                        };
+                        if let Err(send_error) = server.send_server_response(request_id, result, error).await {
                             warn!(%send_error, "failed to send approval response to app-server");
                         }
                     }
@@ -182,13 +200,14 @@ async fn connect_once(
                         send_json(&outbound_tx, json!({"type": "server.request", "id": id, "method": method, "params": params})).await?;
                     }
                     Ok(AppEvent::Exited { status }) => {
-                        return Err(anyhow!("app-server exited: {status}"));
+                        warn!(status, "nested app-server exited; Gateway connectivity remains active");
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                         error!(skipped, "app-server event subscriber lagged");
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                        return Err(anyhow!("app-server event stream closed"));
+                        warn!("app-server event stream closed; Gateway RPC relay is unavailable");
+                        tokio::time::sleep(Duration::from_secs(1)).await;
                     }
                 }
             }
@@ -197,6 +216,7 @@ async fn connect_once(
 
     drop(outbound_tx);
     let _ = writer.await;
+    connectivity.set(GatewayConnectivity::Disconnected);
     Ok(())
 }
 
@@ -214,4 +234,19 @@ fn capabilities() -> Vec<&'static str> {
         "event.stream",
         "lease",
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::capabilities;
+
+    #[test]
+    fn gateway_capabilities_do_not_expose_management_routes() {
+        let capabilities = capabilities();
+        assert!(!capabilities.iter().any(|capability| {
+            capability.contains("management")
+                || capability.contains("app-server.operation")
+                || capability.contains("health")
+        }));
+    }
 }

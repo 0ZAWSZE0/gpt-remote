@@ -124,6 +124,15 @@ describe("Gateway health identity", () => {
   });
 });
 
+describe("Gateway management boundary", () => {
+  it("does not expose Host Agent management routes", async () => {
+    for (const url of ["/v1/health", "/v1/app-server"]) {
+      const response = await context.gateway.app.inject({ method: "GET", url });
+      expect(response.statusCode).toBe(404);
+    }
+  });
+});
+
 describe("Gateway owner authentication", () => {
   it("reports signed-out state without an HTTP error", async () => {
     const response = await context.gateway.app.inject({

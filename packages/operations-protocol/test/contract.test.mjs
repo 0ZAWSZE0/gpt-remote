@@ -69,6 +69,34 @@ test("contract exposes the Gateway observation and ordered event stream seams", 
   assert.equal(schemas.ServiceTreeSnapshot.additionalProperties, false);
   assert.equal(schemas.ServiceEvent.additionalProperties, false);
 });
+test("contract exposes the Supervisor-only Host Agent management seams", () => {
+  const openapi = readJson("openapi.json");
+  const schemas = openapi.components.schemas;
+  const health = openapi.paths["/v1/health"].get;
+  const appServer = openapi.paths["/v1/app-server"].get;
+
+  assert.deepEqual(health.security, [{ bearerAuth: [] }]);
+  assert.deepEqual(appServer.security, [{ bearerAuth: [] }]);
+  assert.equal(
+    schemas.HostAgentHealth.properties.service.const,
+    "gpt-remote-host-agent"
+  );
+  assert.ok(schemas.HostAgentHealth.required.includes("gatewayConnectivity"));
+  assert.deepEqual(schemas.AppServerInitializationState.enum, [
+    "not-started",
+    "initializing",
+    "initialized",
+    "failed",
+  ]);
+  assert.ok(
+    schemas.AppServerObservation.required.includes("initializationState")
+  );
+  assert.ok(
+    schemas.ServiceObservation.required.includes("initializationState")
+  );
+  assert.equal(schemas.HostAgentHealth.additionalProperties, false);
+  assert.equal(schemas.AppServerObservation.additionalProperties, false);
+});
 test("websocket envelope is versioned and sequence ordered", () => {
   const schema = readJson("websocket.schema.json");
 
@@ -108,6 +136,9 @@ test("contract freezes shared service, state, and operation vocabulary", () => {
   ]);
   assert.ok(schemas.FailureCategory.enum.includes("codex_not_authenticated"));
   assert.ok(schemas.FailureCategory.enum.includes("insufficient_privileges"));
+  assert.ok(
+    schemas.FailureCategory.enum.includes("host_agent_invalid_response")
+  );
   assert.ok(schemas.OperationAction.enum.includes("force-stop"));
   assert.ok(schemas.OperationStatus.enum.includes("waiting-for-user-choice"));
   assert.ok(schemas.ServiceObservation.required.includes("lifecycleState"));
@@ -125,6 +156,7 @@ test("generated language artifacts include the frozen service vocabulary", () =>
     "HealthState",
     "DesiredState",
     "GatewayConnectivity",
+    "AppServerInitializationState",
     "FailureCategory",
     "OperationAction",
     "OperationStatus",
@@ -137,6 +169,10 @@ test("generated language artifacts include the frozen service vocabulary", () =>
   assert.match(dart, /class ServiceObservation/);
   assert.match(rust, /pub struct ServiceOperation/);
   assert.match(dart, /class ServiceOperation/);
+  assert.match(rust, /pub struct HostAgentHealth/);
+  assert.match(dart, /class HostAgentHealth/);
+  assert.match(rust, /pub struct AppServerObservation/);
+  assert.match(dart, /class AppServerObservation/);
 });
 
 test("generated Rust and Dart DTOs track the contract", () => {

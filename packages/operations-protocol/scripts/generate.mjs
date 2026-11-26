@@ -24,6 +24,7 @@ const enumNames = [
   "HealthState",
   "DesiredState",
   "GatewayConnectivity",
+  "AppServerInitializationState",
   "StackSummary",
   "FailureCategory",
   "InstanceKind",
@@ -92,6 +93,9 @@ pub const SESSION_PATH: &str = "/v1/session";
 pub const SERVICES_PATH: &str = "/v1/services";
 pub const SERVICE_PATH_PREFIX: &str = "/v1/services/";
 pub const EVENTS_PATH: &str = "/v1/events";
+pub const HOST_AGENT_HEALTH_PATH: &str = "/v1/health";
+pub const HOST_AGENT_APP_SERVER_PATH: &str = "/v1/app-server";
+pub const HOST_AGENT_SERVICE_IDENTITY: &str = "gpt-remote-host-agent";
 pub const ERROR_CODES: &[&str] = &[
 ${errorCodes.map((code) => `    ${JSON.stringify(code)},`).join("\n")}
 ];
@@ -154,6 +158,33 @@ pub struct HealthEvidence {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostAgentHealth {
+    pub protocol_version: String,
+    pub protocol_major: u16,
+    pub service: String,
+    pub instance_id: String,
+    pub agent_version: String,
+    pub gateway_connectivity: GatewayConnectivity,
+    pub checked_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AppServerObservation {
+    pub protocol_version: String,
+    pub protocol_major: u16,
+    pub initialization_state: AppServerInitializationState,
+    pub lifecycle_state: LifecycleState,
+    pub health_state: HealthState,
+    pub failure_category: Option<FailureCategory>,
+    pub instance_id: Option<String>,
+    pub user_agent: Option<String>,
+    pub server_capabilities: Option<serde_json::Value>,
+    pub checked_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ServiceObservation {
     pub service_id: ServiceId,
     pub parent_service_id: Option<ServiceId>,
@@ -162,6 +193,7 @@ pub struct ServiceObservation {
     pub desired_state: DesiredState,
     pub gateway_connectivity: Option<GatewayConnectivity>,
     pub failure_category: Option<FailureCategory>,
+    pub initialization_state: Option<AppServerInitializationState>,
     pub instance_kind: Option<InstanceKind>,
     pub instance_id: Option<String>,
     pub health_evidence: Option<HealthEvidence>,
@@ -244,6 +276,9 @@ const String operationsSessionPath = '/v1/session';
 const String operationsServicesPath = '/v1/services';
 const String operationsServicePathPrefix = '/v1/services/';
 const String operationsEventsPath = '/v1/events';
+const String hostAgentHealthPath = '/v1/health';
+const String hostAgentAppServerPath = '/v1/app-server';
+const String hostAgentServiceIdentity = 'gpt-remote-host-agent';
 const List<String> operationsErrorCodes = <String>[
 ${errorCodes.map((code) => `  ${JSON.stringify(code)},`).join("\n")}
 ];
@@ -412,6 +447,133 @@ class HealthEvidence {
   };
 }
 
+class HostAgentHealth {
+  const HostAgentHealth({
+    required this.protocolVersion,
+    required this.protocolMajor,
+    required this.service,
+    required this.instanceId,
+    required this.agentVersion,
+    required this.gatewayConnectivity,
+    required this.checkedAt,
+  });
+
+  factory HostAgentHealth.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'protocolVersion',
+      'protocolMajor',
+      'service',
+      'instanceId',
+      'agentVersion',
+      'gatewayConnectivity',
+      'checkedAt',
+    });
+    return HostAgentHealth(
+      protocolVersion: _requiredString(json, 'protocolVersion'),
+      protocolMajor: _requiredInt(json, 'protocolMajor'),
+      service: _requiredString(json, 'service'),
+      instanceId: _requiredString(json, 'instanceId'),
+      agentVersion: _requiredString(json, 'agentVersion'),
+      gatewayConnectivity: GatewayConnectivity.fromJson(
+        _requiredValue(json, 'gatewayConnectivity'),
+      ),
+      checkedAt: _requiredString(json, 'checkedAt'),
+    );
+  }
+
+  final String protocolVersion;
+  final int protocolMajor;
+  final String service;
+  final String instanceId;
+  final String agentVersion;
+  final GatewayConnectivity gatewayConnectivity;
+  final String checkedAt;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'protocolVersion': protocolVersion,
+    'protocolMajor': protocolMajor,
+    'service': service,
+    'instanceId': instanceId,
+    'agentVersion': agentVersion,
+    'gatewayConnectivity': gatewayConnectivity.wireValue,
+    'checkedAt': checkedAt,
+  };
+}
+
+class AppServerObservation {
+  const AppServerObservation({
+    required this.protocolVersion,
+    required this.protocolMajor,
+    required this.initializationState,
+    required this.lifecycleState,
+    required this.healthState,
+    required this.failureCategory,
+    required this.instanceId,
+    required this.userAgent,
+    required this.serverCapabilities,
+    required this.checkedAt,
+  });
+
+  factory AppServerObservation.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'protocolVersion',
+      'protocolMajor',
+      'initializationState',
+      'lifecycleState',
+      'healthState',
+      'failureCategory',
+      'instanceId',
+      'userAgent',
+      'serverCapabilities',
+      'checkedAt',
+    });
+    return AppServerObservation(
+      protocolVersion: _requiredString(json, 'protocolVersion'),
+      protocolMajor: _requiredInt(json, 'protocolMajor'),
+      initializationState: AppServerInitializationState.fromJson(
+        _requiredValue(json, 'initializationState'),
+      ),
+      lifecycleState: LifecycleState.fromJson(
+        _requiredValue(json, 'lifecycleState'),
+      ),
+      healthState: HealthState.fromJson(_requiredValue(json, 'healthState')),
+      failureCategory: _nullableValue(
+        json,
+        'failureCategory',
+        FailureCategory.fromJson,
+      ),
+      instanceId: _nullableString(json, 'instanceId'),
+      userAgent: _nullableString(json, 'userAgent'),
+      serverCapabilities: _nullableMap(json, 'serverCapabilities'),
+      checkedAt: _requiredString(json, 'checkedAt'),
+    );
+  }
+
+  final String protocolVersion;
+  final int protocolMajor;
+  final AppServerInitializationState initializationState;
+  final LifecycleState lifecycleState;
+  final HealthState healthState;
+  final FailureCategory? failureCategory;
+  final String? instanceId;
+  final String? userAgent;
+  final Map<String, dynamic>? serverCapabilities;
+  final String checkedAt;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'protocolVersion': protocolVersion,
+    'protocolMajor': protocolMajor,
+    'initializationState': initializationState.wireValue,
+    'lifecycleState': lifecycleState.wireValue,
+    'healthState': healthState.wireValue,
+    'failureCategory': failureCategory?.wireValue,
+    'instanceId': instanceId,
+    'userAgent': userAgent,
+    'serverCapabilities': serverCapabilities,
+    'checkedAt': checkedAt,
+  };
+}
+
 class ServiceObservation {
   const ServiceObservation({
     required this.serviceId,
@@ -421,6 +583,7 @@ class ServiceObservation {
     required this.desiredState,
     required this.gatewayConnectivity,
     required this.failureCategory,
+    required this.initializationState,
     required this.instanceKind,
     required this.instanceId,
     required this.healthEvidence,
@@ -438,6 +601,7 @@ class ServiceObservation {
       'desiredState',
       'gatewayConnectivity',
       'failureCategory',
+      'initializationState',
       'instanceKind',
       'instanceId',
       'healthEvidence',
@@ -467,6 +631,11 @@ class ServiceObservation {
         'failureCategory',
         FailureCategory.fromJson,
       ),
+      initializationState: _nullableValue(
+        json,
+        'initializationState',
+        AppServerInitializationState.fromJson,
+      ),
       instanceKind: _nullableValue(
         json,
         'instanceKind',
@@ -494,6 +663,7 @@ class ServiceObservation {
   final DesiredState desiredState;
   final GatewayConnectivity? gatewayConnectivity;
   final FailureCategory? failureCategory;
+  final AppServerInitializationState? initializationState;
   final InstanceKind? instanceKind;
   final String? instanceId;
   final HealthEvidence? healthEvidence;
@@ -509,6 +679,7 @@ class ServiceObservation {
     'desiredState': desiredState.wireValue,
     'gatewayConnectivity': gatewayConnectivity?.wireValue,
     'failureCategory': failureCategory?.wireValue,
+    'initializationState': initializationState?.wireValue,
     'instanceKind': instanceKind?.wireValue,
     'instanceId': instanceId,
     'healthEvidence': healthEvidence?.toJson(),
@@ -823,6 +994,13 @@ List<dynamic> _requiredList(Map<String, dynamic> json, String key) {
     throw FormatException('Missing or invalid list field: ' + key);
   }
   return value;
+}
+
+Map<String, dynamic>? _nullableMap(Map<String, dynamic> json, String key) {
+  final Object? value = _requiredValue(json, key);
+  if (value == null) return null;
+  if (value is Map<String, dynamic>) return value;
+  throw FormatException('Missing or invalid nullable object field: ' + key);
 }
 
 Map<String, dynamic> _requiredMap(Map<String, dynamic> json, String key) {
