@@ -8,6 +8,7 @@ pub const PROTOCOL_MAJOR_HEADER: &str = "x-operations-protocol-major";
 pub const SESSION_PATH: &str = "/v1/session";
 pub const SERVICES_PATH: &str = "/v1/services";
 pub const SERVICE_PATH_PREFIX: &str = "/v1/services/";
+pub const OPERATION_PATH_PREFIX: &str = "/v1/operations/";
 pub const EVENTS_PATH: &str = "/v1/events";
 pub const HOST_AGENT_HEALTH_PATH: &str = "/v1/health";
 pub const HOST_AGENT_APP_SERVER_PATH: &str = "/v1/app-server";
@@ -185,6 +186,20 @@ pub enum OperationStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum AuditSeverity {
+    #[serde(rename = "high")]
+    High,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum AuditOutcome {
+    #[serde(rename = "succeeded")]
+    Succeeded,
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EventType {
     #[serde(rename = "snapshot")]
     Snapshot,
@@ -200,6 +215,8 @@ pub enum EventType {
     Notification,
     #[serde(rename = "network.readiness")]
     NetworkReadiness,
+    #[serde(rename = "audit.entry")]
+    AuditEntry,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -394,6 +411,29 @@ pub struct ServiceOperation {
     pub message: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceOperationRequest {
+    pub client_operation_id: String,
+    pub action: OperationAction,
+    pub confirmation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuditEntry {
+    pub id: String,
+    pub sequence: u64,
+    pub service_id: ServiceId,
+    pub operation_id: String,
+    pub client_operation_id: String,
+    pub action: OperationAction,
+    pub severity: AuditSeverity,
+    pub outcome: AuditOutcome,
+    pub occurred_at: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]

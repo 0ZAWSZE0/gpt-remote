@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../session/supervisor_connector.dart';
 import '../../session/supervisor_observation_client.dart';
+import '../../session/supervisor_operation_client.dart';
 import '../services/operations_overview.dart';
 import 'connection_controller.dart';
 
@@ -10,10 +11,12 @@ final class ConnectionPage extends StatefulWidget {
     super.key,
     required this.connector,
     required this.observationClientFactory,
+    required this.operationClientFactory,
   });
 
   final SupervisorConnector connector;
   final SupervisorObservationClientFactory observationClientFactory;
+  final SupervisorOperationClientFactory operationClientFactory;
 
   @override
   State<ConnectionPage> createState() => _ConnectionPageState();
@@ -55,6 +58,7 @@ final class _ConnectionPageState extends State<ConnectionPage> {
             ? OperationsOverviewPage(
                 session: connected,
                 observationClientFactory: widget.observationClientFactory,
+                operationClientFactory: widget.operationClientFactory,
               )
             : LayoutBuilder(
                 builder: (context, constraints) {

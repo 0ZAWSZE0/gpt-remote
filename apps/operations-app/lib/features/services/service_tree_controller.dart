@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:operations_protocol/operations_protocol.dart';
 
 import '../../session/supervisor_connector.dart';
 import '../../session/supervisor_observation_client.dart';
+import '../../session/supervisor_operation_client.dart';
 
 enum ServiceTreePhase { loading, ready, failed }
 
@@ -12,19 +14,32 @@ final class ServiceTreeController extends ChangeNotifier {
   ServiceTreeController({
     required ConnectedSupervisorSession session,
     required SupervisorObservationClientFactory clientFactory,
-  }) : _client = clientFactory(session);
+    required SupervisorOperationClientFactory operationClientFactory,
+  }) : _client = clientFactory(session),
+       _operationClient = operationClientFactory(session);
 
   final SupervisorObservationClient _client;
+  final SupervisorOperationClient _operationClient;
   StreamSubscription<EventEnvelope>? _subscription;
   ServiceTreeSnapshot? _snapshot;
   ServiceTreePhase _phase = ServiceTreePhase.loading;
   String? _error;
   int? _lastSequence;
   bool _disposed = false;
+  bool _submitting = false;
+  ServiceOperation? _activeOperation;
+  ServiceOperation? _lastOperation;
+  String? _controlError;
+  _PendingSubmission? _pendingSubmission;
 
   ServiceTreeSnapshot? get snapshot => _snapshot;
   ServiceTreePhase get phase => _phase;
   String? get error => _error;
+  bool get submitting => _submitting;
+  ServiceOperation? get activeOperation => _activeOperation;
+  ServiceOperation? get lastOperation => _lastOperation;
+  String? get controlError => _controlError;
+  bool get canRetrySubmission => _pendingSubmission != null;
 
   void start() {
     _listen();
@@ -73,10 +88,17 @@ final class ServiceTreeController extends ChangeNotifier {
           final observation = ServiceObservation.fromJson(envelope.payload);
           _replaceObservation(observation);
         case EventType.operation:
+          final operation = ServiceOperation.fromJson(envelope.payload);
+          _activeOperation = operation;
+          if (_isTerminal(operation.status)) {
+            _activeOperation = null;
+            _lastOperation = operation;
+          }
         case EventType.serviceEvent:
         case EventType.logExcerpt:
         case EventType.notification:
         case EventType.networkReadiness:
+        case EventType.auditEntry:
           break;
       }
       _phase = _snapshot == null
@@ -112,6 +134,57 @@ final class ServiceTreeController extends ChangeNotifier {
     );
   }
 
+  Future<void> submitOperation(
+    ServiceId serviceId,
+    OperationAction action, {
+    String? confirmation,
+  }) async {
+    if (_submitting) return;
+    final clientOperationId = _newClientOperationId(serviceId, action);
+    await _submit(
+      _PendingSubmission(
+        serviceId: serviceId,
+        action: action,
+        confirmation: confirmation,
+        clientOperationId: clientOperationId,
+      ),
+    );
+  }
+
+  Future<void> retryLastSubmission() async {
+    final pending = _pendingSubmission;
+    if (pending == null || _submitting) return;
+    await _submit(pending);
+  }
+
+  Future<void> _submit(_PendingSubmission pending) async {
+    _submitting = true;
+    _controlError = null;
+    _lastOperation = null;
+    _pendingSubmission = pending;
+    _notify();
+    try {
+      final operation = await _operationClient.submit(
+        serviceId: pending.serviceId,
+        action: pending.action,
+        clientOperationId: pending.clientOperationId,
+        confirmation: pending.confirmation,
+      );
+      _activeOperation = operation;
+      _lastOperation = null;
+      _pendingSubmission = null;
+    } on SupervisorOperationException catch (error) {
+      _controlError = error.remediation == null
+          ? '${error.code}：${error.message}'
+          : '${error.code}：${error.message} ${error.remediation}';
+    } on Object catch (error) {
+      _controlError = 'operation_failed：$error';
+    } finally {
+      _submitting = false;
+      _notify();
+    }
+  }
+
   void _onError(Object error) {
     if (_disposed) return;
     _phase = ServiceTreePhase.failed;
@@ -134,6 +207,36 @@ final class ServiceTreeController extends ChangeNotifier {
     unawaited(_subscription?.cancel());
     super.dispose();
   }
+}
+
+bool _isTerminal(OperationStatus status) => switch (status) {
+  OperationStatus.succeeded ||
+  OperationStatus.failed ||
+  OperationStatus.cancelled ||
+  OperationStatus.stopTimedOut => true,
+  OperationStatus.queued ||
+  OperationStatus.running ||
+  OperationStatus.waitingForUserChoice => false,
+};
+
+String _newClientOperationId(ServiceId serviceId, OperationAction action) {
+  final random = Random.secure().nextInt(1 << 32).toRadixString(16);
+  final micros = DateTime.now().microsecondsSinceEpoch;
+  return 'flutter-${serviceId.wireValue}-${action.wireValue}-$micros-$random';
+}
+
+final class _PendingSubmission {
+  const _PendingSubmission({
+    required this.serviceId,
+    required this.action,
+    required this.confirmation,
+    required this.clientOperationId,
+  });
+
+  final ServiceId serviceId;
+  final OperationAction action;
+  final String? confirmation;
+  final String clientOperationId;
 }
 
 StackSummary _deriveSummary(List<ServiceObservation> services) {

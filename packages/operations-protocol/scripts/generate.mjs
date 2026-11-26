@@ -30,6 +30,8 @@ const enumNames = [
   "InstanceKind",
   "OperationAction",
   "OperationStatus",
+  "AuditSeverity",
+  "AuditOutcome",
   "EventType",
   "ServiceEventKind",
   "EventSeverity",
@@ -92,6 +94,7 @@ pub const PROTOCOL_MAJOR_HEADER: &str = ${JSON.stringify(header.name.toLowerCase
 pub const SESSION_PATH: &str = "/v1/session";
 pub const SERVICES_PATH: &str = "/v1/services";
 pub const SERVICE_PATH_PREFIX: &str = "/v1/services/";
+pub const OPERATION_PATH_PREFIX: &str = "/v1/operations/";
 pub const EVENTS_PATH: &str = "/v1/events";
 pub const HOST_AGENT_HEALTH_PATH: &str = "/v1/health";
 pub const HOST_AGENT_APP_SERVER_PATH: &str = "/v1/app-server";
@@ -238,6 +241,29 @@ pub struct ServiceOperation {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceOperationRequest {
+    pub client_operation_id: String,
+    pub action: OperationAction,
+    pub confirmation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuditEntry {
+    pub id: String,
+    pub sequence: u64,
+    pub service_id: ServiceId,
+    pub operation_id: String,
+    pub client_operation_id: String,
+    pub action: OperationAction,
+    pub severity: AuditSeverity,
+    pub outcome: AuditOutcome,
+    pub occurred_at: String,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EventEnvelope {
@@ -275,6 +301,7 @@ const String operationsProtocolMajorHeader = ${JSON.stringify(header.name)};
 const String operationsSessionPath = '/v1/session';
 const String operationsServicesPath = '/v1/services';
 const String operationsServicePathPrefix = '/v1/services/';
+const String operationsOperationPathPrefix = '/v1/operations/';
 const String operationsEventsPath = '/v1/events';
 const String hostAgentHealthPath = '/v1/health';
 const String hostAgentAppServerPath = '/v1/app-server';
@@ -846,6 +873,103 @@ class ServiceOperation {
     'message': message,
     'createdAt': createdAt,
     'updatedAt': updatedAt,
+  };
+}
+
+class ServiceOperationRequest {
+  const ServiceOperationRequest({
+    required this.clientOperationId,
+    required this.action,
+    required this.confirmation,
+  });
+
+  factory ServiceOperationRequest.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'clientOperationId',
+      'action',
+      'confirmation',
+    });
+    return ServiceOperationRequest(
+      clientOperationId: _requiredString(json, 'clientOperationId'),
+      action: OperationAction.fromJson(_requiredValue(json, 'action')),
+      confirmation: _nullableString(json, 'confirmation'),
+    );
+  }
+
+  final String clientOperationId;
+  final OperationAction action;
+  final String? confirmation;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'clientOperationId': clientOperationId,
+    'action': action.wireValue,
+    'confirmation': confirmation,
+  };
+}
+
+class AuditEntry {
+  const AuditEntry({
+    required this.id,
+    required this.sequence,
+    required this.serviceId,
+    required this.operationId,
+    required this.clientOperationId,
+    required this.action,
+    required this.severity,
+    required this.outcome,
+    required this.occurredAt,
+    required this.message,
+  });
+
+  factory AuditEntry.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'id',
+      'sequence',
+      'serviceId',
+      'operationId',
+      'clientOperationId',
+      'action',
+      'severity',
+      'outcome',
+      'occurredAt',
+      'message',
+    });
+    return AuditEntry(
+      id: _requiredString(json, 'id'),
+      sequence: _requiredInt(json, 'sequence'),
+      serviceId: ServiceId.fromJson(_requiredValue(json, 'serviceId')),
+      operationId: _requiredString(json, 'operationId'),
+      clientOperationId: _requiredString(json, 'clientOperationId'),
+      action: OperationAction.fromJson(_requiredValue(json, 'action')),
+      severity: AuditSeverity.fromJson(_requiredValue(json, 'severity')),
+      outcome: AuditOutcome.fromJson(_requiredValue(json, 'outcome')),
+      occurredAt: _requiredString(json, 'occurredAt'),
+      message: _requiredString(json, 'message'),
+    );
+  }
+
+  final String id;
+  final int sequence;
+  final ServiceId serviceId;
+  final String operationId;
+  final String clientOperationId;
+  final OperationAction action;
+  final AuditSeverity severity;
+  final AuditOutcome outcome;
+  final String occurredAt;
+  final String message;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'id': id,
+    'sequence': sequence,
+    'serviceId': serviceId.wireValue,
+    'operationId': operationId,
+    'clientOperationId': clientOperationId,
+    'action': action.wireValue,
+    'severity': severity.wireValue,
+    'outcome': outcome.wireValue,
+    'occurredAt': occurredAt,
+    'message': message,
   };
 }
 

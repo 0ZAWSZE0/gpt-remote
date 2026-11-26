@@ -94,6 +94,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      expect(find.textContaining('degraded'), findsOneWidget);
       expect(find.text('Gateway 连接'), findsOneWidget);
       expect(find.text('disconnected'), findsOneWidget);
       expect(find.text('初始化状态'), findsOneWidget);

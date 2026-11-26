@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:gpt_remote_operations/session/supervisor_connector.dart';
 import 'package:gpt_remote_operations/session/supervisor_observation_client.dart';
+import 'package:gpt_remote_operations/session/supervisor_operation_client.dart';
 import 'package:operations_protocol/operations_protocol.dart';
 
 const String testProtocolVersion = '1.0.0';
@@ -80,33 +81,47 @@ ServiceObservation testGatewayObservation({
 }
 
 ServiceTreeSnapshot testSnapshot(List<ServiceObservation> services) {
-  return ServiceTreeSnapshot(
-    summary: switch (services) {
-      _
-          when services.every(
-            (service) =>
-                service.desiredState == DesiredState.stopped &&
-                service.lifecycleState == LifecycleState.stopped,
-          ) =>
-        StackSummary.stopped,
-      _
-          when services.any(
-            (service) =>
-                service.lifecycleState == LifecycleState.failed ||
-                service.healthState == HealthState.unhealthy,
-          ) =>
-        StackSummary.unhealthy,
-      _
-          when services.every(
-            (service) =>
-                service.lifecycleState == LifecycleState.running &&
-                service.healthState == HealthState.healthy,
-          ) =>
-        StackSummary.healthy,
-      _ => StackSummary.unknown,
-    },
-    services: services,
-  );
+  final roots = services
+      .where((service) => service.parentServiceId == null)
+      .toList(growable: false);
+  final summary = switch (services) {
+    _ when roots.isEmpty => StackSummary.unknown,
+    _
+        when roots.every(
+          (service) =>
+              service.desiredState == DesiredState.stopped &&
+              service.lifecycleState == LifecycleState.stopped,
+        ) =>
+      StackSummary.stopped,
+    _
+        when roots.any(
+          (service) =>
+              service.lifecycleState == LifecycleState.failed ||
+              service.healthState == HealthState.unhealthy,
+        ) =>
+      StackSummary.unhealthy,
+    _
+        when !roots.every(
+          (service) =>
+              service.lifecycleState == LifecycleState.running &&
+              service.healthState == HealthState.healthy,
+        ) =>
+      StackSummary.unknown,
+    _
+        when services.every(
+              (service) =>
+                  service.lifecycleState == LifecycleState.running &&
+                  service.healthState == HealthState.healthy,
+            ) &&
+            roots.every(
+              (service) =>
+                  service.gatewayConnectivity == null ||
+                  service.gatewayConnectivity == GatewayConnectivity.connected,
+            ) =>
+      StackSummary.healthy,
+    _ => StackSummary.degraded,
+  };
+  return ServiceTreeSnapshot(summary: summary, services: services);
 }
 
 EventEnvelope testEnvelope({
@@ -134,6 +149,8 @@ final class ObservationStreamDriver {
   SupervisorObservationClientFactory get factory =>
       (ConnectedSupervisorSession session) => _client;
 
+  void emit(EventEnvelope event) => _client.emit(event);
+
   Future<void> dispose() => _client.dispose();
 }
 
@@ -144,6 +161,12 @@ final class _ControlledObservationClient
   final List<EventEnvelope> _initialEvents;
   final List<StreamController<EventEnvelope>> _controllers =
       <StreamController<EventEnvelope>>[];
+
+  void emit(EventEnvelope event) {
+    for (final controller in _controllers) {
+      if (!controller.isClosed) controller.add(event);
+    }
+  }
 
   @override
   Stream<EventEnvelope> events({int? after}) {
@@ -163,5 +186,72 @@ final class _ControlledObservationClient
     for (final controller in _controllers) {
       await controller.close();
     }
+  }
+}
+
+ServiceOperation testOperation({
+  String id = 'operation-1234',
+  String clientOperationId = 'client-operation-1234',
+  ServiceId serviceId = ServiceId.gateway,
+  OperationAction action = OperationAction.stop,
+  OperationStatus status = OperationStatus.running,
+  double progress = 0.25,
+  String? message = 'Stopping Gateway.',
+}) {
+  return ServiceOperation(
+    id: id,
+    clientOperationId: clientOperationId,
+    serviceId: serviceId,
+    action: action,
+    status: status,
+    progress: progress,
+    message: message,
+    createdAt: testStartedAt,
+    updatedAt: testStartedAt,
+  );
+}
+
+final class OperationClientDriver implements SupervisorOperationClient {
+  OperationClientDriver({required this.onSubmit, this.onGetOperation});
+
+  final Future<ServiceOperation> Function({
+    required ServiceId serviceId,
+    required OperationAction action,
+    required String clientOperationId,
+    String? confirmation,
+  })
+  onSubmit;
+  final Future<ServiceOperation> Function(String operationId)? onGetOperation;
+
+  final List<String> submittedClientOperationIds = <String>[];
+  final List<OperationAction> submittedActions = <OperationAction>[];
+
+  SupervisorOperationClientFactory get factory =>
+      (ConnectedSupervisorSession session) => this;
+
+  @override
+  Future<ServiceOperation> submit({
+    required ServiceId serviceId,
+    required OperationAction action,
+    required String clientOperationId,
+    String? confirmation,
+  }) {
+    submittedClientOperationIds.add(clientOperationId);
+    submittedActions.add(action);
+    return onSubmit(
+      serviceId: serviceId,
+      action: action,
+      clientOperationId: clientOperationId,
+      confirmation: confirmation,
+    );
+  }
+
+  @override
+  Future<ServiceOperation> getOperation(String operationId) {
+    final getter = onGetOperation;
+    if (getter == null) {
+      throw StateError('Operation lookup was not configured.');
+    }
+    return getter(operationId);
   }
 }

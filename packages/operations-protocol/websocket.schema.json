@@ -32,7 +32,8 @@
         "service.event",
         "log.excerpt",
         "notification",
-        "network.readiness"
+        "network.readiness",
+        "audit.entry"
       ]
     },
     "payload": {
@@ -40,7 +41,9 @@
       "x-contract-schemas": {
         "snapshot": "ServiceTreeSnapshot",
         "service.observation": "ServiceObservation",
-        "service.event": "ServiceEvent"
+        "operation": "ServiceOperation",
+        "service.event": "ServiceEvent",
+        "audit.entry": "AuditEntry"
       },
       "description": "Payload matching the OpenAPI schema named by type. Snapshot is always the first application envelope after connection."
     }

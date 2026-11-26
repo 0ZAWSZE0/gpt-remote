@@ -44,6 +44,31 @@ pnpm operations:protocol:test
 
 Unknown protocol majors are rejected. Generated DTOs reject unknown fields.
 
+## Gateway Control
+
+The Supervisor accepts bounded Service Operations through:
+
+```text
+POST /v1/services/gateway/operations
+GET  /v1/operations/{id}
+```
+
+Every request includes a client-generated `clientOperationId`. Reusing that ID for the same service and action returns the original server operation; reusing it for a different request is rejected. Per-service mutation requests conflict with `operation_in_progress` rather than racing.
+
+Stop and Restart require the exact service ID as confirmation. Force Stop requires the stronger `force-stop:gateway` phrase in the app and records a high-severity Audit Entry. Start and Restart report success only after the replacement Gateway instance reaches the healthy threshold. A health timeout leaves the process running for inspection. Normal Stop waits 15 seconds and reports `stop-timed-out` without killing; Force Stop is the only path that terminates the Job Object process tree.
+
+Normal shutdown uses the Supervisor-owned stdin pipe and the fixed command:
+
+```json
+{ "type": "shutdown" }
+```
+
+The Gateway rejects malformed, unknown, oversized, or extra-field control lines. There is no API, PID, process-name, shell, or arbitrary-command control path.
+
+For fast Windows fixture tests, `GPT_REMOTE_OPERATIONS_START_TIMEOUT_MS` and `GPT_REMOTE_OPERATIONS_STOP_TIMEOUT_MS` may override the production 60-second and 15-second windows.
+
+Operation records, Audit Entries, and the ordered event sequence are currently an in-memory journal behind the Supervisor observation store. Ticket 09 replaces the backing journal with durable storage without changing the control state machine or HTTP/WebSocket DTOs.
+
 ## Session Descriptor
 
 The Supervisor publishes:

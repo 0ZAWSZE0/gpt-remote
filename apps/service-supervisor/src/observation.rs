@@ -1,16 +1,18 @@
 use crate::definition::ServiceDefinition;
 use crate::operations_contract::{
-    AppServerInitializationState, AppServerObservation, DesiredState, EventEnvelope, EventSeverity,
-    EventType, FailureCategory, GatewayConnectivity, HealthEvidence, HealthProbeResult,
-    HealthState, InstanceKind, LifecycleState, PROTOCOL_MAJOR, PROTOCOL_VERSION, ServiceEvent,
-    ServiceEventKind, ServiceId, ServiceObservation, ServiceTreeSnapshot, StackSummary,
+    AppServerInitializationState, AppServerObservation, AuditEntry, AuditOutcome, AuditSeverity,
+    DesiredState, EventEnvelope, EventSeverity, EventType, FailureCategory, GatewayConnectivity,
+    HealthEvidence, HealthProbeResult, HealthState, InstanceKind, LifecycleState, OperationAction,
+    OperationStatus, PROTOCOL_MAJOR, PROTOCOL_VERSION, ServiceEvent, ServiceEventKind, ServiceId,
+    ServiceObservation, ServiceOperation, ServiceTreeSnapshot, StackSummary,
 };
 use chrono::{SecondsFormat, Utc};
 use serde_json::Value;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::broadcast;
+use uuid::Uuid;
 
 const EVENT_BUFFER_CAPACITY: usize = 1024;
 const RECENT_ENVELOPE_CAPACITY: usize = 1024;
@@ -24,6 +26,11 @@ pub struct ObservationStore {
 struct ObservationInner {
     services: Vec<ServiceRuntime>,
     sequence: u64,
+    // Ticket 09 owns durable stream storage and replay. Ticket 03 keeps the operation/audit
+    // seam in memory so runtime and API code do not encode a storage schema.
+    operations: HashMap<String, ServiceOperation>,
+    client_operations: HashMap<String, String>,
+    audit_entries: Vec<AuditEntry>,
     recent_envelopes: VecDeque<EventEnvelope>,
     sender: broadcast::Sender<EventEnvelope>,
 }
@@ -53,6 +60,9 @@ impl ObservationStore {
             inner: Arc::new(Mutex::new(ObservationInner {
                 services,
                 sequence: 0,
+                operations: HashMap::new(),
+                client_operations: HashMap::new(),
+                audit_entries: Vec::new(),
                 recent_envelopes: VecDeque::new(),
                 sender: sender.clone(),
             })),
@@ -117,6 +127,105 @@ impl ObservationStore {
         );
     }
 
+    pub fn mark_start_succeeded(&self, service_id: ServiceId, generation: u64) {
+        let mut inner = self.inner.lock().expect("observation store poisoned");
+        let Some(index) = inner.current_generation(service_id, generation) else {
+            return;
+        };
+        inner.services[index].observation.desired_state = DesiredState::Running;
+        inner.publish_state_change(
+            index,
+            ServiceEventKind::Lifecycle,
+            EventSeverity::Info,
+            &format!(
+                "{} start succeeded after reaching healthy state.",
+                service_label(service_id)
+            ),
+        );
+    }
+
+    pub fn mark_stopping(
+        &self,
+        service_id: ServiceId,
+        generation: u64,
+        desired_state: DesiredState,
+    ) {
+        let mut inner = self.inner.lock().expect("observation store poisoned");
+        let Some(index) = inner.current_generation(service_id, generation) else {
+            return;
+        };
+        let runtime = &mut inner.services[index];
+        runtime.observation.lifecycle_state = LifecycleState::Stopping;
+        runtime.observation.health_state = HealthState::Unknown;
+        runtime.observation.desired_state = desired_state;
+        runtime.observation.failure_category = None;
+        inner.publish_state_change(
+            index,
+            ServiceEventKind::Lifecycle,
+            EventSeverity::Info,
+            &format!(
+                "{} is stopping after graceful shutdown was requested.",
+                service_label(service_id)
+            ),
+        );
+    }
+
+    pub fn mark_stopped(
+        &self,
+        service_id: ServiceId,
+        generation: u64,
+        desired_state: DesiredState,
+        message: &str,
+    ) {
+        let mut inner = self.inner.lock().expect("observation store poisoned");
+        let Some(index) = inner.current_generation(service_id, generation) else {
+            return;
+        };
+        let runtime = &mut inner.services[index];
+        runtime.observation.lifecycle_state = LifecycleState::Stopped;
+        runtime.observation.health_state = HealthState::Unknown;
+        runtime.observation.desired_state = desired_state;
+        runtime.observation.failure_category = None;
+        runtime.observation.initialization_state = None;
+        runtime.observation.instance_kind = None;
+        runtime.observation.instance_id = None;
+        runtime.observation.health_evidence = None;
+        runtime.consecutive_successes = 0;
+        runtime.consecutive_failures = 0;
+        inner.publish_state_change(
+            index,
+            ServiceEventKind::Lifecycle,
+            EventSeverity::Info,
+            message,
+        );
+    }
+
+    pub fn mark_stop_timed_out(
+        &self,
+        service_id: ServiceId,
+        generation: u64,
+        desired_state: DesiredState,
+    ) {
+        let mut inner = self.inner.lock().expect("observation store poisoned");
+        let Some(index) = inner.current_generation(service_id, generation) else {
+            return;
+        };
+        let runtime = &mut inner.services[index];
+        runtime.observation.lifecycle_state = LifecycleState::StopTimedOut;
+        runtime.observation.health_state = HealthState::Unknown;
+        runtime.observation.desired_state = desired_state;
+        runtime.observation.failure_category = Some(FailureCategory::GatewayUnreachable);
+        inner.publish_state_change(
+            index,
+            ServiceEventKind::Lifecycle,
+            EventSeverity::Warning,
+            &format!(
+                "{} did not stop within the graceful shutdown window. Force Stop is required.",
+                service_label(service_id)
+            ),
+        );
+    }
+
     pub fn mark_spawn_failed(
         &self,
         service_id: ServiceId,
@@ -157,11 +266,41 @@ impl ObservationStore {
             return;
         }
         let runtime = &mut inner.services[index];
+        if runtime.observation.desired_state == DesiredState::Stopped
+            && matches!(
+                runtime.observation.lifecycle_state,
+                LifecycleState::Stopping | LifecycleState::StopTimedOut
+            )
+        {
+            runtime.observation.lifecycle_state = LifecycleState::Stopped;
+            runtime.observation.health_state = HealthState::Unknown;
+            runtime.observation.failure_category = None;
+            runtime.observation.initialization_state = None;
+            runtime.observation.instance_kind = None;
+            runtime.observation.instance_id = None;
+            runtime.observation.health_evidence = None;
+            runtime.consecutive_successes = 0;
+            runtime.consecutive_failures = 0;
+            inner.publish_state_change(
+                index,
+                ServiceEventKind::Process,
+                EventSeverity::Info,
+                &format!(
+                    "{} stopped after the graceful timeout ({status}).",
+                    service_label(service_id)
+                ),
+            );
+            return;
+        }
         runtime.observation.lifecycle_state = LifecycleState::Failed;
         runtime.observation.health_state = HealthState::Unknown;
         runtime.observation.failure_category = Some(failure_category);
+        runtime.observation.initialization_state = None;
         runtime.observation.instance_kind = None;
         runtime.observation.instance_id = None;
+        runtime.observation.health_evidence = None;
+        runtime.consecutive_successes = 0;
+        runtime.consecutive_failures = 0;
         inner.publish_state_change(
             index,
             ServiceEventKind::Process,
@@ -410,6 +549,130 @@ impl ObservationStore {
         );
     }
 
+    pub fn operation_for_client(&self, client_operation_id: &str) -> Option<ServiceOperation> {
+        let inner = self.inner.lock().expect("observation store poisoned");
+        inner
+            .client_operations
+            .get(client_operation_id)
+            .and_then(|operation_id| inner.operations.get(operation_id))
+            .cloned()
+    }
+
+    pub fn operation(&self, operation_id: &str) -> Option<ServiceOperation> {
+        let inner = self.inner.lock().expect("observation store poisoned");
+        inner.operations.get(operation_id).cloned()
+    }
+
+    pub fn create_operation(
+        &self,
+        client_operation_id: &str,
+        service_id: ServiceId,
+        action: OperationAction,
+    ) -> ServiceOperation {
+        let mut inner = self.inner.lock().expect("observation store poisoned");
+        if let Some(existing_id) = inner.client_operations.get(client_operation_id)
+            && let Some(existing) = inner.operations.get(existing_id)
+        {
+            return existing.clone();
+        }
+        let now = timestamp();
+        let operation = ServiceOperation {
+            id: Uuid::new_v4().to_string(),
+            client_operation_id: client_operation_id.to_string(),
+            service_id: Some(service_id),
+            action,
+            status: OperationStatus::Running,
+            progress: 0.05,
+            message: Some("Service Operation started.".to_string()),
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        inner
+            .client_operations
+            .insert(client_operation_id.to_string(), operation.id.clone());
+        inner
+            .operations
+            .insert(operation.id.clone(), operation.clone());
+        if let Some(index) = inner.index(service_id)
+            && action != OperationAction::Inspect
+        {
+            inner.services[index].observation.current_operation_id = Some(operation.id.clone());
+        }
+        inner.publish_operation(&operation);
+        if let Some(index) = inner.index(service_id)
+            && action != OperationAction::Inspect
+        {
+            inner.publish_observation(index);
+        }
+        operation
+    }
+
+    pub fn update_operation(
+        &self,
+        operation_id: &str,
+        status: OperationStatus,
+        progress: f64,
+        message: impl Into<String>,
+    ) -> Option<ServiceOperation> {
+        let mut inner = self.inner.lock().expect("observation store poisoned");
+        let (updated, service_id, terminal) = {
+            let operation = inner.operations.get_mut(operation_id)?;
+            if operation.status.is_terminal() {
+                return Some(operation.clone());
+            }
+            operation.status = status;
+            operation.progress = progress.clamp(0.0, 1.0);
+            operation.message = Some(message.into());
+            operation.updated_at = timestamp();
+            (
+                operation.clone(),
+                operation.service_id,
+                status.is_terminal(),
+            )
+        };
+        inner.publish_operation(&updated);
+        if terminal
+            && let Some(service_id) = service_id
+            && let Some(index) = inner.index(service_id)
+            && inner.services[index]
+                .observation
+                .current_operation_id
+                .as_deref()
+                == Some(operation_id)
+        {
+            inner.services[index].observation.current_operation_id = None;
+            inner.publish_observation(index);
+        }
+        Some(updated)
+    }
+
+    pub fn record_force_stop_audit(
+        &self,
+        operation: &ServiceOperation,
+        outcome: AuditOutcome,
+        message: impl Into<String>,
+    ) -> AuditEntry {
+        let mut inner = self.inner.lock().expect("observation store poisoned");
+        let entry = AuditEntry {
+            id: Uuid::new_v4().to_string(),
+            sequence: inner.sequence + 1,
+            service_id: operation.service_id.expect("force stop has a Service ID"),
+            operation_id: operation.id.clone(),
+            client_operation_id: operation.client_operation_id.clone(),
+            action: operation.action,
+            severity: AuditSeverity::High,
+            outcome,
+            occurred_at: timestamp(),
+            message: message.into(),
+        };
+        inner.audit_entries.push(entry.clone());
+        inner.publish(
+            EventType::AuditEntry,
+            serde_json::to_value(&entry).expect("serialize Audit Entry"),
+        );
+        entry
+    }
+
     pub fn snapshot(&self) -> ServiceTreeSnapshot {
         let inner = self.inner.lock().expect("observation store poisoned");
         inner.snapshot()
@@ -453,6 +716,17 @@ impl ObservationStore {
             .is_some_and(|index| {
                 inner.services[index].observation.health_state == HealthState::Healthy
             })
+    }
+
+    pub fn lifecycle_state(
+        &self,
+        service_id: ServiceId,
+        generation: u64,
+    ) -> Option<LifecycleState> {
+        let inner = self.inner.lock().expect("observation store poisoned");
+        inner
+            .current_generation(service_id, generation)
+            .map(|index| inner.services[index].observation.lifecycle_state)
     }
 }
 
@@ -516,6 +790,13 @@ impl ObservationInner {
         );
     }
 
+    fn publish_operation(&mut self, operation: &ServiceOperation) {
+        self.publish(
+            EventType::Operation,
+            serde_json::to_value(operation).expect("serialize Service Operation"),
+        );
+    }
+
     fn publish(&mut self, event_type: EventType, payload: Value) {
         self.sequence = self.sequence.wrapping_add(1);
         let envelope = EventEnvelope {
@@ -530,6 +811,15 @@ impl ObservationInner {
             self.recent_envelopes.pop_front();
         }
         let _ = self.sender.send(envelope);
+    }
+}
+
+impl OperationStatus {
+    fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Succeeded | Self::Failed | Self::Cancelled | Self::StopTimedOut
+        )
     }
 }
 
