@@ -195,7 +195,7 @@ test("full verification reports every layer and succeeds", () => {
 
 function runVerifierFromModifiedSource(fixture, mutateSource) {
   const modifiedPath = path.join(fixture.fixtureRoot, "verify-modified.mjs");
-  const source = readFileSync(verifierPath, "utf8");
+  const source = readFileSync(verifierPath, "utf8").replace(/\r\n/g, "\n");
   const modified = mutateSource(source);
   assert.notEqual(modified, source, "verifier source mutation did not apply");
   writeFileSync(modifiedPath, modified);
