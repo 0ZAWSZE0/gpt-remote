@@ -134,6 +134,24 @@ test("contract exposes the Supervisor-only Host Agent management seams", () => {
   assert.equal(schemas.HostAgentHealth.additionalProperties, false);
   assert.equal(schemas.AppServerObservation.additionalProperties, false);
 });
+
+test("contract exposes Host Agent-owned app-server inspect and restart operations", () => {
+  const openapi = readJson("openapi.json");
+  const submit = openapi.paths["/v1/app-server/operations"].post;
+  const inspect = openapi.paths["/v1/app-server/operations/{id}"].get;
+
+  assert.deepEqual(submit.security, [{ bearerAuth: [] }]);
+  assert.equal(
+    submit.requestBody.content["application/json"].schema.$ref,
+    "#/components/schemas/ServiceOperationRequest"
+  );
+  assert.equal(
+    submit.responses["202"].content["application/json"].schema.$ref,
+    "#/components/schemas/ServiceOperation"
+  );
+  assert.deepEqual(inspect.security, [{ bearerAuth: [] }]);
+  assert.doesNotMatch(JSON.stringify(submit), /"pid"/i);
+});
 test("websocket envelope is versioned and sequence ordered", () => {
   const schema = readJson("websocket.schema.json");
 

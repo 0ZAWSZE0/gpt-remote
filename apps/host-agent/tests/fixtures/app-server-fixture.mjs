@@ -1,11 +1,32 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import path from "node:path";
 import readline from "node:readline";
 
 const mode = process.env.GPT_REMOTE_FIXTURE_APP_SERVER_MODE ?? "healthy";
 const pidFile = process.env.GPT_REMOTE_FIXTURE_APP_SERVER_PID_FILE;
+const restartStateFile =
+  process.env.GPT_REMOTE_FIXTURE_APP_SERVER_RESTART_STATE_FILE;
 let grandchild = null;
 let initialized = false;
+
+let launchNumber = 1;
+if (restartStateFile) {
+  let launches = 0;
+  try {
+    const state = JSON.parse(fs.readFileSync(restartStateFile, "utf8"));
+    launches = Number.isSafeInteger(state.launches) ? state.launches : 0;
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  launchNumber = launches + 1;
+  fs.mkdirSync(path.dirname(restartStateFile), { recursive: true });
+  fs.writeFileSync(
+    restartStateFile,
+    JSON.stringify({ launches: launchNumber }),
+    "utf8"
+  );
+}
 
 function recordPids() {
   if (!pidFile) return;
@@ -26,6 +47,9 @@ function recordPids() {
 
 if (mode === "exit-before-init") {
   process.exit(22);
+}
+if (mode === "fail-second-start" && launchNumber >= 2) {
+  process.exit(24);
 }
 
 const lines = readline.createInterface({
@@ -83,5 +107,15 @@ lines.on("line", (line) => {
   }
 });
 
-lines.on("close", () => process.exit(0));
+lines.on("close", () => {
+  if (mode === "ignore-stdin-close") {
+    setInterval(() => {}, 1000);
+    return;
+  }
+  if (mode === "delayed-exit") {
+    setTimeout(() => process.exit(0), 500);
+    return;
+  }
+  process.exit(0);
+});
 recordPids();

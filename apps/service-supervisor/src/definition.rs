@@ -28,6 +28,7 @@ pub struct LaunchSpec {
 pub struct ManagementEndpointSpec {
     pub health_url: String,
     pub app_server_url: String,
+    pub app_server_operations_url: String,
     pub token: String,
     pub expected_service: String,
 }
@@ -112,6 +113,16 @@ impl ServiceDefinition {
                 OsString::from("GPT_REMOTE_MANAGEMENT_TOKEN"),
                 OsString::from(management_token),
             ),
+            (
+                OsString::from("GPT_REMOTE_APP_SERVER_RESTART_TIMEOUT_MS"),
+                OsString::from(
+                    config
+                        .host_agent
+                        .app_server_restart_timeout
+                        .as_millis()
+                        .to_string(),
+                ),
+            ),
         ];
         if let Some(display_name) = &host_agent.display_name {
             environment.push((
@@ -139,6 +150,9 @@ impl ServiceDefinition {
             management: Some(ManagementEndpointSpec {
                 health_url: format!("http://127.0.0.1:{management_port}/v1/health"),
                 app_server_url: format!("http://127.0.0.1:{management_port}/v1/app-server"),
+                app_server_operations_url: format!(
+                    "http://127.0.0.1:{management_port}/v1/app-server/operations"
+                ),
                 token: management_token.to_string(),
                 expected_service: HOST_AGENT_SERVICE_IDENTITY.to_string(),
             }),

@@ -1,10 +1,9 @@
-use crate::config::SupervisorConfig;
 use crate::definition::ServiceDefinition;
 use crate::health::{probe_gateway, probe_host_agent};
 use crate::observation::ObservationStore;
 use crate::operations_contract::{
     AuditOutcome, DesiredState, FailureCategory, GatewayConnectivity, LifecycleState,
-    OperationAction, OperationStatus, ServiceId, ServiceOperation,
+    OperationAction, OperationStatus, ServiceId,
 };
 use crate::process::ManagedInstance;
 use reqwest::Client;
@@ -16,27 +15,22 @@ use tracing::error;
 
 const OPERATION_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
-pub struct RuntimeTasks {
-    handles: Vec<JoinHandle<()>>,
-}
-
 #[derive(Clone)]
-pub struct GatewayRuntime {
-    inner: Arc<GatewayRuntimeInner>,
+pub struct RootServiceRuntime {
+    inner: Arc<RootServiceRuntimeInner>,
 }
 
-struct GatewayRuntimeInner {
+struct RootServiceRuntimeInner {
     definition: ServiceDefinition,
     observations: ObservationStore,
-    process: Arc<Mutex<GatewayProcess>>,
+    process: Arc<Mutex<RootProcess>>,
     operation_gate: Arc<Mutex<()>>,
-    submission_gate: Arc<Mutex<()>>,
     start_timeout: Duration,
     stop_timeout: Duration,
 }
 
 #[derive(Default)]
-struct GatewayProcess {
+struct RootProcess {
     instance: Option<ManagedInstance>,
     generation: u64,
     health_task: Option<JoinHandle<()>>,
@@ -50,24 +44,21 @@ pub struct OperationRejection {
     pub remediation: &'static str,
 }
 
-#[derive(Debug, Clone)]
-pub enum SubmittedOperation {
-    Accepted(ServiceOperation),
-    Duplicate(ServiceOperation),
-}
-
-impl GatewayRuntime {
-    pub fn start(config: &SupervisorConfig, observations: ObservationStore) -> Self {
-        let definition = ServiceDefinition::gateway(config);
+impl RootServiceRuntime {
+    pub fn start(
+        definition: ServiceDefinition,
+        observations: ObservationStore,
+        start_timeout: Duration,
+        stop_timeout: Duration,
+    ) -> Self {
         let runtime = Self {
-            inner: Arc::new(GatewayRuntimeInner {
-                definition: definition.clone(),
-                observations: observations.clone(),
-                process: Arc::new(Mutex::new(GatewayProcess::default())),
+            inner: Arc::new(RootServiceRuntimeInner {
+                definition,
+                observations,
+                process: Arc::new(Mutex::new(RootProcess::default())),
                 operation_gate: Arc::new(Mutex::new(())),
-                submission_gate: Arc::new(Mutex::new(())),
-                start_timeout: config.gateway.start_timeout,
-                stop_timeout: config.gateway.stop_timeout,
+                start_timeout,
+                stop_timeout,
             }),
         };
         runtime.spawn_process_monitor();
@@ -76,107 +67,38 @@ impl GatewayRuntime {
         tokio::spawn(async move {
             let gate = bootstrap.inner.operation_gate.clone().lock_owned().await;
             if let Err(error) = bootstrap.start_and_wait(None, gate).await {
-                error!(%error, "Gateway bootstrap start failed");
+                error!(
+                    %error,
+                    service = service_label(bootstrap.service_id()),
+                    "Managed Service bootstrap start failed"
+                );
             }
         });
-
         runtime
     }
 
-    pub async fn submit_operation(
-        &self,
-        service_id: ServiceId,
-        client_operation_id: &str,
-        action: OperationAction,
-    ) -> Result<SubmittedOperation, OperationRejection> {
-        let _submission = self.inner.submission_gate.lock().await;
-        if let Some(existing) = self
-            .inner
-            .observations
-            .operation_for_client(client_operation_id)
-        {
-            if existing.service_id == Some(service_id) && existing.action == action {
-                return Ok(SubmittedOperation::Duplicate(existing));
-            }
-            return Err(OperationRejection {
-                code: "invalid_operation",
-                message: "The client operation ID was already used for a different request."
-                    .to_string(),
-                remediation: "Generate a new client operation ID for each distinct request.",
-            });
-        }
+    pub fn service_id(&self) -> ServiceId {
+        self.inner.definition.service_id
+    }
 
-        if action == OperationAction::Inspect {
-            let operation =
-                self.inner
-                    .observations
-                    .create_operation(client_operation_id, service_id, action);
-            let completed = self
-                .inner
-                .observations
-                .update_operation(
-                    &operation.id,
-                    OperationStatus::Succeeded,
-                    1.0,
-                    "Service Observation is available from GET /v1/services/{id}.",
-                )
-                .expect("inspect operation exists");
-            return Ok(SubmittedOperation::Accepted(completed));
-        }
-
-        self.validate_action(service_id, action)?;
-
-        let gate = self
-            .inner
+    pub fn try_operation_gate(&self) -> Result<OwnedMutexGuard<()>, OperationRejection> {
+        self.inner
             .operation_gate
             .clone()
             .try_lock_owned()
             .map_err(|_| OperationRejection {
                 code: "operation_in_progress",
-                message: "A conflicting Service Operation is already in progress.".to_string(),
+                message: format!(
+                    "A conflicting {} Service Operation is already in progress.",
+                    service_label(self.service_id())
+                ),
                 remediation: "Wait for the current operation to finish before retrying.",
-            })?;
-
-        let operation =
-            self.inner
-                .observations
-                .create_operation(client_operation_id, service_id, action);
-        let accepted = operation.clone();
-        let runtime = self.clone();
-        tokio::spawn(async move {
-            let result = match action {
-                OperationAction::Start => runtime.run_start(&operation.id, gate).await,
-                OperationAction::Stop => runtime.run_stop(&operation.id, gate).await,
-                OperationAction::Restart => runtime.run_restart(&operation.id, gate).await,
-                OperationAction::ForceStop => runtime.run_force_stop(&operation.id, gate).await,
-                _ => Err(anyhow::anyhow!("unsupported Service Operation action")),
-            };
-            if let Err(error) = result {
-                error!(%error, operation_id = %operation.id, "Service Operation failed");
-                runtime.inner.observations.update_operation(
-                    &operation.id,
-                    OperationStatus::Failed,
-                    1.0,
-                    format!("Service Operation failed: {error:#}"),
-                );
-            }
-        });
-        Ok(SubmittedOperation::Accepted(accepted))
+            })
     }
 
-    fn validate_action(
-        &self,
-        service_id: ServiceId,
-        action: OperationAction,
-    ) -> Result<(), OperationRejection> {
-        if service_id != ServiceId::Gateway {
-            return Err(OperationRejection {
-                code: "operation_not_supported",
-                message: "This Managed Service control is not implemented yet.".to_string(),
-                remediation: "Use the Gateway controls available in this release.",
-            });
-        }
-        let Some(observation) = self.inner.observations.service(service_id) else {
+    pub fn validate_action(&self, action: OperationAction) -> Result<(), OperationRejection> {
+        let label = service_label(self.service_id());
+        let Some(observation) = self.inner.observations.service(self.service_id()) else {
             return Err(OperationRejection {
                 code: "service_not_found",
                 message: "The requested Managed Service is not registered.".to_string(),
@@ -191,8 +113,9 @@ impl GatewayRuntime {
         {
             return Err(OperationRejection {
                 code: "force_stop_required",
-                message: "The Gateway did not stop gracefully and can only be Force Stopped."
-                    .to_string(),
+                message: format!(
+                    "The {label} did not stop gracefully and can only be Force Stopped."
+                ),
                 remediation: "Review the dependency impact, confirm Force Stop, and retry.",
             });
         }
@@ -204,8 +127,8 @@ impl GatewayRuntime {
         {
             return Err(OperationRejection {
                 code: "invalid_operation",
-                message: "The Gateway is not in a state that can be started.".to_string(),
-                remediation: "Inspect the current Gateway state or use Restart.",
+                message: format!("The {label} is not in a state that can be started."),
+                remediation: "Inspect the current state or use Restart.",
             });
         }
         if action == OperationAction::Stop
@@ -214,18 +137,41 @@ impl GatewayRuntime {
         {
             return Err(OperationRejection {
                 code: "invalid_operation",
-                message: "The Gateway is already stopped.".to_string(),
+                message: format!("The {label} is already stopped."),
                 remediation: "No stop operation is needed.",
             });
         }
         if action == OperationAction::ForceStop && observation.instance_kind.is_none() {
             return Err(OperationRejection {
                 code: "invalid_operation",
-                message: "The Gateway has no Managed Instance to force stop.".to_string(),
-                remediation: "Inspect the Gateway state before retrying.",
+                message: format!("The {label} has no Managed Instance to force stop."),
+                remediation: "Inspect the current state before retrying.",
+            });
+        }
+        if matches!(action, OperationAction::StartAll | OperationAction::StopAll) {
+            return Err(OperationRejection {
+                code: "operation_not_supported",
+                message: "Stack Operations are handled separately from a root Service Operation."
+                    .to_string(),
+                remediation: "Submit the stack operation through its dedicated route.",
             });
         }
         Ok(())
+    }
+
+    pub async fn run_action(
+        &self,
+        operation_id: &str,
+        action: OperationAction,
+        gate: OwnedMutexGuard<()>,
+    ) -> anyhow::Result<()> {
+        match action {
+            OperationAction::Start => self.run_start(operation_id, gate).await,
+            OperationAction::Stop => self.run_stop(operation_id, gate).await,
+            OperationAction::Restart => self.run_restart(operation_id, gate).await,
+            OperationAction::ForceStop => self.run_force_stop(operation_id, gate).await,
+            _ => anyhow::bail!("unsupported root Service Operation action"),
+        }
     }
 
     async fn run_start(&self, operation_id: &str, gate: OwnedMutexGuard<()>) -> anyhow::Result<()> {
@@ -233,15 +179,21 @@ impl GatewayRuntime {
     }
 
     async fn run_stop(&self, operation_id: &str, gate: OwnedMutexGuard<()>) -> anyhow::Result<()> {
-        let (stopped, _gate) = self
+        let (stopped, gate) = self
             .graceful_stop(operation_id, DesiredState::Stopped, gate)
             .await?;
+        if let Some(gate) = gate {
+            drop(gate);
+        }
         if stopped {
             self.inner.observations.update_operation(
                 operation_id,
                 OperationStatus::Succeeded,
                 1.0,
-                "Gateway stopped after a graceful shutdown.",
+                format!(
+                    "{} stopped after a graceful shutdown.",
+                    service_label(self.service_id())
+                ),
             );
         }
         Ok(())
@@ -258,11 +210,15 @@ impl GatewayRuntime {
         if !stopped {
             return Ok(());
         }
+        let gate = gate.expect("stopped Service retains its operation gate");
         self.inner.observations.update_operation(
             operation_id,
             OperationStatus::Running,
             0.65,
-            "Gateway stopped gracefully; waiting for the replacement instance to become healthy.",
+            format!(
+                "{} stopped gracefully; waiting for the replacement instance to become healthy.",
+                service_label(self.service_id())
+            ),
         );
         self.start_and_wait(Some(operation_id), gate).await
     }
@@ -270,8 +226,10 @@ impl GatewayRuntime {
     async fn run_force_stop(
         &self,
         operation_id: &str,
-        _gate: OwnedMutexGuard<()>,
+        gate: OwnedMutexGuard<()>,
     ) -> anyhow::Result<()> {
+        let service_id = self.service_id();
+        let label = service_label(service_id);
         let operation = self
             .inner
             .observations
@@ -280,17 +238,15 @@ impl GatewayRuntime {
         let mut process = self.inner.process.lock().await;
         let generation = process.generation;
         let Some(instance) = process.instance.as_mut() else {
-            anyhow::bail!("Gateway Managed Instance is no longer available");
+            anyhow::bail!("{label} Managed Instance is no longer available");
         };
-        self.inner.observations.mark_stopping(
-            ServiceId::Gateway,
-            generation,
-            DesiredState::Stopped,
-        );
-        let force_result = instance.force_terminate().await;
-        if let Err(error) = force_result {
+        self.inner
+            .observations
+            .mark_stopping(service_id, generation, DesiredState::Stopped);
+        if let Err(error) = instance.force_terminate().await {
+            drop(gate);
             self.inner.observations.mark_stop_timed_out(
-                ServiceId::Gateway,
+                service_id,
                 generation,
                 DesiredState::Stopped,
             );
@@ -298,12 +254,12 @@ impl GatewayRuntime {
                 operation_id,
                 OperationStatus::Failed,
                 1.0,
-                format!("Force Stop failed: {error:#}"),
+                format!("{label} Force Stop failed: {error:#}"),
             );
             self.inner.observations.record_force_stop_audit(
                 &operation,
                 AuditOutcome::Failed,
-                format!("Force Stop of Gateway failed: {error:#}"),
+                format!("Force Stop of {label} failed: {error:#}"),
             );
             return Ok(());
         }
@@ -314,22 +270,24 @@ impl GatewayRuntime {
                 Ok(Some(_)) => {
                     process.instance.take();
                     process.abort_tasks();
+                    drop(gate);
                     self.inner.observations.mark_stopped(
-                        ServiceId::Gateway,
+                        service_id,
                         generation,
                         DesiredState::Stopped,
-                        "Gateway was force stopped after confirmation.",
+                        &format!("{label} was force stopped after confirmation."),
                     );
+                    self.mark_nested_unavailable();
                     self.inner.observations.update_operation(
                         operation_id,
                         OperationStatus::Succeeded,
                         1.0,
-                        "Gateway and its process tree were force stopped.",
+                        format!("{label} and its process tree were force stopped."),
                     );
                     self.inner.observations.record_force_stop_audit(
                         &operation,
                         AuditOutcome::Succeeded,
-                        "Owner confirmed Force Stop; Gateway process tree was terminated.",
+                        format!("Owner confirmed Force Stop; {label} process tree was terminated."),
                     );
                     return Ok(());
                 }
@@ -337,8 +295,9 @@ impl GatewayRuntime {
                     tokio::time::sleep(OPERATION_POLL_INTERVAL).await;
                 }
                 Ok(None) => {
+                    drop(gate);
                     self.inner.observations.mark_stop_timed_out(
-                        ServiceId::Gateway,
+                        service_id,
                         generation,
                         DesiredState::Stopped,
                     );
@@ -346,18 +305,19 @@ impl GatewayRuntime {
                         operation_id,
                         OperationStatus::Failed,
                         1.0,
-                        "Force Stop was requested but the Gateway process did not exit.",
+                        format!("Force Stop was requested but {label} did not exit."),
                     );
                     self.inner.observations.record_force_stop_audit(
                         &operation,
                         AuditOutcome::Failed,
-                        "Owner confirmed Force Stop, but the Gateway process did not exit.",
+                        format!("Owner confirmed Force Stop, but {label} did not exit."),
                     );
                     return Ok(());
                 }
                 Err(error) => {
+                    drop(gate);
                     self.inner.observations.mark_stop_timed_out(
-                        ServiceId::Gateway,
+                        service_id,
                         generation,
                         DesiredState::Stopped,
                     );
@@ -365,12 +325,12 @@ impl GatewayRuntime {
                         operation_id,
                         OperationStatus::Failed,
                         1.0,
-                        format!("Could not verify Force Stop result: {error:#}"),
+                        format!("Could not verify {label} Force Stop result: {error:#}"),
                     );
                     self.inner.observations.record_force_stop_audit(
                         &operation,
                         AuditOutcome::Failed,
-                        format!("Force Stop result could not be verified: {error:#}"),
+                        format!("{label} Force Stop result could not be verified: {error:#}"),
                     );
                     return Ok(());
                 }
@@ -383,57 +343,56 @@ impl GatewayRuntime {
         operation_id: Option<&str>,
         gate: OwnedMutexGuard<()>,
     ) -> anyhow::Result<()> {
+        let service_id = self.service_id();
+        let label = service_label(service_id);
         let generation = self.spawn_instance(operation_id).await?;
         if let Some(operation_id) = operation_id {
             self.inner.observations.update_operation(
                 operation_id,
                 OperationStatus::Running,
                 0.35,
-                "Gateway process started; waiting for three successful health probes.",
+                format!("{label} process started; waiting for three successful health probes."),
             );
         }
 
         let deadline = Instant::now() + self.inner.start_timeout;
         loop {
-            if self
-                .inner
-                .observations
-                .is_healthy(ServiceId::Gateway, generation)
-            {
+            if self.inner.observations.is_healthy(service_id, generation) {
                 self.inner
                     .observations
-                    .mark_start_succeeded(ServiceId::Gateway, generation);
+                    .mark_start_succeeded(service_id, generation);
+                drop(gate);
                 if let Some(operation_id) = operation_id {
                     self.inner.observations.update_operation(
                         operation_id,
                         OperationStatus::Succeeded,
                         1.0,
-                        "Gateway start succeeded after reaching healthy state.",
+                        format!("{label} start succeeded after reaching healthy state."),
                     );
                 }
-                drop(gate);
                 return Ok(());
             }
             match self
                 .inner
                 .observations
-                .lifecycle_state(ServiceId::Gateway, generation)
+                .lifecycle_state(service_id, generation)
             {
                 Some(
                     LifecycleState::Stopped | LifecycleState::Failed | LifecycleState::Unknown,
-                ) => {
-                    anyhow::bail!("Gateway exited before reaching healthy state");
-                }
+                ) => anyhow::bail!("{label} exited before reaching healthy state"),
                 _ if Instant::now() >= deadline => {
+                    drop(gate);
                     if let Some(operation_id) = operation_id {
                         self.inner.observations.update_operation(
                             operation_id,
                             OperationStatus::Failed,
                             1.0,
-                            "Gateway did not become healthy within the 60-second health window; the process was left running for inspection.",
+                            format!(
+                                "{label} did not become healthy within the {} health window; the process was left running for inspection.",
+                                duration_label(self.inner.start_timeout)
+                            ),
                         );
                     }
-                    drop(gate);
                     return Ok(());
                 }
                 _ => tokio::time::sleep(OPERATION_POLL_INTERVAL).await,
@@ -442,28 +401,31 @@ impl GatewayRuntime {
     }
 
     async fn spawn_instance(&self, operation_id: Option<&str>) -> anyhow::Result<u64> {
+        let service_id = self.service_id();
+        let label = service_label(service_id);
         let mut process = self.inner.process.lock().await;
         if process.instance.is_some() {
-            anyhow::bail!("Gateway already has a Managed Instance");
+            anyhow::bail!("{label} already has a Managed Instance");
         }
         process.abort_tasks();
-        let generation = self.inner.observations.begin_start(ServiceId::Gateway);
+        let generation = self.inner.observations.begin_start(service_id);
         let instance = match ManagedInstance::spawn(&self.inner.definition) {
             Ok(instance) => instance,
             Err(error) => {
-                let message = format!("Gateway process failed to start: {error:#}");
+                let message = format!("{label} process failed to start: {error:#}");
                 self.inner.observations.mark_spawn_failed(
-                    ServiceId::Gateway,
+                    service_id,
                     generation,
                     &message,
-                    FailureCategory::GatewayUnreachable,
+                    failure_category(service_id),
                 );
+                self.mark_nested_unavailable();
                 anyhow::bail!(message);
             }
         };
         let identity = instance.identity().clone();
         self.inner.observations.mark_running(
-            ServiceId::Gateway,
+            service_id,
             generation,
             identity.pid,
             &identity.instance_id,
@@ -474,7 +436,7 @@ impl GatewayRuntime {
                 OperationStatus::Running,
                 0.2,
                 format!(
-                    "Gateway process {} started as a Managed Instance.",
+                    "{label} process {} started as a Managed Instance.",
                     identity.pid
                 ),
             );
@@ -499,21 +461,65 @@ impl GatewayRuntime {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(health.timeout)
             .build()
-            .expect("build Gateway health client");
+            .expect("build Managed Service health client");
         let health_store = self.inner.observations.clone();
         let expected_instance_id = expected_instance_id.to_string();
+        let service_id = self.service_id();
+        let definition = self.inner.definition.clone();
         let health_task = tokio::spawn(async move {
             tokio::time::sleep(health.startup_interval).await;
             loop {
-                let report = probe_gateway(&client, &health, &expected_instance_id).await;
-                health_store.record_probe(
-                    ServiceId::Gateway,
-                    generation,
-                    report.result,
-                    report.failure_category,
-                    report.checked_at,
-                );
-                let next_interval = if health_store.is_healthy(ServiceId::Gateway, generation) {
+                match service_id {
+                    ServiceId::Gateway => {
+                        let report = probe_gateway(&client, &health, &expected_instance_id).await;
+                        health_store.record_probe(
+                            service_id,
+                            generation,
+                            report.result,
+                            report.failure_category,
+                            report.checked_at,
+                        );
+                    }
+                    ServiceId::HostAgent => {
+                        let management = definition
+                            .management
+                            .as_ref()
+                            .expect("Host Agent definition must include management endpoint");
+                        let report =
+                            probe_host_agent(&client, management, &expected_instance_id).await;
+                        if let Some(connectivity) = report.gateway_connectivity {
+                            health_store.set_gateway_connectivity(service_id, connectivity);
+                        } else {
+                            health_store
+                                .set_gateway_connectivity(service_id, GatewayConnectivity::Unknown);
+                        }
+                        health_store.record_probe(
+                            service_id,
+                            generation,
+                            report.result,
+                            report.failure_category,
+                            report.checked_at.clone(),
+                        );
+                        if let Some(app_server) = &report.app_server {
+                            health_store.update_app_server(app_server);
+                        } else if let Some(category) = report.app_server_failure {
+                            health_store.mark_app_server_unavailable(
+                                category,
+                                "Codex app-server observation is unavailable through Host Agent.",
+                            );
+                        } else {
+                            let category = report
+                                .failure_category
+                                .unwrap_or(FailureCategory::HostAgentUnreachable);
+                            health_store.mark_app_server_unavailable(
+                                category,
+                                "Codex app-server cannot be observed without valid Host Agent health evidence.",
+                            );
+                        }
+                    }
+                    ServiceId::CodexAppServer => break,
+                }
+                let next_interval = if health_store.is_healthy(service_id, generation) {
                     health.interval
                 } else {
                     health.startup_interval
@@ -523,18 +529,14 @@ impl GatewayRuntime {
         });
 
         let stale_after = self.inner.definition.health.stale_after;
-        let stale_interval = stale_after
-            .checked_div(5)
-            .unwrap_or(Duration::from_secs(1))
-            .min(Duration::from_secs(1))
-            .max(Duration::from_millis(10));
+        let stale_interval = stale_interval(stale_after);
         let stale_store = self.inner.observations.clone();
         let stale_task = tokio::spawn(async move {
             let mut ticker = tokio::time::interval(stale_interval);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 ticker.tick().await;
-                stale_store.mark_stale(ServiceId::Gateway, generation, stale_after);
+                stale_store.mark_stale(service_id, generation, stale_after);
             }
         });
         (health_task, stale_task)
@@ -545,21 +547,23 @@ impl GatewayRuntime {
         operation_id: &str,
         desired_after_stop: DesiredState,
         gate: OwnedMutexGuard<()>,
-    ) -> anyhow::Result<(bool, OwnedMutexGuard<()>)> {
+    ) -> anyhow::Result<(bool, Option<OwnedMutexGuard<()>>)> {
+        let service_id = self.service_id();
+        let label = service_label(service_id);
         let mut process = self.inner.process.lock().await;
         let generation = process.generation;
         let Some(instance) = process.instance.as_mut() else {
             self.inner.observations.mark_stopped(
-                ServiceId::Gateway,
+                service_id,
                 generation,
                 desired_after_stop,
-                "Gateway is already stopped.",
+                &format!("{label} is already stopped."),
             );
-            return Ok((true, gate));
+            return Ok((true, Some(gate)));
         };
         self.inner
             .observations
-            .mark_stopping(ServiceId::Gateway, generation, desired_after_stop);
+            .mark_stopping(service_id, generation, desired_after_stop);
         self.inner.observations.update_operation(
             operation_id,
             OperationStatus::Running,
@@ -567,18 +571,17 @@ impl GatewayRuntime {
             "Graceful shutdown was requested through the fixed Supervisor control channel.",
         );
         if let Err(error) = instance.request_shutdown() {
-            self.inner.observations.mark_stop_timed_out(
-                ServiceId::Gateway,
-                generation,
-                desired_after_stop,
-            );
+            drop(gate);
+            self.inner
+                .observations
+                .mark_stop_timed_out(service_id, generation, desired_after_stop);
             self.inner.observations.update_operation(
                 operation_id,
                 OperationStatus::Failed,
                 1.0,
-                format!("Gateway control channel failed; Force Stop is required: {error:#}"),
+                format!("{label} control channel failed; Force Stop is required: {error:#}"),
             );
-            return Ok((false, gate));
+            return Ok((false, None));
         }
 
         let deadline = Instant::now() + self.inner.stop_timeout;
@@ -588,19 +591,21 @@ impl GatewayRuntime {
                     process.instance.take();
                     process.abort_tasks();
                     self.inner.observations.mark_stopped(
-                        ServiceId::Gateway,
+                        service_id,
                         generation,
                         desired_after_stop,
-                        "Gateway stopped after the graceful shutdown command.",
+                        &format!("{label} stopped after the graceful shutdown command."),
                     );
-                    return Ok((true, gate));
+                    self.mark_nested_unavailable();
+                    return Ok((true, Some(gate)));
                 }
                 Ok(None) if Instant::now() < deadline => {
                     tokio::time::sleep(OPERATION_POLL_INTERVAL).await;
                 }
                 Ok(None) => {
+                    drop(gate);
                     self.inner.observations.mark_stop_timed_out(
-                        ServiceId::Gateway,
+                        service_id,
                         generation,
                         desired_after_stop,
                     );
@@ -608,13 +613,17 @@ impl GatewayRuntime {
                         operation_id,
                         OperationStatus::StopTimedOut,
                         1.0,
-                        "Gateway did not stop within 15 seconds. It remains running; Force Stop is required.",
+                        format!(
+                            "{label} did not stop within {}. It remains running; Force Stop is required.",
+                            duration_label(self.inner.stop_timeout)
+                        ),
                     );
-                    return Ok((false, gate));
+                    return Ok((false, None));
                 }
                 Err(error) => {
+                    drop(gate);
                     self.inner.observations.mark_stop_timed_out(
-                        ServiceId::Gateway,
+                        service_id,
                         generation,
                         desired_after_stop,
                     );
@@ -623,10 +632,10 @@ impl GatewayRuntime {
                         OperationStatus::Failed,
                         1.0,
                         format!(
-                            "Could not verify graceful stop: {error:#}. Force Stop is required."
+                            "Could not verify {label} graceful stop: {error:#}. Force Stop is required."
                         ),
                     );
-                    return Ok((false, gate));
+                    return Ok((false, None));
                 }
             }
         }
@@ -648,11 +657,12 @@ impl GatewayRuntime {
                         process.abort_tasks();
                         drop(process);
                         runtime.inner.observations.process_exited(
-                            ServiceId::Gateway,
+                            runtime.service_id(),
                             generation,
                             &status,
-                            FailureCategory::GatewayUnreachable,
+                            failure_category(runtime.service_id()),
                         );
+                        runtime.mark_nested_unavailable();
                     }
                     Ok(None) => {}
                     Err(error) => {
@@ -660,161 +670,46 @@ impl GatewayRuntime {
                         process.instance.take();
                         process.abort_tasks();
                         drop(process);
-                        error!(%error, "could not query Gateway process status");
+                        error!(
+                            %error,
+                            service = service_label(runtime.service_id()),
+                            "could not query Managed Service process status"
+                        );
                         runtime.inner.observations.process_exited(
-                            ServiceId::Gateway,
+                            runtime.service_id(),
                             generation,
                             &format!("status query failed: {error:#}"),
-                            FailureCategory::GatewayUnreachable,
+                            failure_category(runtime.service_id()),
                         );
+                        runtime.mark_nested_unavailable();
                     }
                 }
             }
         });
     }
+
+    fn mark_nested_unavailable(&self) {
+        if self.service_id() == ServiceId::HostAgent {
+            self.inner.observations.mark_app_server_unavailable(
+                FailureCategory::HostAgentUnreachable,
+                "Codex app-server cannot be observed because Host Agent is not available.",
+            );
+        }
+    }
 }
 
-impl RuntimeTasks {
-    pub async fn start(
-        config: &SupervisorConfig,
-        observations: ObservationStore,
-        host_management_port: u16,
-        host_management_token: &str,
-    ) -> Self {
-        let handles = Self::start_host_agent(
-            config,
-            observations,
-            host_management_port,
-            host_management_token,
-        )
-        .await;
-        Self { handles }
+fn failure_category(service_id: ServiceId) -> FailureCategory {
+    match service_id {
+        ServiceId::Gateway => FailureCategory::GatewayUnreachable,
+        ServiceId::HostAgent | ServiceId::CodexAppServer => FailureCategory::HostAgentUnreachable,
     }
+}
 
-    async fn start_host_agent(
-        config: &SupervisorConfig,
-        observations: ObservationStore,
-        management_port: u16,
-        management_token: &str,
-    ) -> Vec<JoinHandle<()>> {
-        let definition = ServiceDefinition::host_agent(config, management_port, management_token);
-        let generation = observations.begin_start(ServiceId::HostAgent);
-        let instance = match ManagedInstance::spawn(&definition) {
-            Ok(instance) => instance,
-            Err(error) => {
-                let message = format!("Host Agent process failed to start: {error:#}");
-                observations.mark_spawn_failed(
-                    ServiceId::HostAgent,
-                    generation,
-                    &message,
-                    FailureCategory::HostAgentUnreachable,
-                );
-                observations.mark_app_server_unavailable(
-                    FailureCategory::HostAgentUnreachable,
-                    "Codex app-server cannot be observed because Host Agent failed to start.",
-                );
-                error!(%error, "Host Agent process failed to start");
-                return Vec::new();
-            }
-        };
-        let identity = instance.identity().clone();
-        observations.mark_running(
-            ServiceId::HostAgent,
-            generation,
-            identity.pid,
-            &identity.instance_id,
-        );
-
-        let monitor_store = observations.clone();
-        let monitor = tokio::spawn(async move {
-            let mut instance = instance;
-            let status = instance
-                .wait()
-                .await
-                .map(|status| status.to_string())
-                .unwrap_or_else(|error| format!("wait failed: {error:#}"));
-            monitor_store.process_exited(
-                ServiceId::HostAgent,
-                generation,
-                &status,
-                FailureCategory::HostAgentUnreachable,
-            );
-            monitor_store.mark_app_server_unavailable(
-                FailureCategory::HostAgentUnreachable,
-                "Codex app-server cannot be observed because Host Agent exited.",
-            );
-        });
-
-        let management = definition
-            .management
-            .clone()
-            .expect("Host Agent definition must include management endpoint");
-        let health = definition.health.clone();
-        let client = Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(health.timeout)
-            .build()
-            .expect("build Host Agent health client");
-        let health_store = observations.clone();
-        let expected_instance_id = identity.instance_id.clone();
-        let health_task = tokio::spawn(async move {
-            tokio::time::sleep(health.startup_interval).await;
-            loop {
-                let report = probe_host_agent(&client, &management, &expected_instance_id).await;
-                if let Some(connectivity) = report.gateway_connectivity {
-                    health_store.set_gateway_connectivity(ServiceId::HostAgent, connectivity);
-                } else {
-                    health_store.set_gateway_connectivity(
-                        ServiceId::HostAgent,
-                        GatewayConnectivity::Unknown,
-                    );
-                }
-                health_store.record_probe(
-                    ServiceId::HostAgent,
-                    generation,
-                    report.result,
-                    report.failure_category,
-                    report.checked_at.clone(),
-                );
-                if let Some(app_server) = &report.app_server {
-                    health_store.update_app_server(app_server);
-                } else if let Some(category) = report.app_server_failure {
-                    health_store.mark_app_server_unavailable(
-                        category,
-                        "Codex app-server observation is unavailable through Host Agent.",
-                    );
-                } else {
-                    let category = report
-                        .failure_category
-                        .unwrap_or(FailureCategory::HostAgentUnreachable);
-                    health_store.mark_app_server_unavailable(
-                        category,
-                        "Codex app-server cannot be observed without valid Host Agent health evidence.",
-                    );
-                }
-                let next_interval = if health_store.is_healthy(ServiceId::HostAgent, generation) {
-                    health.interval
-                } else {
-                    health.startup_interval
-                };
-                tokio::time::sleep(next_interval).await;
-            }
-        });
-
-        let stale_after = definition.health.stale_after;
-        let stale_interval = stale_interval(stale_after);
-        let stale_store = observations;
-        let stale_task = tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(stale_interval);
-            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                ticker.tick().await;
-                stale_store.mark_stale(ServiceId::HostAgent, generation, stale_after);
-            }
-        });
-
-        vec![monitor, health_task, stale_task]
+fn service_label(service_id: ServiceId) -> &'static str {
+    match service_id {
+        ServiceId::Gateway => "Gateway",
+        ServiceId::HostAgent => "Host Agent",
+        ServiceId::CodexAppServer => "Codex app-server",
     }
 }
 
@@ -826,15 +721,15 @@ fn stale_interval(stale_after: Duration) -> Duration {
         .max(Duration::from_millis(10))
 }
 
-impl Drop for RuntimeTasks {
-    fn drop(&mut self) {
-        for handle in &self.handles {
-            handle.abort();
-        }
+fn duration_label(duration: Duration) -> String {
+    if duration.as_millis().is_multiple_of(1_000) {
+        format!("{} seconds", duration.as_secs())
+    } else {
+        format!("{} ms", duration.as_millis())
     }
 }
 
-impl GatewayProcess {
+impl RootProcess {
     fn abort_tasks(&mut self) {
         if let Some(task) = self.health_task.take() {
             task.abort();

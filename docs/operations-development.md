@@ -44,18 +44,18 @@ pnpm operations:protocol:test
 
 Unknown protocol majors are rejected. Generated DTOs reject unknown fields.
 
-## Gateway Control
+## Root Service Control
 
 The Supervisor accepts bounded Service Operations through:
 
 ```text
-POST /v1/services/gateway/operations
+POST /v1/services/{gateway|host-agent}/operations
 GET  /v1/operations/{id}
 ```
 
 Every request includes a client-generated `clientOperationId`. Reusing that ID for the same service and action returns the original server operation; reusing it for a different request is rejected. Per-service mutation requests conflict with `operation_in_progress` rather than racing.
 
-Stop and Restart require the exact service ID as confirmation. Force Stop requires the stronger `force-stop:gateway` phrase in the app and records a high-severity Audit Entry. Start and Restart report success only after the replacement Gateway instance reaches the healthy threshold. A health timeout leaves the process running for inspection. Normal Stop waits 15 seconds and reports `stop-timed-out` without killing; Force Stop is the only path that terminates the Job Object process tree.
+The Gateway and Host Agent share the same root-service state machine. Stop and Restart require the exact service ID as confirmation. Force Stop requires the stronger `force-stop:<service-id>` phrase in the app and records a high-severity Audit Entry. Start and Restart report success only after the replacement instance reaches the healthy threshold. A health timeout leaves the process running for inspection. Normal Stop waits 15 seconds and reports `stop-timed-out` without killing; Force Stop is the only path that terminates the Job Object process tree.
 
 Normal shutdown uses the Supervisor-owned stdin pipe and the fixed command:
 
@@ -63,9 +63,9 @@ Normal shutdown uses the Supervisor-owned stdin pipe and the fixed command:
 { "type": "shutdown" }
 ```
 
-The Gateway rejects malformed, unknown, oversized, or extra-field control lines. There is no API, PID, process-name, shell, or arbitrary-command control path.
+The Gateway and Host Agent reject malformed, unknown, oversized, or extra-field control lines. There is no API, PID, process-name, shell, or arbitrary-command control path.
 
-For fast Windows fixture tests, `GPT_REMOTE_OPERATIONS_START_TIMEOUT_MS` and `GPT_REMOTE_OPERATIONS_STOP_TIMEOUT_MS` may override the production 60-second and 15-second windows.
+For fast Windows fixture tests, `GPT_REMOTE_OPERATIONS_START_TIMEOUT_MS` and `GPT_REMOTE_OPERATIONS_STOP_TIMEOUT_MS` override Gateway windows; the `GPT_REMOTE_OPERATIONS_HOST_AGENT_START_TIMEOUT_MS` and `GPT_REMOTE_OPERATIONS_HOST_AGENT_STOP_TIMEOUT_MS` equivalents cover Host Agent windows. `GPT_REMOTE_OPERATIONS_APP_SERVER_RESTART_TIMEOUT_MS` overrides the nested app-server graceful-stop window while preserving the same timeout behavior.
 
 Operation records, Audit Entries, and the ordered event sequence are currently an in-memory journal behind the Supervisor observation store. Ticket 09 replaces the backing journal with durable storage without changing the control state machine or HTTP/WebSocket DTOs.
 
@@ -89,9 +89,11 @@ The Supervisor creates a fresh loopback management port and bearer token for eac
 - `GPT_REMOTE_MANAGEMENT_TOKEN`
 - `GPT_REMOTE_INSTANCE_ID`
 
-The Host Agent binds only `127.0.0.1`. Its management surface exposes observation-only `GET /v1/health` and `GET /v1/app-server`; both require the injected bearer token and operations protocol major. Browser `Origin` requests fail closed. These routes are not Gateway capabilities and must never be added to the Gateway relay allowlist.
+The Host Agent binds only `127.0.0.1`. Its authenticated management surface exposes `GET /v1/health`, `GET /v1/app-server`, `POST /v1/app-server/operations`, and `GET /v1/app-server/operations/{id}`. All require the injected bearer token and operations protocol major; Browser `Origin` requests fail closed. These routes are not Gateway capabilities and must never be added to the Gateway relay allowlist.
 
-Host Agent health is based on the loopback management endpoint. `gatewayConnectivity` is independent: a disconnected Gateway does not make a reachable Host Agent unhealthy. The nested Codex app-server is observed through Host Agent only, has an opaque Host-Agent-owned instance ID, and is never controlled by the Supervisor through a PID. A Host Agent Job Object owns each app-server process tree so closing the Host Agent generation cleans up the nested process and descendants.
+Host Agent health is based on the loopback management endpoint. `gatewayConnectivity` is independent: a disconnected Gateway does not make a reachable Host Agent unhealthy. The nested Codex app-server is observed and controlled through Host Agent only, has an opaque Host-Agent-owned instance ID, and is never controlled by the Supervisor through a PID. Host Agent management accepts only `inspect` and confirmed `restart` for the nested service; direct start, stop, and Force Stop return `operation_not_supported`.
+
+An app-server restart closes the child's stdin to request graceful termination and waits 15 seconds by default. It never force-stops implicitly. On timeout the operation becomes `stop-timed-out`, the old generation remains observable with its original instance ID, and the UI directs the Owner to Restart or Force Stop Host Agent. Host Agent root operations and nested app-server restarts share one concurrency gate, so they cannot race; unrelated Gateway operations remain independent. A Host Agent Job Object owns each app-server process tree so closing the Host Agent generation cleans up the nested process and descendants.
 
 ## Windows Plugin Symlinks And Sandbox State
 

@@ -2,7 +2,10 @@ use anyhow::{Context, Result, bail};
 use directories::ProjectDirs;
 use std::env;
 use std::path::PathBuf;
+use std::time::Duration;
 use uuid::Uuid;
+
+const DEFAULT_APP_SERVER_RESTART_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
 pub struct AgentConfig {
@@ -18,6 +21,7 @@ pub struct AgentConfig {
 pub struct ManagementConfig {
     pub port: u16,
     pub token: String,
+    pub app_server_restart_timeout: Duration,
 }
 
 impl AgentConfig {
@@ -50,7 +54,14 @@ impl AgentConfig {
                 if token.len() < 32 {
                     bail!("GPT_REMOTE_MANAGEMENT_TOKEN must contain at least 32 characters");
                 }
-                Some(ManagementConfig { port, token })
+                Some(ManagementConfig {
+                    port,
+                    token,
+                    app_server_restart_timeout: env_duration(
+                        "GPT_REMOTE_APP_SERVER_RESTART_TIMEOUT_MS",
+                        DEFAULT_APP_SERVER_RESTART_TIMEOUT,
+                    )?,
+                })
             }
             _ => bail!(
                 "GPT_REMOTE_MANAGEMENT_PORT and GPT_REMOTE_MANAGEMENT_TOKEN must be provided together"
@@ -92,4 +103,17 @@ impl std::fmt::Debug for AgentConfig {
 
 fn optional_env(name: &str) -> Option<String> {
     env::var(name).ok().filter(|value| !value.trim().is_empty())
+}
+
+fn env_duration(name: &str, fallback: Duration) -> Result<Duration> {
+    let Some(value) = optional_env(name) else {
+        return Ok(fallback);
+    };
+    let milliseconds = value
+        .parse::<u64>()
+        .with_context(|| format!("{name} must be a positive integer number of milliseconds"))?;
+    if milliseconds == 0 {
+        bail!("{name} must be greater than zero");
+    }
+    Ok(Duration::from_millis(milliseconds))
 }
