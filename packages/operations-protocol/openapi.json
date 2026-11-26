@@ -83,6 +83,220 @@
           }
         }
       }
+    },
+    "/v1/services": {
+      "get": {
+        "operationId": "listServices",
+        "summary": "Read the ordered Service Tree snapshot",
+        "parameters": [
+          {
+            "name": "X-Operations-Protocol-Major",
+            "in": "header",
+            "required": true,
+            "description": "Major version implemented by the Operations App.",
+            "schema": {
+              "type": "integer",
+              "const": 1
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current Service Tree observation snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceTreeSnapshot"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Untrusted browser Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Unsupported operations protocol major",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/services/{id}": {
+      "get": {
+        "operationId": "getService",
+        "summary": "Read one Service Observation",
+        "parameters": [
+          {
+            "name": "X-Operations-Protocol-Major",
+            "in": "header",
+            "required": true,
+            "description": "Major version implemented by the Operations App.",
+            "schema": {
+              "type": "integer",
+              "const": 1
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ServiceId"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current Service Observation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceObservation"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Untrusted browser Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown Managed Service ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Unsupported operations protocol major",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/events": {
+      "get": {
+        "operationId": "streamEvents",
+        "summary": "Open the authenticated ordered observation event stream",
+        "parameters": [
+          {
+            "name": "X-Operations-Protocol-Major",
+            "in": "header",
+            "required": true,
+            "description": "Major version implemented by the Operations App.",
+            "schema": {
+              "type": "integer",
+              "const": 1
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "WebSocket switched to the ordered operations event stream",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Untrusted browser Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Unsupported operations protocol major",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-websocket-schema": "websocket.schema.json"
+      }
     }
   },
   "components": {
@@ -338,7 +552,9 @@
           "instanceKind",
           "restartPolicy",
           "lastTransitionAt",
-          "currentOperationId"
+          "currentOperationId",
+          "healthEvidence",
+          "instanceId"
         ],
         "properties": {
           "serviceId": {
@@ -402,6 +618,28 @@
           },
           "currentOperationId": {
             "type": ["string", "null"]
+          },
+          "healthEvidence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HealthEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "instanceId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque per-spawn identity. PIDs are diagnostic only; this value is not an ownership credential."
           }
         }
       },
@@ -459,6 +697,130 @@
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "ServiceEventKind": {
+        "type": "string",
+        "enum": ["lifecycle", "health", "process"]
+      },
+      "EventSeverity": {
+        "type": "string",
+        "enum": ["info", "warning", "error"]
+      },
+      "HealthProbeResult": {
+        "type": "string",
+        "enum": ["healthy", "unhealthy"]
+      },
+      "HealthEvidence": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "result",
+          "checkedAt",
+          "consecutiveSuccesses",
+          "consecutiveFailures",
+          "failureCategory"
+        ],
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/HealthProbeResult"
+          },
+          "checkedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "consecutiveSuccesses": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "consecutiveFailures": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failureCategory": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FailureCategory"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ServiceEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "eventId",
+          "serviceId",
+          "kind",
+          "severity",
+          "occurredAt",
+          "lifecycleState",
+          "healthState",
+          "desiredState",
+          "failureCategory",
+          "message"
+        ],
+        "properties": {
+          "eventId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "serviceId": {
+            "$ref": "#/components/schemas/ServiceId"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ServiceEventKind"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/EventSeverity"
+          },
+          "occurredAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lifecycleState": {
+            "$ref": "#/components/schemas/LifecycleState"
+          },
+          "healthState": {
+            "$ref": "#/components/schemas/HealthState"
+          },
+          "desiredState": {
+            "$ref": "#/components/schemas/DesiredState"
+          },
+          "failureCategory": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FailureCategory"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "ServiceTreeSnapshot": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["summary", "services"],
+        "properties": {
+          "summary": {
+            "$ref": "#/components/schemas/StackSummary"
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ServiceObservation"
+            }
           }
         }
       }

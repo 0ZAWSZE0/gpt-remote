@@ -30,6 +30,15 @@ for (const route of Object.keys(openapi.paths)) {
   assert(route.startsWith("/v1/"), `route ${route} is outside /v1`);
 }
 
+const requiredServicePaths = [
+  "/v1/services",
+  "/v1/services/{id}",
+  "/v1/events",
+];
+for (const route of requiredServicePaths) {
+  assert(openapi.paths[route]?.get, `${route} GET operation is required`);
+}
+
 const session = openapi.paths["/v1/session"]?.get;
 assert(session, "GET /v1/session is required");
 assert(
@@ -106,6 +115,9 @@ const expectedEnums = {
     "unknown_failure",
   ],
   InstanceKind: ["managed", "unmanaged"],
+  ServiceEventKind: ["lifecycle", "health", "process"],
+  EventSeverity: ["info", "warning", "error"],
+  HealthProbeResult: ["healthy", "unhealthy"],
   OperationAction: [
     "inspect",
     "start",
@@ -144,6 +156,8 @@ for (const field of [
   "gatewayConnectivity",
   "failureCategory",
   "instanceKind",
+  "healthEvidence",
+  "instanceId",
   "restartPolicy",
   "lastTransitionAt",
   "currentOperationId",
@@ -158,6 +172,11 @@ assert(
   JSON.stringify(websocket.properties?.type?.enum) ===
     JSON.stringify(openapi.components.schemas.EventType.enum),
   "WebSocket event types must match the OpenAPI EventType enum"
+);
+assert(
+  websocket.properties?.payload?.["x-contract-schemas"]?.snapshot ===
+    "ServiceTreeSnapshot",
+  "WebSocket snapshots must reference ServiceTreeSnapshot"
 );
 
 assert(

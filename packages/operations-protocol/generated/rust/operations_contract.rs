@@ -6,6 +6,9 @@ pub const PROTOCOL_VERSION: &str = "1.0.0";
 pub const PROTOCOL_MAJOR: u16 = 1;
 pub const PROTOCOL_MAJOR_HEADER: &str = "x-operations-protocol-major";
 pub const SESSION_PATH: &str = "/v1/session";
+pub const SERVICES_PATH: &str = "/v1/services";
+pub const SERVICE_PATH_PREFIX: &str = "/v1/services/";
+pub const EVENTS_PATH: &str = "/v1/events";
 pub const ERROR_CODES: &[&str] = &[
     "confirmation_required",
     "force_stop_required",
@@ -183,6 +186,34 @@ pub enum EventType {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ServiceEventKind {
+    #[serde(rename = "lifecycle")]
+    Lifecycle,
+    #[serde(rename = "health")]
+    Health,
+    #[serde(rename = "process")]
+    Process,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum EventSeverity {
+    #[serde(rename = "info")]
+    Info,
+    #[serde(rename = "warning")]
+    Warning,
+    #[serde(rename = "error")]
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum HealthProbeResult {
+    #[serde(rename = "healthy")]
+    Healthy,
+    #[serde(rename = "unhealthy")]
+    Unhealthy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ErrorCode {
     #[serde(rename = "confirmation_required")]
     ConfirmationRequired,
@@ -258,6 +289,16 @@ pub struct RestartPolicy {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HealthEvidence {
+    pub result: HealthProbeResult,
+    pub checked_at: String,
+    pub consecutive_successes: u32,
+    pub consecutive_failures: u32,
+    pub failure_category: Option<FailureCategory>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ServiceObservation {
     pub service_id: ServiceId,
     pub parent_service_id: Option<ServiceId>,
@@ -267,9 +308,33 @@ pub struct ServiceObservation {
     pub gateway_connectivity: Option<GatewayConnectivity>,
     pub failure_category: Option<FailureCategory>,
     pub instance_kind: Option<InstanceKind>,
+    pub instance_id: Option<String>,
+    pub health_evidence: Option<HealthEvidence>,
     pub restart_policy: RestartPolicy,
     pub last_transition_at: String,
     pub current_operation_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceTreeSnapshot {
+    pub summary: StackSummary,
+    pub services: Vec<ServiceObservation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceEvent {
+    pub event_id: u64,
+    pub service_id: ServiceId,
+    pub kind: ServiceEventKind,
+    pub severity: EventSeverity,
+    pub occurred_at: String,
+    pub lifecycle_state: LifecycleState,
+    pub health_state: HealthState,
+    pub desired_state: DesiredState,
+    pub failure_category: Option<FailureCategory>,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]

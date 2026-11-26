@@ -2,15 +2,18 @@ import 'package:material_ui/material_ui.dart';
 
 import 'features/connection/connection_page.dart';
 import 'session/supervisor_connector.dart';
+import 'session/supervisor_observation_client.dart';
 
 final class OperationsApp extends StatelessWidget {
   const OperationsApp({
     super.key,
     required this.connector,
+    this.observationClientFactory = createLoopbackObservationClient,
     this.themeMode = ThemeMode.system,
   });
 
   final SupervisorConnector connector;
+  final SupervisorObservationClientFactory observationClientFactory;
   final ThemeMode themeMode;
 
   @override
@@ -24,7 +27,10 @@ final class OperationsApp extends StatelessWidget {
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       theme: _theme(Brightness.light),
       darkTheme: _theme(Brightness.dark),
-      home: ConnectionPage(connector: connector),
+      home: ConnectionPage(
+        connector: connector,
+        observationClientFactory: observationClientFactory,
+      ),
     );
   }
 
