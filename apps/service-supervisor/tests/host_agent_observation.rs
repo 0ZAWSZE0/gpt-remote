@@ -23,6 +23,10 @@ struct RunningSupervisor {
 
 impl RunningSupervisor {
     fn start() -> Self {
+        Self::start_with(&[])
+    }
+
+    fn start_with(extra_env: &[(&str, &str)]) -> Self {
         let runtime = tempfile::tempdir().expect("runtime directory");
         let runtime_path = runtime.path().to_path_buf();
         let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -32,7 +36,8 @@ impl RunningSupervisor {
         let host_management_port = free_port();
         let host_control_file = runtime_path.join("host-agent-fixture-control.txt");
         let host_launch_file = runtime_path.join("host-agent-fixture-launch.json");
-        let child = Command::new(env!("CARGO_BIN_EXE_gpt-remote-service-supervisor"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_gpt-remote-service-supervisor"));
+        command
             .env("GPT_REMOTE_OPERATIONS_RUNTIME_DIR", &runtime_path)
             .env(
                 "GPT_REMOTE_OPERATIONS_GATEWAY_ENTRYPOINT",
@@ -71,7 +76,11 @@ impl RunningSupervisor {
             .env("GPT_REMOTE_OPERATIONS_HEALTH_INTERVAL_MS", "40")
             .env("GPT_REMOTE_OPERATIONS_HEALTH_TIMEOUT_MS", "100")
             .env("GPT_REMOTE_OPERATIONS_HEALTH_STALE_MS", "500")
-            .env("GPT_REMOTE_FIXTURE_MODE", "healthy")
+            .env("GPT_REMOTE_FIXTURE_MODE", "healthy");
+        for (name, value) in extra_env {
+            command.env(name, value);
+        }
+        let child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -179,6 +188,7 @@ async fn supervisor_observes_healthy_host_agent_and_nested_app_server_independen
         sleep(Duration::from_millis(50)).await;
     }
     let ready = ready.expect("Host Agent and nested app-server should become observable");
+    assert_eq!(ready["summary"], "healthy");
     let host = service(&ready, "host-agent");
     let app = service(&ready, "codex-app-server");
     assert_eq!(host["parentServiceId"], Value::Null);
@@ -213,6 +223,7 @@ async fn supervisor_observes_healthy_host_agent_and_nested_app_server_independen
         sleep(Duration::from_millis(50)).await;
     }
     let disconnected = disconnected.expect("disconnected Gateway Connectivity should be observed");
+    assert_eq!(disconnected["summary"], "degraded");
     let host = service(&disconnected, "host-agent");
     assert_eq!(host["healthState"], "healthy");
     assert_eq!(host["failureCategory"], Value::Null);
@@ -233,6 +244,7 @@ async fn supervisor_observes_healthy_host_agent_and_nested_app_server_independen
         sleep(Duration::from_millis(50)).await;
     }
     let failed = failed.expect("nested app-server failure should be observed");
+    assert_eq!(failed["summary"], "degraded");
     let host = service(&failed, "host-agent");
     let app = service(&failed, "codex-app-server");
     assert_eq!(host["healthState"], "healthy");
@@ -250,4 +262,36 @@ async fn supervisor_observes_healthy_host_agent_and_nested_app_server_independen
             .expect("Gateway management-path probe");
         assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
     }
+}
+
+#[tokio::test]
+async fn host_agent_health_rejects_a_foreign_instance_identity() {
+    let supervisor = RunningSupervisor::start_with(&[(
+        "GPT_REMOTE_FIXTURE_HOST_ADVERTISED_INSTANCE_ID",
+        "foreign-host-agent-instance",
+    )]);
+    let supervisor_port = supervisor.port();
+    let token = supervisor.token();
+    let client = reqwest::Client::new();
+
+    let mut rejected = None;
+    for _ in 0..160 {
+        let snapshot = get_services(&client, supervisor_port, &token).await;
+        let host = service(&snapshot, "host-agent");
+        if host["healthState"] == "unhealthy"
+            && host["failureCategory"] == "host_agent_invalid_response"
+        {
+            rejected = Some(snapshot);
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+
+    let rejected = rejected.expect("Host Agent health must bind to the launched instance identity");
+    assert_eq!(rejected["summary"], "unhealthy");
+    let host = service(&rejected, "host-agent");
+    let app = service(&rejected, "codex-app-server");
+    assert_eq!(host["lifecycleState"], "running");
+    assert_eq!(host["gatewayConnectivity"], "unknown");
+    assert_eq!(app["failureCategory"], "host_agent_invalid_response");
 }

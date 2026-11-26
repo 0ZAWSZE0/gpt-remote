@@ -1,7 +1,7 @@
 use crate::definition::{HealthCheckSpec, ManagementEndpointSpec};
 use crate::operations_contract::{
     AppServerObservation, FailureCategory, GatewayConnectivity, HealthProbeResult, HostAgentHealth,
-    PROTOCOL_MAJOR_HEADER,
+    PROTOCOL_MAJOR, PROTOCOL_MAJOR_HEADER,
 };
 use chrono::{SecondsFormat, Utc};
 use reqwest::Client;
@@ -25,6 +25,7 @@ pub struct HostAgentProbeReport {
 pub async fn probe_host_agent(
     client: &Client,
     management: &ManagementEndpointSpec,
+    expected_instance_id: &str,
 ) -> HostAgentProbeReport {
     let mut gateway_connectivity = None;
     let mut app_server = None;
@@ -34,7 +35,7 @@ pub async fn probe_host_agent(
     let health_response = client
         .get(&management.health_url)
         .bearer_auth(&management.token)
-        .header(PROTOCOL_MAJOR_HEADER, "1")
+        .header(PROTOCOL_MAJOR_HEADER, PROTOCOL_MAJOR.to_string())
         .send()
         .await;
     let (result, failure_category) = match health_response {
@@ -42,7 +43,8 @@ pub async fn probe_host_agent(
             match response.json::<HostAgentHealth>().await {
                 Ok(health)
                     if health.service == management.expected_service
-                        && health.protocol_major == 1 =>
+                        && health.instance_id == expected_instance_id
+                        && health.protocol_major == PROTOCOL_MAJOR =>
                 {
                     gateway_connectivity = Some(health.gateway_connectivity);
                     (HealthProbeResult::Healthy, None)
@@ -67,13 +69,13 @@ pub async fn probe_host_agent(
         let response = client
             .get(&management.app_server_url)
             .bearer_auth(&management.token)
-            .header(PROTOCOL_MAJOR_HEADER, "1")
+            .header(PROTOCOL_MAJOR_HEADER, PROTOCOL_MAJOR.to_string())
             .send()
             .await;
         match response {
             Ok(response) if response.status().is_success() => {
                 match response.json::<AppServerObservation>().await {
-                    Ok(observation) if observation.protocol_major == 1 => {
+                    Ok(observation) if observation.protocol_major == PROTOCOL_MAJOR => {
                         app_server = Some(observation);
                     }
                     _ => app_server_failure = Some(FailureCategory::HostAgentInvalidResponse),

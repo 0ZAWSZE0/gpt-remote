@@ -15,6 +15,10 @@ function recordPids() {
       appServerPid: process.pid,
       grandchildPid: grandchild?.pid ?? null,
       initialized,
+      managementTokenPresent: Boolean(process.env.GPT_REMOTE_MANAGEMENT_TOKEN),
+      managementPortPresent: Boolean(process.env.GPT_REMOTE_MANAGEMENT_PORT),
+      supervisedPresent: Boolean(process.env.GPT_REMOTE_SUPERVISED),
+      hostInstanceIdPresent: Boolean(process.env.GPT_REMOTE_INSTANCE_ID),
     }),
     "utf8"
   );

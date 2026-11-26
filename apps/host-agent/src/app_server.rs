@@ -51,6 +51,11 @@ pub struct AppServer {
 impl AppServer {
     pub async fn start(codex_command: &str) -> Result<(Arc<Self>, broadcast::Receiver<AppEvent>)> {
         let mut command = build_command(codex_command, "app-server");
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+            command.creation_flags(CREATE_SUSPENDED);
+        }
         command
             .arg("--listen")
             .arg("stdio://")
@@ -404,6 +409,13 @@ impl AppServerJob {
             unsafe { CloseHandle(job) };
             return Err(anyhow!("app-server did not join its Host Agent Job Object"));
         }
+        let process_id = child
+            .id()
+            .ok_or_else(|| anyhow!("app-server process ID is unavailable"))?;
+        if let Err(error) = resume_process_threads(process_id) {
+            unsafe { CloseHandle(job) };
+            return Err(error).context("resume app-server after Job Object assignment");
+        }
         Ok(Self {
             handle: job as usize,
         })
@@ -421,6 +433,53 @@ impl Drop for AppServerJob {
     }
 }
 
+#[cfg(windows)]
+fn resume_process_threads(process_id: u32) -> Result<()> {
+    use std::mem::{size_of, zeroed};
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::last_os_error())
+            .context("snapshot app-server threads before resume");
+    }
+
+    let result = (|| {
+        let mut entry: THREADENTRY32 = unsafe { zeroed() };
+        entry.dwSize = size_of::<THREADENTRY32>() as u32;
+        let mut has_entry = unsafe { Thread32First(snapshot, &mut entry) };
+        let mut resumed = false;
+        while has_entry != 0 {
+            if entry.th32OwnerProcessID == process_id {
+                let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+                if thread.is_null() {
+                    return Err(std::io::Error::last_os_error())
+                        .context("open suspended app-server thread");
+                }
+                let resume_result = unsafe { ResumeThread(thread) };
+                let resume_error = std::io::Error::last_os_error();
+                unsafe { CloseHandle(thread) };
+                if resume_result == u32::MAX {
+                    return Err(resume_error).context("resume suspended app-server thread");
+                }
+                resumed = true;
+            }
+            has_entry = unsafe { Thread32Next(snapshot, &mut entry) };
+        }
+        if !resumed {
+            return Err(anyhow!("suspended app-server has no resumable thread"));
+        }
+        Ok(())
+    })();
+
+    unsafe { CloseHandle(snapshot) };
+    result
+}
+
 #[cfg(not(windows))]
 struct AppServerJob;
 
@@ -433,7 +492,7 @@ impl AppServerJob {
 
 fn build_command(codex_command: &str, subcommand: &str) -> Command {
     #[cfg(windows)]
-    {
+    let mut command = {
         if codex_command.to_ascii_lowercase().ends_with(".exe") {
             let mut command = Command::new(codex_command);
             command.arg(subcommand);
@@ -443,11 +502,19 @@ fn build_command(codex_command: &str, subcommand: &str) -> Command {
             command.args(["/C", codex_command, subcommand]);
             command
         }
-    }
+    };
     #[cfg(not(windows))]
-    {
+    let mut command = {
         let mut command = Command::new(codex_command);
         command.arg(subcommand);
         command
-    }
+    };
+
+    // Nested Codex must inherit the Owner profile, not the Host Agent control capability.
+    command
+        .env_remove("GPT_REMOTE_MANAGEMENT_PORT")
+        .env_remove("GPT_REMOTE_MANAGEMENT_TOKEN")
+        .env_remove("GPT_REMOTE_SUPERVISED")
+        .env_remove("GPT_REMOTE_INSTANCE_ID");
+    command
 }

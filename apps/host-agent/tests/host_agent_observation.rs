@@ -288,6 +288,10 @@ async fn host_agent_job_object_cleans_up_the_app_server_process_tree() {
     let metadata = wait_for_json(&pids, Duration::from_secs(5));
     let app_server_pid = metadata["appServerPid"].as_u64().expect("app-server PID") as u32;
     let grandchild_pid = metadata["grandchildPid"].as_u64().expect("grandchild PID") as u32;
+    assert_eq!(metadata["managementTokenPresent"], false);
+    assert_eq!(metadata["managementPortPresent"], false);
+    assert_eq!(metadata["supervisedPresent"], false);
+    assert_eq!(metadata["hostInstanceIdPresent"], false);
     assert!(process_exists(app_server_pid));
     assert!(process_exists(grandchild_pid));
 

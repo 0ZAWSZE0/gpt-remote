@@ -10,6 +10,8 @@ if (!Number.isSafeInteger(port) || port <= 0) {
 if (!token) throw new Error("GPT_REMOTE_MANAGEMENT_TOKEN is required");
 const instanceId = process.env.GPT_REMOTE_INSTANCE_ID;
 if (!instanceId) throw new Error("GPT_REMOTE_INSTANCE_ID is required");
+const advertisedInstanceId =
+  process.env.GPT_REMOTE_FIXTURE_HOST_ADVERTISED_INSTANCE_ID ?? instanceId;
 
 const controlFile = process.env.GPT_REMOTE_FIXTURE_HOST_CONTROL_FILE;
 const launchFile = process.env.GPT_REMOTE_FIXTURE_HOST_LAUNCH_FILE;
@@ -120,7 +122,7 @@ const server = http.createServer((request, response) => {
         protocolVersion: "1.0.0",
         protocolMajor: 1,
         service: "gpt-remote-host-agent",
-        instanceId,
+        instanceId: advertisedInstanceId,
         agentVersion: "fixture-1.0.0",
         gatewayConnectivity: activeMode.startsWith("disconnected")
           ? "disconnected"

@@ -2,7 +2,7 @@ use crate::config::SupervisorConfig;
 use crate::definition::ServiceDefinition;
 use crate::health::{probe_gateway, probe_host_agent};
 use crate::observation::ObservationStore;
-use crate::operations_contract::{FailureCategory, ServiceId};
+use crate::operations_contract::{FailureCategory, GatewayConnectivity, ServiceId};
 use crate::process::ManagedInstance;
 use reqwest::Client;
 use std::time::Duration;
@@ -188,12 +188,18 @@ impl RuntimeTasks {
             .build()
             .expect("build Host Agent health client");
         let health_store = observations.clone();
+        let expected_instance_id = identity.instance_id.clone();
         let health_task = tokio::spawn(async move {
             tokio::time::sleep(health.startup_interval).await;
             loop {
-                let report = probe_host_agent(&client, &management).await;
+                let report = probe_host_agent(&client, &management, &expected_instance_id).await;
                 if let Some(connectivity) = report.gateway_connectivity {
                     health_store.set_gateway_connectivity(ServiceId::HostAgent, connectivity);
+                } else {
+                    health_store.set_gateway_connectivity(
+                        ServiceId::HostAgent,
+                        GatewayConnectivity::Unknown,
+                    );
                 }
                 health_store.record_probe(
                     ServiceId::HostAgent,
@@ -210,9 +216,12 @@ impl RuntimeTasks {
                         "Codex app-server observation is unavailable through Host Agent.",
                     );
                 } else {
+                    let category = report
+                        .failure_category
+                        .unwrap_or(FailureCategory::HostAgentUnreachable);
                     health_store.mark_app_server_unavailable(
-                        FailureCategory::HostAgentUnreachable,
-                        "Codex app-server cannot be observed because Host Agent is unreachable.",
+                        category,
+                        "Codex app-server cannot be observed without valid Host Agent health evidence.",
                     );
                 }
                 let next_interval = if health_store.is_healthy(ServiceId::HostAgent, generation) {

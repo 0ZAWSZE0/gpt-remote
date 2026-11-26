@@ -566,31 +566,37 @@ fn stack_summary(observations: &[ServiceObservation]) -> StackSummary {
     }) {
         return StackSummary::Stopped;
     }
-    if observations.iter().any(|service| {
+    if roots.iter().any(|service| {
         service.lifecycle_state == LifecycleState::Failed
             || service.health_state == HealthState::Unhealthy
     }) {
         return StackSummary::Unhealthy;
     }
-    if roots.iter().all(|service| {
+
+    let roots_healthy = roots.iter().all(|service| {
         service.lifecycle_state == LifecycleState::Running
             && service.health_state == HealthState::Healthy
-    }) && observations.iter().all(|service| {
+    });
+    if !roots_healthy {
+        return StackSummary::Unknown;
+    }
+
+    let all_services_healthy = observations.iter().all(|service| {
         service.lifecycle_state == LifecycleState::Running
             && service.health_state == HealthState::Healthy
-    }) && roots
-        .iter()
-        .all(|service| service.gateway_connectivity != Some(GatewayConnectivity::Disconnected))
-    {
+    });
+    let connectivity_healthy = roots.iter().all(|service| {
+        matches!(
+            service.gateway_connectivity,
+            None | Some(GatewayConnectivity::Connected)
+        )
+    });
+    if all_services_healthy && connectivity_healthy {
         return StackSummary::Healthy;
     }
-    if roots.iter().all(|service| {
-        service.lifecycle_state == LifecycleState::Running
-            && service.health_state == HealthState::Healthy
-    }) {
-        return StackSummary::Degraded;
-    }
-    StackSummary::Unknown
+
+    // Healthy root processes with an impaired nested service or dependency are degraded.
+    StackSummary::Degraded
 }
 
 fn service_label(service_id: ServiceId) -> &'static str {
