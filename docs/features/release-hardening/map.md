@@ -8,8 +8,10 @@
 ## Decisions so far
 
 - 01: The local tracker is durable under `docs/features/<feature>/`; `.scratch/` remains ignored runtime scratch, and `pnpm check:tracker` verifies the boundary. See `issues/01-make-local-tracker-durable.md`.
+- 06: LAN readiness uses an explicit RFC1918 address and a read-only process-level preflight. Deterministic facts drive command-boundary tests; the firewall setup script shares the same exact-rule validator and repairs invalid rules only when explicitly invoked. See `issues/06-add-lan-readiness-preflight.md`.
 
 ## Fog
 
-- Tickets 02 through 06 remain agent-implementable release-hardening work.
+- Tickets 02 through 05 remain agent-implementable release-hardening work.
+- Ticket 06 is implemented, but a live READY result still depends on the actual elevated host, Gateway listener, private adapter, and firewall state.
 - Ticket 07 remains `ready-for-human` until the Owner supplies physical-phone evidence.
