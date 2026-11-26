@@ -12,6 +12,7 @@
 - [x] Expired sessions are rejected without creating a new session.
 - [x] A Host with missing required capabilities becomes incompatible and cannot execute.
 - [x] An incompatible Host cannot overwrite an already enrolled Host public key.
+- [x] Host reconnect status, routing, and metadata change only after challenge signature verification.
 - [x] The regression tests run in the normal Gateway test suite without a live Codex Host.
 
 ## Answer
@@ -19,16 +20,19 @@
 Owner session lifecycle coverage now exercises current-Device logout, logout-all, sliding expiry,
 and fail-closed expiry through `Fastify.inject()` with an independent clock. Host trust coverage
 uses the existing fake WebSocket seam to prove that incomplete enrollment is rejected, replayed
-enrollment cannot replace an enrolled public key, and incompatible reconnects cannot retain or
-route through an older authenticated connection.
+enrollment cannot replace an enrolled public key, and Host identity metadata alone cannot evict or
+downgrade an authenticated Host connection.
 
-The reconnect tests exposed a real trust-boundary defect: an incompatible `host.hello` changed the
-stored Host status but left the previous authenticated socket in the routing map. The Gateway now
-invalidates that connection, rejects its pending work, closes it, and preserves the incompatible
-status so the Host cannot execute until it reconnects with every required capability.
+The reconnect tests exposed a real trust-boundary defect: `host.hello` changed routing, status, or
+capabilities before the new socket proved possession of the enrolled private key. Host ID and
+public key are forgeable metadata, so the Gateway now treats `host.hello` as challenge-only. It
+commits compatible routing and metadata only after signature verification. A validly signed
+incompatible reconnect becomes incompatible and loses execution only after verification, while an
+unsigned spoof leaves the active Host untouched. Compatible reconnects atomically replace routing,
+and a superseded socket can no longer mark the replacement offline.
 
 Verification:
 
-- `pnpm --dir apps/gateway test`: 17 tests passed.
+- `pnpm --dir apps/gateway test`: 19 tests passed.
 - `pnpm --dir apps/gateway typecheck`: passed.
 - `pnpm --dir apps/gateway lint`: passed.

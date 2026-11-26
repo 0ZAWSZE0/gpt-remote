@@ -8,7 +8,7 @@
 ## Decisions so far
 
 - 01: The local tracker is durable under `docs/features/<feature>/`; `.scratch/` remains ignored runtime scratch, and `pnpm check:tracker` verifies the boundary. See `issues/01-make-local-tracker-durable.md`.
-- 03: Owner session lifecycle and Host capability trust boundaries have hermetic regression coverage. Incompatible Host reconnects now invalidate and close any older authenticated socket. See `issues/03-harden-session-and-host-regressions.md`.
+- 03: Owner session lifecycle and Host capability trust boundaries have hermetic regression coverage. `host.hello` is challenge-only; routing and capability/status changes commit after signature verification, so spoofed downgrades cannot evict an active Host. See `issues/03-harden-session-and-host-regressions.md`.
 
 ## Fog
 

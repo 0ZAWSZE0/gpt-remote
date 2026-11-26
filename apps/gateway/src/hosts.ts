@@ -58,6 +58,8 @@ interface HostConnection {
   socket: WebSocket;
   authenticated: boolean;
   publicKey: string | null;
+  platform: string | null;
+  agentVersion: string | null;
   challengeNonce: string | null;
   challengePurpose: "enrollment" | "session" | null;
   capabilities: string[];
@@ -426,10 +428,14 @@ export class HostRegistry {
       }, () => connection);
     });
     socket.on("close", () => {
-      if (connection?.authenticated) this.markHostOffline(connection.hostId);
+      if (connection?.authenticated && this.hostConnections.get(connection.hostId) === connection) {
+        this.markHostOffline(connection.hostId);
+      }
     });
     socket.on("error", () => {
-      if (connection?.authenticated) this.markHostOffline(connection.hostId);
+      if (connection?.authenticated && this.hostConnections.get(connection.hostId) === connection) {
+        this.markHostOffline(connection.hostId);
+      }
     });
   }
 
@@ -505,6 +511,8 @@ export class HostRegistry {
         socket,
         authenticated: false,
         publicKey: message.publicKey,
+        platform: message.platform,
+        agentVersion: message.agentVersion,
         challengeNonce: null,
         challengePurpose: null,
         capabilities: message.capabilities,
@@ -524,26 +532,13 @@ export class HostRegistry {
         send(socket, { type: "error", code: "host_unknown", message: "Host enrollment was not found" });
         return;
       }
-      const missing = missingHostCapabilities(message.capabilities);
-      if (missing.length > 0) {
-        this.db.update(hosts).set({
-          status: "incompatible",
-          platform: message.platform,
-          agentVersion: message.agentVersion,
-          capabilitiesJson: JSON.stringify(message.capabilities),
-          lastSeenAt: now(),
-        }).where(eq(hosts.id, message.hostId)).run();
-        this.invalidateActiveHostForIncompatibility(message.hostId, socket);
-        send(socket, { type: "error", code: "incompatible", message: `Host is missing required capabilities: ${missing.join(", ")}` });
-        socket.close(1008, "incompatible host");
-        this.broadcastHosts();
-        return;
-      }
       const connection: HostConnection = {
         hostId: message.hostId,
         socket,
         authenticated: false,
         publicKey: message.publicKey,
+        platform: message.platform,
+        agentVersion: message.agentVersion,
         challengeNonce: null,
         challengePurpose: null,
         capabilities: message.capabilities,
@@ -551,17 +546,6 @@ export class HostRegistry {
         pendingRpc: new Map(),
       };
       setConnection(connection);
-      this.hostConnections.set(message.hostId, connection);
-      this.db
-        .update(hosts)
-        .set({
-          platform: message.platform,
-          agentVersion: message.agentVersion,
-          capabilitiesJson: JSON.stringify(message.capabilities),
-          lastSeenAt: now(),
-        })
-        .where(eq(hosts.id, message.hostId))
-        .run();
       this.issueChallenge(connection, "session");
       return;
     }
@@ -624,9 +608,44 @@ export class HostRegistry {
       connection.socket.close(1008, "bad signature");
       return;
     }
-    connection.authenticated = true;
+    const purpose = connection.challengePurpose;
     connection.challengeNonce = null;
     connection.challengePurpose = null;
+    if (purpose === "session") {
+      const missing = missingHostCapabilities(connection.capabilities);
+      if (missing.length > 0) {
+        this.db.update(hosts).set({
+          status: "incompatible",
+          platform: connection.platform,
+          agentVersion: connection.agentVersion,
+          capabilitiesJson: JSON.stringify(connection.capabilities),
+          lastSeenAt: now(),
+        }).where(eq(hosts.id, connection.hostId)).run();
+        this.invalidateActiveHostForIncompatibility(connection.hostId, connection.socket);
+        send(connection.socket, { type: "error", code: "incompatible", message: `Host is missing required capabilities: ${missing.join(", ")}` });
+        connection.socket.close(1008, "incompatible host");
+        this.broadcastHosts();
+        return;
+      }
+      connection.authenticated = true;
+      const previous = this.hostConnections.get(connection.hostId);
+      this.hostConnections.set(connection.hostId, connection);
+      this.db.update(hosts).set({
+        status: "online",
+        platform: connection.platform,
+        agentVersion: connection.agentVersion,
+        capabilitiesJson: JSON.stringify(connection.capabilities),
+        lastSeenAt: now(),
+      }).where(eq(hosts.id, connection.hostId)).run();
+      if (previous && previous !== connection) {
+        previous.authenticated = false;
+        previous.socket.close(1008, "superseded by authenticated reconnect");
+      }
+      send(connection.socket, { type: "auth.ok", hostId: connection.hostId });
+      this.broadcastHosts();
+      return;
+    }
+    connection.authenticated = true;
     this.db
       .update(hosts)
       .set({ status: "online", lastSeenAt: now(), enrolledAt: now() })

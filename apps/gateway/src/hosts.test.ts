@@ -184,7 +184,57 @@ describe("HostRegistry relay", () => {
     expect(hostSocket.messages("rpc.request")).toHaveLength(0);
   });
 
-  it("marks an enrolled Host incompatible and stops execution when a reconnect lacks required capabilities", async () => {
+  it("does not let an unsigned incompatible reconnect downgrade an authenticated Host", async () => {
+    const hostId = "host-spoofed-downgrade";
+    const identity = createHostIdentity(1);
+    const hostSocket = new FakeSocket();
+    registry.acceptHost(asWebSocket(hostSocket));
+    await enrollAndAuthenticateHost(hostSocket, { hostId, code: "SPOO-F001", identity });
+
+    const spoofSocket = new FakeSocket();
+    registry.acceptHost(asWebSocket(spoofSocket));
+    sendJson(spoofSocket, {
+      type: "host.hello",
+      hostId,
+      publicKey: identity.publicKey,
+      agentVersion: "spoofed",
+      platform: "windows",
+      capabilities: REQUIRED_HOST_CAPABILITIES.slice(0, -1),
+    });
+
+    const challenge = await waitFor(
+      spoofSocket,
+      (message) => message.type === "challenge" && message.purpose === "session",
+      250,
+    );
+    expect(challenge.purpose).toBe("session");
+    expect(spoofSocket.messages("error")).toHaveLength(0);
+    expect(spoofSocket.closed).toBeNull();
+    expect(hostSocket.closed).toBeNull();
+    expect(registry.listHostSummaries()).toMatchObject([
+      {
+        id: hostId,
+        status: "online",
+        agentVersion: "0.1.0-test",
+        capabilities: [...REQUIRED_HOST_CAPABILITIES],
+      },
+    ]);
+
+    const browser = new FakeSocket();
+    registry.registerBrowser(asWebSocket(browser), "session-one", "Desktop browser");
+    await waitFor(browser, (message) => message.type === "ready");
+    sendJson(browser, { type: "subscribe", hostId });
+    sendJson(browser, { type: "rpc", id: "rpc-spoofed-downgrade", hostId, method: "model/list", params: {} });
+    const relayed = await waitFor(hostSocket, (message) => message.type === "rpc.request");
+    sendJson(hostSocket, { type: "rpc.response", id: relayed.id, result: { data: [], nextCursor: null } });
+    const response = await waitFor(
+      browser,
+      (message) => message.type === "rpc.response" && message.id === "rpc-spoofed-downgrade",
+    );
+    expect(response.error).toBeUndefined();
+  });
+
+  it("marks an enrolled Host incompatible only after a signed reconnect lacks required capabilities", async () => {
     const hostId = "host-downgrade";
     const identity = createHostIdentity(1);
     const hostSocket = new FakeSocket();
@@ -202,16 +252,41 @@ describe("HostRegistry relay", () => {
       type: "host.hello",
       hostId,
       publicKey: identity.publicKey,
-      agentVersion: "0.1.0-test",
+      agentVersion: "0.2.0-incompatible",
       platform: "windows",
       capabilities: REQUIRED_HOST_CAPABILITIES.slice(0, -1),
     });
 
+    const challenge = await waitFor(
+      downgradedSocket,
+      (message) => message.type === "challenge" && message.purpose === "session",
+    );
+    expect(downgradedSocket.messages("error")).toHaveLength(0);
+    expect(hostSocket.closed).toBeNull();
+    expect(registry.listHostSummaries()).toMatchObject([
+      {
+        id: hostId,
+        status: "online",
+        agentVersion: "0.1.0-test",
+        capabilities: [...REQUIRED_HOST_CAPABILITIES],
+      },
+    ]);
+
+    const signature = await ed.signAsync(
+      new TextEncoder().encode(String(challenge.nonce)),
+      identity.secretKey,
+    );
+    sendJson(downgradedSocket, {
+      type: "auth.signature",
+      signature: Buffer.from(signature).toString("base64url"),
+    });
     const rejection = await waitFor(downgradedSocket, (message) => message.type === "error");
     expect(rejection.code).toBe("incompatible");
     expect(downgradedSocket.closed?.code).toBe(1008);
     expect(hostSocket.closed?.code).toBe(1008);
-    expect(registry.listHostSummaries()).toMatchObject([{ id: hostId, status: "incompatible" }]);
+    expect(registry.listHostSummaries()).toMatchObject([
+      { id: hostId, status: "incompatible", agentVersion: "0.2.0-incompatible" },
+    ]);
 
     sendJson(browser, { type: "rpc", id: "rpc-after-downgrade", hostId, method: "model/list", params: {} });
     const denied = await waitFor(
@@ -220,6 +295,88 @@ describe("HostRegistry relay", () => {
     );
     expect(denied.error).toMatchObject({ code: -32001 });
     expect(hostSocket.messages("rpc.request")).toHaveLength(0);
+
+    const recoveredSocket = new FakeSocket();
+    registry.acceptHost(asWebSocket(recoveredSocket));
+    await authenticateEnrolledHost(recoveredSocket, { hostId, identity });
+    expect(registry.listHostSummaries()).toMatchObject([{ id: hostId, status: "online" }]);
+  });
+
+  it("replaces a compatible Host connection only after its signature verifies", async () => {
+    const hostId = "host-compatible-reconnect";
+    const identity = createHostIdentity(1);
+    const activeSocket = new FakeSocket();
+    registry.acceptHost(asWebSocket(activeSocket));
+    await enrollAndAuthenticateHost(activeSocket, { hostId, code: "COMP-AT01", identity });
+
+    const browser = new FakeSocket();
+    registry.registerBrowser(asWebSocket(browser), "session-one", "Desktop browser");
+    await waitFor(browser, (message) => message.type === "ready");
+    sendJson(browser, { type: "subscribe", hostId });
+
+    const reconnectSocket = new FakeSocket();
+    registry.acceptHost(asWebSocket(reconnectSocket));
+    sendJson(reconnectSocket, {
+      type: "host.hello",
+      hostId,
+      publicKey: identity.publicKey,
+      agentVersion: "0.2.0-next",
+      platform: "linux",
+      capabilities: [...REQUIRED_HOST_CAPABILITIES],
+    });
+
+    const challenge = await waitFor(
+      reconnectSocket,
+      (message) => message.type === "challenge" && message.purpose === "session",
+    );
+    expect(reconnectSocket.messages("auth.ok")).toHaveLength(0);
+    expect(activeSocket.closed).toBeNull();
+    expect(registry.listHostSummaries()).toMatchObject([
+      {
+        id: hostId,
+        status: "online",
+        platform: "windows",
+        agentVersion: "0.1.0-test",
+        capabilities: [...REQUIRED_HOST_CAPABILITIES],
+      },
+    ]);
+
+    sendJson(browser, { type: "rpc", id: "rpc-before-compatible-signature", hostId, method: "model/list", params: {} });
+    const beforeSignature = await waitFor(activeSocket, (message) => message.type === "rpc.request");
+    sendJson(activeSocket, { type: "rpc.response", id: beforeSignature.id, result: { data: [], nextCursor: null } });
+    await waitFor(
+      browser,
+      (message) => message.type === "rpc.response" && message.id === "rpc-before-compatible-signature",
+    );
+
+    const signature = await ed.signAsync(
+      new TextEncoder().encode(String(challenge.nonce)),
+      identity.secretKey,
+    );
+    sendJson(reconnectSocket, {
+      type: "auth.signature",
+      signature: Buffer.from(signature).toString("base64url"),
+    });
+    await waitFor(reconnectSocket, (message) => message.type === "auth.ok");
+    expect(activeSocket.closed?.code).toBe(1008);
+    expect(registry.listHostSummaries()).toMatchObject([
+      {
+        id: hostId,
+        status: "online",
+        platform: "linux",
+        agentVersion: "0.2.0-next",
+        capabilities: [...REQUIRED_HOST_CAPABILITIES],
+      },
+    ]);
+
+    sendJson(browser, { type: "rpc", id: "rpc-after-compatible-signature", hostId, method: "model/list", params: {} });
+    const afterSignature = await waitFor(reconnectSocket, (message) => message.type === "rpc.request");
+    sendJson(reconnectSocket, { type: "rpc.response", id: afterSignature.id, result: { data: [], nextCursor: null } });
+    const response = await waitFor(
+      browser,
+      (message) => message.type === "rpc.response" && message.id === "rpc-after-compatible-signature",
+    );
+    expect(response.error).toBeUndefined();
   });
 
   it("rejects a replayed enrollment without replacing the enrolled Host public key", async () => {
