@@ -9,8 +9,9 @@
 
 - 01: The local tracker is durable under `docs/features/<feature>/`; `.scratch/` remains ignored runtime scratch, and `pnpm check:tracker` verifies the boundary. See `issues/01-make-local-tracker-durable.md`.
 - 02: `pnpm verify` is the authoritative non-mutating full gate across TypeScript, Rust, PowerShell, and tracker checks; `pnpm verify:precommit` is the fast Husky subset. Failures are reported by layer and return non-zero. See `issues/02-add-unified-verification-gate.md`.
+- 03: Owner session lifecycle and Host capability trust boundaries have hermetic regression coverage. `host.hello` is challenge-only; routing and capability/status changes commit after signature verification, so spoofed downgrades cannot evict an active Host. See `issues/03-harden-session-and-host-regressions.md`.
 
 ## Fog
 
-- Tickets 03 through 06 remain agent-implementable release-hardening work.
+- Tickets 04 through 06 remain agent-implementable release-hardening work.
 - Ticket 07 remains `ready-for-human` until the Owner supplies physical-phone evidence.
