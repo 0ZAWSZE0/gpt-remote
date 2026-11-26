@@ -1,0 +1,746 @@
+// Generated from openapi.json and websocket.schema.json.
+// Run: pnpm --filter @gpt-remote/operations-protocol generate
+// Do not edit by hand.
+
+const String operationsProtocolVersion = "1.0.0";
+const int operationsProtocolMajor = 1;
+const String operationsProtocolMajorHeader = "X-Operations-Protocol-Major";
+const String operationsSessionPath = '/v1/session';
+const List<String> operationsErrorCodes = <String>[
+  "confirmation_required",
+  "force_stop_required",
+  "invalid_configuration",
+  "invalid_operation",
+  "network_preflight_unavailable",
+  "not_authorized",
+  "operation_in_progress",
+  "operation_not_supported",
+  "protocol_incompatible",
+  "rollback_unavailable",
+  "service_not_found",
+  "stale_operation",
+  "supervisor_unavailable",
+];
+
+enum ServiceId {
+  gateway("gateway"),
+  hostAgent("host-agent"),
+  codexAppServer("codex-app-server");
+
+  const ServiceId(this.wireValue);
+
+  final String wireValue;
+
+  static ServiceId fromJson(Object? value) {
+    return switch (value) {
+      "gateway" => ServiceId.gateway,
+      "host-agent" => ServiceId.hostAgent,
+      "codex-app-server" => ServiceId.codexAppServer,
+      _ => throw FormatException('Invalid ServiceId value.'),
+    };
+  }
+}
+
+enum LifecycleState {
+  stopped("stopped"),
+  starting("starting"),
+  running("running"),
+  stopping("stopping"),
+  stopTimedOut("stop-timed-out"),
+  failed("failed"),
+  unknown("unknown");
+
+  const LifecycleState(this.wireValue);
+
+  final String wireValue;
+
+  static LifecycleState fromJson(Object? value) {
+    return switch (value) {
+      "stopped" => LifecycleState.stopped,
+      "starting" => LifecycleState.starting,
+      "running" => LifecycleState.running,
+      "stopping" => LifecycleState.stopping,
+      "stop-timed-out" => LifecycleState.stopTimedOut,
+      "failed" => LifecycleState.failed,
+      "unknown" => LifecycleState.unknown,
+      _ => throw FormatException('Invalid LifecycleState value.'),
+    };
+  }
+}
+
+enum HealthState {
+  healthy("healthy"),
+  unhealthy("unhealthy"),
+  unknown("unknown");
+
+  const HealthState(this.wireValue);
+
+  final String wireValue;
+
+  static HealthState fromJson(Object? value) {
+    return switch (value) {
+      "healthy" => HealthState.healthy,
+      "unhealthy" => HealthState.unhealthy,
+      "unknown" => HealthState.unknown,
+      _ => throw FormatException('Invalid HealthState value.'),
+    };
+  }
+}
+
+enum DesiredState {
+  running("running"),
+  stopped("stopped");
+
+  const DesiredState(this.wireValue);
+
+  final String wireValue;
+
+  static DesiredState fromJson(Object? value) {
+    return switch (value) {
+      "running" => DesiredState.running,
+      "stopped" => DesiredState.stopped,
+      _ => throw FormatException('Invalid DesiredState value.'),
+    };
+  }
+}
+
+enum GatewayConnectivity {
+  connected("connected"),
+  disconnected("disconnected"),
+  unknown("unknown");
+
+  const GatewayConnectivity(this.wireValue);
+
+  final String wireValue;
+
+  static GatewayConnectivity fromJson(Object? value) {
+    return switch (value) {
+      "connected" => GatewayConnectivity.connected,
+      "disconnected" => GatewayConnectivity.disconnected,
+      "unknown" => GatewayConnectivity.unknown,
+      _ => throw FormatException('Invalid GatewayConnectivity value.'),
+    };
+  }
+}
+
+enum StackSummary {
+  healthy("healthy"),
+  degraded("degraded"),
+  unhealthy("unhealthy"),
+  stopped("stopped"),
+  unknown("unknown");
+
+  const StackSummary(this.wireValue);
+
+  final String wireValue;
+
+  static StackSummary fromJson(Object? value) {
+    return switch (value) {
+      "healthy" => StackSummary.healthy,
+      "degraded" => StackSummary.degraded,
+      "unhealthy" => StackSummary.unhealthy,
+      "stopped" => StackSummary.stopped,
+      "unknown" => StackSummary.unknown,
+      _ => throw FormatException('Invalid StackSummary value.'),
+    };
+  }
+}
+
+enum FailureCategory {
+  gatewayUnreachable("gateway_unreachable"),
+  gatewayInvalidResponse("gateway_invalid_response"),
+  hostAgentUnreachable("host_agent_unreachable"),
+  hostAgentGatewayDisconnected("host_agent_gateway_disconnected"),
+  codexCliMissing("codex_cli_missing"),
+  codexNotAuthenticated("codex_not_authenticated"),
+  appServerStartFailed("app_server_start_failed"),
+  appServerCrashed("app_server_crashed"),
+  appServerIncompatible("app_server_incompatible"),
+  configurationInvalid("configuration_invalid"),
+  insufficientPrivileges("insufficient_privileges"),
+  unknownFailure("unknown_failure");
+
+  const FailureCategory(this.wireValue);
+
+  final String wireValue;
+
+  static FailureCategory fromJson(Object? value) {
+    return switch (value) {
+      "gateway_unreachable" => FailureCategory.gatewayUnreachable,
+      "gateway_invalid_response" => FailureCategory.gatewayInvalidResponse,
+      "host_agent_unreachable" => FailureCategory.hostAgentUnreachable,
+      "host_agent_gateway_disconnected" => FailureCategory.hostAgentGatewayDisconnected,
+      "codex_cli_missing" => FailureCategory.codexCliMissing,
+      "codex_not_authenticated" => FailureCategory.codexNotAuthenticated,
+      "app_server_start_failed" => FailureCategory.appServerStartFailed,
+      "app_server_crashed" => FailureCategory.appServerCrashed,
+      "app_server_incompatible" => FailureCategory.appServerIncompatible,
+      "configuration_invalid" => FailureCategory.configurationInvalid,
+      "insufficient_privileges" => FailureCategory.insufficientPrivileges,
+      "unknown_failure" => FailureCategory.unknownFailure,
+      _ => throw FormatException('Invalid FailureCategory value.'),
+    };
+  }
+}
+
+enum InstanceKind {
+  managed("managed"),
+  unmanaged("unmanaged");
+
+  const InstanceKind(this.wireValue);
+
+  final String wireValue;
+
+  static InstanceKind fromJson(Object? value) {
+    return switch (value) {
+      "managed" => InstanceKind.managed,
+      "unmanaged" => InstanceKind.unmanaged,
+      _ => throw FormatException('Invalid InstanceKind value.'),
+    };
+  }
+}
+
+enum OperationAction {
+  inspect("inspect"),
+  start("start"),
+  stop("stop"),
+  restart("restart"),
+  forceStop("force-stop"),
+  startAll("start-all"),
+  stopAll("stop-all");
+
+  const OperationAction(this.wireValue);
+
+  final String wireValue;
+
+  static OperationAction fromJson(Object? value) {
+    return switch (value) {
+      "inspect" => OperationAction.inspect,
+      "start" => OperationAction.start,
+      "stop" => OperationAction.stop,
+      "restart" => OperationAction.restart,
+      "force-stop" => OperationAction.forceStop,
+      "start-all" => OperationAction.startAll,
+      "stop-all" => OperationAction.stopAll,
+      _ => throw FormatException('Invalid OperationAction value.'),
+    };
+  }
+}
+
+enum OperationStatus {
+  queued("queued"),
+  running("running"),
+  waitingForUserChoice("waiting-for-user-choice"),
+  succeeded("succeeded"),
+  failed("failed"),
+  cancelled("cancelled"),
+  stopTimedOut("stop-timed-out");
+
+  const OperationStatus(this.wireValue);
+
+  final String wireValue;
+
+  static OperationStatus fromJson(Object? value) {
+    return switch (value) {
+      "queued" => OperationStatus.queued,
+      "running" => OperationStatus.running,
+      "waiting-for-user-choice" => OperationStatus.waitingForUserChoice,
+      "succeeded" => OperationStatus.succeeded,
+      "failed" => OperationStatus.failed,
+      "cancelled" => OperationStatus.cancelled,
+      "stop-timed-out" => OperationStatus.stopTimedOut,
+      _ => throw FormatException('Invalid OperationStatus value.'),
+    };
+  }
+}
+
+enum EventType {
+  snapshot("snapshot"),
+  serviceObservation("service.observation"),
+  operation("operation"),
+  serviceEvent("service.event"),
+  logExcerpt("log.excerpt"),
+  notification("notification"),
+  networkReadiness("network.readiness");
+
+  const EventType(this.wireValue);
+
+  final String wireValue;
+
+  static EventType fromJson(Object? value) {
+    return switch (value) {
+      "snapshot" => EventType.snapshot,
+      "service.observation" => EventType.serviceObservation,
+      "operation" => EventType.operation,
+      "service.event" => EventType.serviceEvent,
+      "log.excerpt" => EventType.logExcerpt,
+      "notification" => EventType.notification,
+      "network.readiness" => EventType.networkReadiness,
+      _ => throw FormatException('Invalid EventType value.'),
+    };
+  }
+}
+
+enum ErrorCode {
+  confirmationRequired("confirmation_required"),
+  forceStopRequired("force_stop_required"),
+  invalidConfiguration("invalid_configuration"),
+  invalidOperation("invalid_operation"),
+  networkPreflightUnavailable("network_preflight_unavailable"),
+  notAuthorized("not_authorized"),
+  operationInProgress("operation_in_progress"),
+  operationNotSupported("operation_not_supported"),
+  protocolIncompatible("protocol_incompatible"),
+  rollbackUnavailable("rollback_unavailable"),
+  serviceNotFound("service_not_found"),
+  staleOperation("stale_operation"),
+  supervisorUnavailable("supervisor_unavailable");
+
+  const ErrorCode(this.wireValue);
+
+  final String wireValue;
+
+  static ErrorCode fromJson(Object? value) {
+    return switch (value) {
+      "confirmation_required" => ErrorCode.confirmationRequired,
+      "force_stop_required" => ErrorCode.forceStopRequired,
+      "invalid_configuration" => ErrorCode.invalidConfiguration,
+      "invalid_operation" => ErrorCode.invalidOperation,
+      "network_preflight_unavailable" => ErrorCode.networkPreflightUnavailable,
+      "not_authorized" => ErrorCode.notAuthorized,
+      "operation_in_progress" => ErrorCode.operationInProgress,
+      "operation_not_supported" => ErrorCode.operationNotSupported,
+      "protocol_incompatible" => ErrorCode.protocolIncompatible,
+      "rollback_unavailable" => ErrorCode.rollbackUnavailable,
+      "service_not_found" => ErrorCode.serviceNotFound,
+      "stale_operation" => ErrorCode.staleOperation,
+      "supervisor_unavailable" => ErrorCode.supervisorUnavailable,
+      _ => throw FormatException('Invalid ErrorCode value.'),
+    };
+  }
+}
+
+class SessionDescriptor {
+  const SessionDescriptor({
+    required this.protocolVersion,
+    required this.protocolMajor,
+    required this.instanceId,
+    required this.pid,
+    required this.port,
+    required this.token,
+    required this.startedAt,
+  });
+
+  factory SessionDescriptor.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'protocolVersion',
+      'protocolMajor',
+      'instanceId',
+      'pid',
+      'port',
+      'token',
+      'startedAt',
+    });
+    return SessionDescriptor(
+      protocolVersion: _requiredString(json, 'protocolVersion'),
+      protocolMajor: _requiredInt(json, 'protocolMajor'),
+      instanceId: _requiredString(json, 'instanceId'),
+      pid: _requiredInt(json, 'pid'),
+      port: _requiredInt(json, 'port'),
+      token: _requiredString(json, 'token'),
+      startedAt: _requiredString(json, 'startedAt'),
+    );
+  }
+
+  final String protocolVersion;
+  final int protocolMajor;
+  final String instanceId;
+  final int pid;
+  final int port;
+  final String token;
+  final String startedAt;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'protocolVersion': protocolVersion,
+    'protocolMajor': protocolMajor,
+    'instanceId': instanceId,
+    'pid': pid,
+    'port': port,
+    'token': token,
+    'startedAt': startedAt,
+  };
+
+  @override
+  String toString() {
+    return 'SessionDescriptor(protocolVersion: $protocolVersion, '
+        'protocolMajor: $protocolMajor, instanceId: $instanceId, pid: $pid, '
+        'port: $port, token: <redacted>, startedAt: $startedAt)';
+  }
+}
+
+class SessionHandshake {
+  const SessionHandshake({
+    required this.protocolVersion,
+    required this.protocolMajor,
+    required this.instanceId,
+    required this.supervisorVersion,
+    required this.pid,
+    required this.startedAt,
+  });
+
+  factory SessionHandshake.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'protocolVersion',
+      'protocolMajor',
+      'instanceId',
+      'supervisorVersion',
+      'pid',
+      'startedAt',
+    });
+    return SessionHandshake(
+      protocolVersion: _requiredString(json, 'protocolVersion'),
+      protocolMajor: _requiredInt(json, 'protocolMajor'),
+      instanceId: _requiredString(json, 'instanceId'),
+      supervisorVersion: _requiredString(json, 'supervisorVersion'),
+      pid: _requiredInt(json, 'pid'),
+      startedAt: _requiredString(json, 'startedAt'),
+    );
+  }
+
+  final String protocolVersion;
+  final int protocolMajor;
+  final String instanceId;
+  final String supervisorVersion;
+  final int pid;
+  final String startedAt;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'protocolVersion': protocolVersion,
+    'protocolMajor': protocolMajor,
+    'instanceId': instanceId,
+    'supervisorVersion': supervisorVersion,
+    'pid': pid,
+    'startedAt': startedAt,
+  };
+}
+
+class RestartPolicy {
+  const RestartPolicy({required this.automatic});
+
+  factory RestartPolicy.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{'automatic'});
+    return RestartPolicy(automatic: _requiredBool(json, 'automatic'));
+  }
+
+  final bool automatic;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{'automatic': automatic};
+}
+
+class ServiceObservation {
+  const ServiceObservation({
+    required this.serviceId,
+    required this.parentServiceId,
+    required this.lifecycleState,
+    required this.healthState,
+    required this.desiredState,
+    required this.gatewayConnectivity,
+    required this.failureCategory,
+    required this.instanceKind,
+    required this.restartPolicy,
+    required this.lastTransitionAt,
+    required this.currentOperationId,
+  });
+
+  factory ServiceObservation.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'serviceId',
+      'parentServiceId',
+      'lifecycleState',
+      'healthState',
+      'desiredState',
+      'gatewayConnectivity',
+      'failureCategory',
+      'instanceKind',
+      'restartPolicy',
+      'lastTransitionAt',
+      'currentOperationId',
+    });
+    return ServiceObservation(
+      serviceId: ServiceId.fromJson(_requiredValue(json, 'serviceId')),
+      parentServiceId: _nullableValue(
+        json,
+        'parentServiceId',
+        ServiceId.fromJson,
+      ),
+      lifecycleState: LifecycleState.fromJson(
+        _requiredValue(json, 'lifecycleState'),
+      ),
+      healthState: HealthState.fromJson(_requiredValue(json, 'healthState')),
+      desiredState: DesiredState.fromJson(_requiredValue(json, 'desiredState')),
+      gatewayConnectivity: _nullableValue(
+        json,
+        'gatewayConnectivity',
+        GatewayConnectivity.fromJson,
+      ),
+      failureCategory: _nullableValue(
+        json,
+        'failureCategory',
+        FailureCategory.fromJson,
+      ),
+      instanceKind: _nullableValue(
+        json,
+        'instanceKind',
+        InstanceKind.fromJson,
+      ),
+      restartPolicy: RestartPolicy.fromJson(
+        _requiredMap(json, 'restartPolicy'),
+      ),
+      lastTransitionAt: _requiredString(json, 'lastTransitionAt'),
+      currentOperationId: _nullableString(json, 'currentOperationId'),
+    );
+  }
+
+  final ServiceId serviceId;
+  final ServiceId? parentServiceId;
+  final LifecycleState lifecycleState;
+  final HealthState healthState;
+  final DesiredState desiredState;
+  final GatewayConnectivity? gatewayConnectivity;
+  final FailureCategory? failureCategory;
+  final InstanceKind? instanceKind;
+  final RestartPolicy restartPolicy;
+  final String lastTransitionAt;
+  final String? currentOperationId;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'serviceId': serviceId.wireValue,
+    'parentServiceId': parentServiceId?.wireValue,
+    'lifecycleState': lifecycleState.wireValue,
+    'healthState': healthState.wireValue,
+    'desiredState': desiredState.wireValue,
+    'gatewayConnectivity': gatewayConnectivity?.wireValue,
+    'failureCategory': failureCategory?.wireValue,
+    'instanceKind': instanceKind?.wireValue,
+    'restartPolicy': restartPolicy.toJson(),
+    'lastTransitionAt': lastTransitionAt,
+    'currentOperationId': currentOperationId,
+  };
+}
+
+class ServiceOperation {
+  const ServiceOperation({
+    required this.id,
+    required this.clientOperationId,
+    required this.serviceId,
+    required this.action,
+    required this.status,
+    required this.progress,
+    required this.message,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  factory ServiceOperation.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'id',
+      'clientOperationId',
+      'serviceId',
+      'action',
+      'status',
+      'progress',
+      'message',
+      'createdAt',
+      'updatedAt',
+    });
+    return ServiceOperation(
+      id: _requiredString(json, 'id'),
+      clientOperationId: _requiredString(json, 'clientOperationId'),
+      serviceId: _nullableValue(json, 'serviceId', ServiceId.fromJson),
+      action: OperationAction.fromJson(_requiredValue(json, 'action')),
+      status: OperationStatus.fromJson(_requiredValue(json, 'status')),
+      progress: _requiredDouble(json, 'progress'),
+      message: _nullableString(json, 'message'),
+      createdAt: _requiredString(json, 'createdAt'),
+      updatedAt: _requiredString(json, 'updatedAt'),
+    );
+  }
+
+  final String id;
+  final String clientOperationId;
+  final ServiceId? serviceId;
+  final OperationAction action;
+  final OperationStatus status;
+  final double progress;
+  final String? message;
+  final String createdAt;
+  final String updatedAt;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'id': id,
+    'clientOperationId': clientOperationId,
+    'serviceId': serviceId?.wireValue,
+    'action': action.wireValue,
+    'status': status.wireValue,
+    'progress': progress,
+    'message': message,
+    'createdAt': createdAt,
+    'updatedAt': updatedAt,
+  };
+}
+
+class EventEnvelope {
+  const EventEnvelope({
+    required this.protocolVersion,
+    required this.protocolMajor,
+    required this.sequence,
+    required this.eventType,
+    required this.payload,
+  });
+
+  factory EventEnvelope.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'protocolVersion',
+      'protocolMajor',
+      'sequence',
+      'type',
+      'payload',
+    });
+    return EventEnvelope(
+      protocolVersion: _requiredString(json, 'protocolVersion'),
+      protocolMajor: _requiredInt(json, 'protocolMajor'),
+      sequence: _requiredInt(json, 'sequence'),
+      eventType: EventType.fromJson(_requiredValue(json, 'type')),
+      payload: _requiredMap(json, 'payload'),
+    );
+  }
+
+  final String protocolVersion;
+  final int protocolMajor;
+  final int sequence;
+  final EventType eventType;
+  final Map<String, dynamic> payload;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'protocolVersion': protocolVersion,
+    'protocolMajor': protocolMajor,
+    'sequence': sequence,
+    'type': eventType.wireValue,
+    'payload': payload,
+  };
+}
+
+class ApiError {
+  const ApiError({
+    required this.code,
+    required this.message,
+    this.remediation,
+  });
+
+  factory ApiError.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'code',
+      'message',
+      'remediation',
+    });
+    return ApiError(
+      code: _requiredString(json, 'code'),
+      message: _requiredString(json, 'message'),
+      remediation: _nullableString(json, 'remediation'),
+    );
+  }
+
+  final String code;
+  final String message;
+  final String? remediation;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'code': code,
+    'message': message,
+    if (remediation != null) 'remediation': remediation,
+  };
+}
+
+class ApiErrorEnvelope {
+  const ApiErrorEnvelope({required this.error});
+
+  factory ApiErrorEnvelope.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{'error'});
+    return ApiErrorEnvelope(error: ApiError.fromJson(_requiredMap(json, 'error')));
+  }
+
+  final ApiError error;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{'error': error.toJson()};
+}
+
+void _rejectUnknownFields(Map<String, dynamic> json, Set<String> allowed) {
+  final unknown = json.keys.where((key) => !allowed.contains(key)).toList()
+    ..sort();
+  if (unknown.isNotEmpty) {
+    throw FormatException('Unexpected fields: ' + unknown.join(', '));
+  }
+}
+
+Object? _requiredValue(Map<String, dynamic> json, String key) {
+  if (!json.containsKey(key)) {
+    throw FormatException('Missing field: ' + key);
+  }
+  return json[key];
+}
+
+String _requiredString(Map<String, dynamic> json, String key) {
+  final Object? value = _requiredValue(json, key);
+  if (value is! String || value.isEmpty) {
+    throw FormatException('Missing or invalid string field: ' + key);
+  }
+  return value;
+}
+
+String? _nullableString(Map<String, dynamic> json, String key) {
+  final Object? value = _requiredValue(json, key);
+  if (value == null) return null;
+  if (value is String) return value;
+  throw FormatException('Missing or invalid nullable string field: ' + key);
+}
+
+int _requiredInt(Map<String, dynamic> json, String key) {
+  final Object? value = _requiredValue(json, key);
+  if (value is! int) {
+    throw FormatException('Missing or invalid integer field: ' + key);
+  }
+  return value;
+}
+
+double _requiredDouble(Map<String, dynamic> json, String key) {
+  final Object? value = _requiredValue(json, key);
+  if (value is! num) {
+    throw FormatException('Missing or invalid number field: ' + key);
+  }
+  return value.toDouble();
+}
+
+bool _requiredBool(Map<String, dynamic> json, String key) {
+  final Object? value = _requiredValue(json, key);
+  if (value is! bool) {
+    throw FormatException('Missing or invalid boolean field: ' + key);
+  }
+  return value;
+}
+
+Map<String, dynamic> _requiredMap(Map<String, dynamic> json, String key) {
+  final Object? value = _requiredValue(json, key);
+  if (value is! Map<String, dynamic>) {
+    throw FormatException('Missing or invalid object field: ' + key);
+  }
+  return value;
+}
+
+T? _nullableValue<T>(
+  Map<String, dynamic> json,
+  String key,
+  T Function(Object?) parse,
+) {
+  final Object? value = _requiredValue(json, key);
+  return value == null ? null : parse(value);
+}

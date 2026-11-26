@@ -1,0 +1,313 @@
+// Generated from openapi.json and websocket.schema.json.
+// Run: pnpm --filter @gpt-remote/operations-protocol generate
+// Do not edit by hand.
+
+pub const PROTOCOL_VERSION: &str = "1.0.0";
+pub const PROTOCOL_MAJOR: u16 = 1;
+pub const PROTOCOL_MAJOR_HEADER: &str = "x-operations-protocol-major";
+pub const SESSION_PATH: &str = "/v1/session";
+pub const ERROR_CODES: &[&str] = &[
+    "confirmation_required",
+    "force_stop_required",
+    "invalid_configuration",
+    "invalid_operation",
+    "network_preflight_unavailable",
+    "not_authorized",
+    "operation_in_progress",
+    "operation_not_supported",
+    "protocol_incompatible",
+    "rollback_unavailable",
+    "service_not_found",
+    "stale_operation",
+    "supervisor_unavailable",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ServiceId {
+    #[serde(rename = "gateway")]
+    Gateway,
+    #[serde(rename = "host-agent")]
+    HostAgent,
+    #[serde(rename = "codex-app-server")]
+    CodexAppServer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LifecycleState {
+    #[serde(rename = "stopped")]
+    Stopped,
+    #[serde(rename = "starting")]
+    Starting,
+    #[serde(rename = "running")]
+    Running,
+    #[serde(rename = "stopping")]
+    Stopping,
+    #[serde(rename = "stop-timed-out")]
+    StopTimedOut,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum HealthState {
+    #[serde(rename = "healthy")]
+    Healthy,
+    #[serde(rename = "unhealthy")]
+    Unhealthy,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum DesiredState {
+    #[serde(rename = "running")]
+    Running,
+    #[serde(rename = "stopped")]
+    Stopped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum GatewayConnectivity {
+    #[serde(rename = "connected")]
+    Connected,
+    #[serde(rename = "disconnected")]
+    Disconnected,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum StackSummary {
+    #[serde(rename = "healthy")]
+    Healthy,
+    #[serde(rename = "degraded")]
+    Degraded,
+    #[serde(rename = "unhealthy")]
+    Unhealthy,
+    #[serde(rename = "stopped")]
+    Stopped,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum FailureCategory {
+    #[serde(rename = "gateway_unreachable")]
+    GatewayUnreachable,
+    #[serde(rename = "gateway_invalid_response")]
+    GatewayInvalidResponse,
+    #[serde(rename = "host_agent_unreachable")]
+    HostAgentUnreachable,
+    #[serde(rename = "host_agent_gateway_disconnected")]
+    HostAgentGatewayDisconnected,
+    #[serde(rename = "codex_cli_missing")]
+    CodexCliMissing,
+    #[serde(rename = "codex_not_authenticated")]
+    CodexNotAuthenticated,
+    #[serde(rename = "app_server_start_failed")]
+    AppServerStartFailed,
+    #[serde(rename = "app_server_crashed")]
+    AppServerCrashed,
+    #[serde(rename = "app_server_incompatible")]
+    AppServerIncompatible,
+    #[serde(rename = "configuration_invalid")]
+    ConfigurationInvalid,
+    #[serde(rename = "insufficient_privileges")]
+    InsufficientPrivileges,
+    #[serde(rename = "unknown_failure")]
+    UnknownFailure,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum InstanceKind {
+    #[serde(rename = "managed")]
+    Managed,
+    #[serde(rename = "unmanaged")]
+    Unmanaged,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum OperationAction {
+    #[serde(rename = "inspect")]
+    Inspect,
+    #[serde(rename = "start")]
+    Start,
+    #[serde(rename = "stop")]
+    Stop,
+    #[serde(rename = "restart")]
+    Restart,
+    #[serde(rename = "force-stop")]
+    ForceStop,
+    #[serde(rename = "start-all")]
+    StartAll,
+    #[serde(rename = "stop-all")]
+    StopAll,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum OperationStatus {
+    #[serde(rename = "queued")]
+    Queued,
+    #[serde(rename = "running")]
+    Running,
+    #[serde(rename = "waiting-for-user-choice")]
+    WaitingForUserChoice,
+    #[serde(rename = "succeeded")]
+    Succeeded,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "cancelled")]
+    Cancelled,
+    #[serde(rename = "stop-timed-out")]
+    StopTimedOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum EventType {
+    #[serde(rename = "snapshot")]
+    Snapshot,
+    #[serde(rename = "service.observation")]
+    ServiceObservation,
+    #[serde(rename = "operation")]
+    Operation,
+    #[serde(rename = "service.event")]
+    ServiceEvent,
+    #[serde(rename = "log.excerpt")]
+    LogExcerpt,
+    #[serde(rename = "notification")]
+    Notification,
+    #[serde(rename = "network.readiness")]
+    NetworkReadiness,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ErrorCode {
+    #[serde(rename = "confirmation_required")]
+    ConfirmationRequired,
+    #[serde(rename = "force_stop_required")]
+    ForceStopRequired,
+    #[serde(rename = "invalid_configuration")]
+    InvalidConfiguration,
+    #[serde(rename = "invalid_operation")]
+    InvalidOperation,
+    #[serde(rename = "network_preflight_unavailable")]
+    NetworkPreflightUnavailable,
+    #[serde(rename = "not_authorized")]
+    NotAuthorized,
+    #[serde(rename = "operation_in_progress")]
+    OperationInProgress,
+    #[serde(rename = "operation_not_supported")]
+    OperationNotSupported,
+    #[serde(rename = "protocol_incompatible")]
+    ProtocolIncompatible,
+    #[serde(rename = "rollback_unavailable")]
+    RollbackUnavailable,
+    #[serde(rename = "service_not_found")]
+    ServiceNotFound,
+    #[serde(rename = "stale_operation")]
+    StaleOperation,
+    #[serde(rename = "supervisor_unavailable")]
+    SupervisorUnavailable,
+}
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionDescriptor {
+    pub protocol_version: String,
+    pub protocol_major: u16,
+    pub instance_id: String,
+    pub pid: u32,
+    pub port: u16,
+    pub token: String,
+    pub started_at: String,
+}
+
+impl std::fmt::Debug for SessionDescriptor {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SessionDescriptor")
+            .field("protocol_version", &self.protocol_version)
+            .field("protocol_major", &self.protocol_major)
+            .field("instance_id", &self.instance_id)
+            .field("pid", &self.pid)
+            .field("port", &self.port)
+            .field("token", &"<redacted>")
+            .field("started_at", &self.started_at)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionHandshake {
+    pub protocol_version: String,
+    pub protocol_major: u16,
+    pub instance_id: String,
+    pub supervisor_version: String,
+    pub pid: u32,
+    pub started_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RestartPolicy {
+    pub automatic: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceObservation {
+    pub service_id: ServiceId,
+    pub parent_service_id: Option<ServiceId>,
+    pub lifecycle_state: LifecycleState,
+    pub health_state: HealthState,
+    pub desired_state: DesiredState,
+    pub gateway_connectivity: Option<GatewayConnectivity>,
+    pub failure_category: Option<FailureCategory>,
+    pub instance_kind: Option<InstanceKind>,
+    pub restart_policy: RestartPolicy,
+    pub last_transition_at: String,
+    pub current_operation_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceOperation {
+    pub id: String,
+    pub client_operation_id: String,
+    pub service_id: Option<ServiceId>,
+    pub action: OperationAction,
+    pub status: OperationStatus,
+    pub progress: f64,
+    pub message: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EventEnvelope {
+    pub protocol_version: String,
+    pub protocol_major: u16,
+    pub sequence: u64,
+    #[serde(rename = "type")]
+    pub event_type: EventType,
+    pub payload: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApiError {
+    pub code: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remediation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ErrorEnvelope {
+    pub error: ApiError,
+}

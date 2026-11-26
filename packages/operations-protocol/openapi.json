@@ -1,0 +1,467 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "GPT Remote Operations Protocol",
+    "description": "Authenticated loopback contract between the Flutter Operations App and the Rust Service Supervisor.",
+    "version": "1.0.0"
+  },
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "servers": [
+    {
+      "url": "http://127.0.0.1:{port}",
+      "description": "Per-session loopback Supervisor endpoint",
+      "variables": {
+        "port": {
+          "default": "0",
+          "description": "Random port published in supervisor-session.json"
+        }
+      }
+    }
+  ],
+  "paths": {
+    "/v1/session": {
+      "get": {
+        "operationId": "getSession",
+        "summary": "Complete the authenticated operations handshake",
+        "parameters": [
+          {
+            "name": "X-Operations-Protocol-Major",
+            "in": "header",
+            "required": true,
+            "description": "Major version implemented by the Operations App.",
+            "schema": {
+              "type": "integer",
+              "const": 1
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Compatible Supervisor session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionHandshake"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Untrusted browser Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Unsupported operations protocol major",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "base64url-256-bit-session-token"
+      }
+    },
+    "schemas": {
+      "ProtocolVersion": {
+        "type": "string",
+        "const": "1.0.0",
+        "description": "Semantic protocol version. A major mismatch must be refused."
+      },
+      "SessionDescriptor": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocolVersion",
+          "protocolMajor",
+          "instanceId",
+          "pid",
+          "port",
+          "token",
+          "startedAt"
+        ],
+        "properties": {
+          "protocolVersion": {
+            "$ref": "#/components/schemas/ProtocolVersion"
+          },
+          "protocolMajor": {
+            "type": "integer",
+            "const": 1
+          },
+          "instanceId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "pid": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "token": {
+            "type": "string",
+            "minLength": 32,
+            "description": "Per-session bearer token. Never display or log this value."
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "SessionHandshake": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocolVersion",
+          "protocolMajor",
+          "instanceId",
+          "supervisorVersion",
+          "pid",
+          "startedAt"
+        ],
+        "properties": {
+          "protocolVersion": {
+            "$ref": "#/components/schemas/ProtocolVersion"
+          },
+          "protocolMajor": {
+            "type": "integer",
+            "const": 1
+          },
+          "instanceId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "supervisorVersion": {
+            "type": "string",
+            "minLength": 1
+          },
+          "pid": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ErrorCode": {
+        "type": "string",
+        "enum": [
+          "confirmation_required",
+          "force_stop_required",
+          "invalid_configuration",
+          "invalid_operation",
+          "network_preflight_unavailable",
+          "not_authorized",
+          "operation_in_progress",
+          "operation_not_supported",
+          "protocol_incompatible",
+          "rollback_unavailable",
+          "service_not_found",
+          "stale_operation",
+          "supervisor_unavailable"
+        ]
+      },
+      "ApiError": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "message"],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode"
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1
+          },
+          "remediation": {
+            "type": "string"
+          }
+        }
+      },
+      "ErrorEnvelope": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["error"],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        }
+      },
+      "ServiceId": {
+        "type": "string",
+        "enum": ["gateway", "host-agent", "codex-app-server"]
+      },
+      "LifecycleState": {
+        "type": "string",
+        "enum": [
+          "stopped",
+          "starting",
+          "running",
+          "stopping",
+          "stop-timed-out",
+          "failed",
+          "unknown"
+        ]
+      },
+      "HealthState": {
+        "type": "string",
+        "enum": ["healthy", "unhealthy", "unknown"]
+      },
+      "DesiredState": {
+        "type": "string",
+        "enum": ["running", "stopped"]
+      },
+      "GatewayConnectivity": {
+        "type": "string",
+        "enum": ["connected", "disconnected", "unknown"]
+      },
+      "StackSummary": {
+        "type": "string",
+        "enum": ["healthy", "degraded", "unhealthy", "stopped", "unknown"]
+      },
+      "FailureCategory": {
+        "type": "string",
+        "enum": [
+          "gateway_unreachable",
+          "gateway_invalid_response",
+          "host_agent_unreachable",
+          "host_agent_gateway_disconnected",
+          "codex_cli_missing",
+          "codex_not_authenticated",
+          "app_server_start_failed",
+          "app_server_crashed",
+          "app_server_incompatible",
+          "configuration_invalid",
+          "insufficient_privileges",
+          "unknown_failure"
+        ]
+      },
+      "InstanceKind": {
+        "type": "string",
+        "enum": ["managed", "unmanaged"]
+      },
+      "OperationAction": {
+        "type": "string",
+        "enum": [
+          "inspect",
+          "start",
+          "stop",
+          "restart",
+          "force-stop",
+          "start-all",
+          "stop-all"
+        ]
+      },
+      "OperationStatus": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "running",
+          "waiting-for-user-choice",
+          "succeeded",
+          "failed",
+          "cancelled",
+          "stop-timed-out"
+        ]
+      },
+      "EventType": {
+        "type": "string",
+        "enum": [
+          "snapshot",
+          "service.observation",
+          "operation",
+          "service.event",
+          "log.excerpt",
+          "notification",
+          "network.readiness"
+        ]
+      },
+      "RestartPolicy": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["automatic"],
+        "properties": {
+          "automatic": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ServiceObservation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "serviceId",
+          "parentServiceId",
+          "lifecycleState",
+          "healthState",
+          "desiredState",
+          "gatewayConnectivity",
+          "failureCategory",
+          "instanceKind",
+          "restartPolicy",
+          "lastTransitionAt",
+          "currentOperationId"
+        ],
+        "properties": {
+          "serviceId": {
+            "$ref": "#/components/schemas/ServiceId"
+          },
+          "parentServiceId": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ServiceId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lifecycleState": {
+            "$ref": "#/components/schemas/LifecycleState"
+          },
+          "healthState": {
+            "$ref": "#/components/schemas/HealthState"
+          },
+          "desiredState": {
+            "$ref": "#/components/schemas/DesiredState"
+          },
+          "gatewayConnectivity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GatewayConnectivity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failureCategory": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FailureCategory"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "instanceKind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InstanceKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "restartPolicy": {
+            "$ref": "#/components/schemas/RestartPolicy"
+          },
+          "lastTransitionAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "currentOperationId": {
+            "type": ["string", "null"]
+          }
+        }
+      },
+      "ServiceOperation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "clientOperationId",
+          "serviceId",
+          "action",
+          "status",
+          "progress",
+          "message",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "clientOperationId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "serviceId": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ServiceId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "action": {
+            "$ref": "#/components/schemas/OperationAction"
+          },
+          "status": {
+            "$ref": "#/components/schemas/OperationStatus"
+          },
+          "progress": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "message": {
+            "type": ["string", "null"]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      }
+    }
+  }
+}

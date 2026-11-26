@@ -1,0 +1,12 @@
+{
+  "name": "@gpt-remote/operations-protocol",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "generate": "node scripts/generate.mjs",
+    "check": "node scripts/generate.mjs --check && node scripts/validate.mjs",
+    "test": "node --test test/*.test.mjs",
+    "lint": "node scripts/validate.mjs"
+  }
+}

@@ -5,6 +5,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -132,6 +133,7 @@ test("full verification reports every layer and succeeds", () => {
     for (const layer of [
       "TypeScript",
       "Rust",
+      "Flutter",
       "PowerShell",
       "Browser E2E",
       "LAN",
@@ -166,10 +168,20 @@ test("full verification reports every layer and succeeds", () => {
       "pnpm --filter @gpt-remote/web test",
       "pnpm --filter @gpt-remote/web test:e2e",
       "pnpm test:lan",
+      "pnpm --filter @gpt-remote/operations-protocol check",
+      "pnpm --filter @gpt-remote/operations-protocol test",
       "cargo fmt --manifest-path apps/host-agent/Cargo.toml -- --check",
       "cargo clippy --manifest-path apps/host-agent/Cargo.toml --all-targets -- -D warnings",
       "cargo test --manifest-path apps/host-agent/Cargo.toml",
+      "cargo fmt --manifest-path apps/service-supervisor/Cargo.toml -- --check",
+      "cargo clippy --manifest-path apps/service-supervisor/Cargo.toml --all-targets -- -D warnings",
+      "cargo test --manifest-path apps/service-supervisor/Cargo.toml",
       "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/check-powershell-syntax.ps1",
+      "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/flutter.ps1 -Tool flutter pub get --enforce-lockfile",
+      "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/flutter.ps1 -Tool dart format --output=none --set-exit-if-changed lib test",
+      "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/flutter.ps1 -Tool flutter analyze --no-pub",
+      "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/flutter.ps1 -Tool flutter test --no-pub",
+      "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/flutter.ps1 -Tool flutter build windows --release --no-pub",
       "pnpm test:tracker",
       "pnpm check:tracker",
       "pnpm test:verify",
@@ -198,7 +210,18 @@ function runVerifierFromModifiedSource(fixture, mutateSource) {
 test("full verification rejects omission of each required release layer", () => {
   const requiredCommands = [
     ["      commands: [webE2e],", "      commands: [],", "web e2e"],
-    ["      commands: [lanTests],", "      commands: [],", "LAN command-boundary tests"],
+    [
+      "      commands: [lanTests],",
+      "      commands: [],",
+      "LAN command-boundary tests",
+    ],
+    ["        supervisorTests,\n", "", "Supervisor tests"],
+    ["        flutterWindowsBuild,\n", "", "Flutter Windows build"],
+    [
+      "        operationsProtocolCheck,\n        operationsProtocolTest,\n",
+      "",
+      "operations protocol check",
+    ],
   ];
 
   for (const [present, omitted, label] of requiredCommands) {
@@ -225,6 +248,9 @@ test("failure of each new release layer fails the full gate", () => {
   for (const [argument, layer] of [
     ["test:e2e", "Browser E2E"],
     ["test:lan", "LAN"],
+    ["--filter @gpt-remote/operations-protocol test", "TypeScript"],
+    ["--manifest-path apps/service-supervisor/Cargo.toml", "Rust"],
+    ["build windows --release", "Flutter"],
   ]) {
     const fixture = createFixture();
     try {
@@ -293,6 +319,7 @@ test("precommit profile runs only the fast useful subset", () => {
     }
     assert.doesNotMatch(output, /\[verify\] RUN Clippy/);
     assert.doesNotMatch(output, /\[verify\] RUN gateway build/);
+    assert.doesNotMatch(output, /build windows --release/);
 
     const calls = readFileSync(fixture.log, "utf8")
       .trim()
@@ -301,7 +328,7 @@ test("precommit profile runs only the fast useful subset", () => {
     const cargoCommands = calls
       .filter((call) => call.tool === "cargo")
       .map((call) => call.args[0]);
-    assert.deepEqual(cargoCommands, ["fmt"]);
+    assert.deepEqual(cargoCommands, ["fmt", "fmt"]);
     assert.equal(
       calls.some(
         (call) =>
@@ -364,3 +391,159 @@ test("PowerShell syntax checker includes module files", () => {
     rmSync(fixtureRoot, { recursive: true, force: true });
   }
 });
+
+function createFlutterWrapperFixture() {
+  const fixtureRoot = mkdtempSync(
+    path.join(tmpdir(), "gpt-remote-flutter-wrapper-")
+  );
+  const repository = path.join(fixtureRoot, "repository");
+  const sdkRoot = path.join(fixtureRoot, "flutter-sdk");
+  const log = path.join(fixtureRoot, "flutter-commands.jsonl");
+  const wrapper = path.join(repository, "scripts", "flutter.ps1");
+
+  mkdirSync(path.dirname(wrapper), { recursive: true });
+  mkdirSync(path.join(repository, "apps", "operations-app"), {
+    recursive: true,
+  });
+  mkdirSync(path.join(sdkRoot, "bin"), { recursive: true });
+  copyFileSync(path.join(import.meta.dirname, "flutter.ps1"), wrapper);
+
+  const sdkRunner = path.join(sdkRoot, "bin", "fake-sdk.mjs");
+  writeFileSync(
+    sdkRunner,
+    `#!/usr/bin/env node\n` +
+      `import { appendFileSync } from "node:fs";\n` +
+      `const [tool, ...args] = process.argv.slice(2);\n` +
+      `if (args[0] === "--version" && args[1] === "--machine") {\n` +
+      `  console.log("Building flutter tool...");\n` +
+      `  console.log("Running pub upgrade...");\n` +
+      `  console.log(JSON.stringify({\n` +
+      `    frameworkVersion: process.env.GIT_DIR || process.env.GIT_WORK_TREE ? "0.0.0-unknown" : (process.env.FAKE_FLUTTER_VERSION ?? "3.50.0"),\n` +
+      `    dartSdkVersion: process.env.FAKE_DART_VERSION ?? "3.14.0",\n` +
+      `  }));\n` +
+      `  process.exit(0);\n` +
+      `}\n` +
+      `appendFileSync(\n` +
+      `  process.env.FAKE_FLUTTER_LOG,\n` +
+      `  JSON.stringify({ tool, args }) + "\\n"\n` +
+      `);\n`
+  );
+  for (const tool of ["flutter", "dart"]) {
+    writeFileSync(
+      path.join(sdkRoot, "bin", tool + ".bat"),
+      `@echo off\r\n"` +
+        process.execPath +
+        `" "` +
+        sdkRunner +
+        `" ` +
+        tool +
+        ` %*\r\n`
+    );
+  }
+
+  return { fixtureRoot, repository, sdkRoot, log, wrapper };
+}
+
+function runFlutterWrapper(
+  fixture,
+  environment = {},
+  args = ["analyze", "--no-pub"]
+) {
+  return spawnSync(
+    "powershell",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      fixture.wrapper,
+      "-Tool",
+      "flutter",
+      ...args,
+    ],
+    {
+      cwd: fixture.repository,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        FLUTTER_ROOT: fixture.sdkRoot,
+        FAKE_FLUTTER_LOG: fixture.log,
+        ...environment,
+      },
+      windowsHide: true,
+    }
+  );
+}
+
+test(
+  "pinned Flutter wrapper accepts SDK bootstrap output before version JSON",
+  { skip: process.platform !== "win32" },
+  () => {
+    const fixture = createFlutterWrapperFixture();
+    try {
+      const result = runFlutterWrapper(fixture);
+      const output = result.stdout + result.stderr;
+
+      assert.equal(result.status, 0, output);
+      const calls = readFileSync(fixture.log, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      assert.deepEqual(calls, [
+        { tool: "flutter", args: ["analyze", "--no-pub"] },
+      ]);
+    } finally {
+      rmSync(fixture.fixtureRoot, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  "pinned Flutter wrapper isolates SDK version probe from hook Git environment",
+  { skip: process.platform !== "win32" },
+  () => {
+    const fixture = createFlutterWrapperFixture();
+    try {
+      const result = runFlutterWrapper(fixture, {
+        GIT_DIR: path.join(fixture.repository, ".git"),
+        GIT_WORK_TREE: fixture.repository,
+      });
+      const output = result.stdout + result.stderr;
+
+      assert.equal(result.status, 0, output);
+      const calls = readFileSync(fixture.log, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      assert.deepEqual(calls, [
+        { tool: "flutter", args: ["analyze", "--no-pub"] },
+      ]);
+    } finally {
+      rmSync(fixture.fixtureRoot, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  "pinned Flutter wrapper rejects a mismatched SDK before forwarding commands",
+  { skip: process.platform !== "win32" },
+  () => {
+    const fixture = createFlutterWrapperFixture();
+    try {
+      const result = runFlutterWrapper(fixture, {
+        FAKE_FLUTTER_VERSION: "3.49.0",
+      });
+      const output = result.stdout + result.stderr;
+
+      assert.notEqual(result.status, 0, output);
+      assert.match(
+        output,
+        /Expected Flutter 3\.50\.0 \/ Dart 3\.14\.0, found Flutter 3\.49\.0 \/ Dart 3\.14\.0\./
+      );
+      assert.equal(existsSync(fixture.log), false);
+    } finally {
+      rmSync(fixture.fixtureRoot, { recursive: true, force: true });
+    }
+  }
+);
