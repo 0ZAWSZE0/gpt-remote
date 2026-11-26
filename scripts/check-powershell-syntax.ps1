@@ -1,10 +1,12 @@
 $ErrorActionPreference = "Stop"
 
-$scripts = Get-ChildItem -LiteralPath $PSScriptRoot -Filter "*.ps1" -File | Sort-Object Name
+$powerShellFiles = Get-ChildItem -LiteralPath $PSScriptRoot -File |
+  Where-Object { $_.Extension -eq ".ps1" -or $_.Extension -eq ".psm1" } |
+  Sort-Object Name
 $failed = $false
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 
-foreach ($script in $scripts) {
+foreach ($script in $powerShellFiles) {
   $tokens = $null
   $errors = $null
   [System.Management.Automation.Language.Parser]::ParseFile(
@@ -34,4 +36,4 @@ if ($failed) {
   exit 1
 }
 
-Write-Host "PowerShell syntax check passed: $($scripts.Count) files."
+Write-Host "PowerShell syntax check passed: $($powerShellFiles.Count) files."
