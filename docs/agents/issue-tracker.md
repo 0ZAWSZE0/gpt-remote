@@ -12,6 +12,23 @@ Specs, maps, and issues for this repo are durable Markdown files under `docs/fea
 - Comments and conversation history append to the bottom of the file under a `## Comments` heading
 - Tracker files must be committed with the work. Do not place retained tracker records under `.scratch/`
 
+## Normal implementation ticket schema
+
+Implementation tickets are execution records, not wayfinding questions. Every implementation ticket must contain exactly one `**Type:** implementation` line and exactly one `**Status:**` line near the top.
+
+Implementation statuses are:
+
+- The five canonical triage labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`
+- `resolved` for work that is complete and has its evidence recorded under `## Answer`
+
+`ready-for-human` is an open status for acceptance or implementation that still requires the Owner; it never means closed. Use `resolved` only after every agent-completable checkbox is checked and the remaining evidence is recorded. `wontfix` closes without acceptance evidence and must explain why. `claimed` is reserved for wayfinding and is invalid on an implementation ticket.
+
+## Wayfinding ticket schema
+
+Wayfinding tickets remain separate from normal implementation tickets. Their `**Type:**` is one of `research`, `prototype`, `grilling`, or `task`, and their `**Status:**` is `claimed` or `resolved`. A wayfinding ticket resolves by appending `## Answer` and adding its decision pointer to the map.
+
+`pnpm test:tracker` rejects missing, duplicated, unknown, or cross-schema Type/Status combinations. `pnpm check:tracker` applies the same schema to the durable tracker.
+
 ## Runtime artifacts
 
 `.scratch/` is ignored and is not a tracker location. Use it for disposable or sensitive runtime outputs such as Host Agent test state, databases, logs, traces, screenshots, and browser captures. These files must never be required to recover engineering history.
@@ -31,7 +48,7 @@ Read the file at the referenced durable path. The user will normally pass the pa
 Used by `/wayfinder`. The **map** is a file with one **child** file per ticket.
 
 - **Map**: `docs/features/<effort>/map.md` (the Notes / Decisions-so-far / Fog body).
-- **Child ticket**: `docs/features/<effort>/issues/NN-<slug>.md`, numbered from `01`, with the question in the body. A `Type:` line records the ticket type (`research`/`prototype`/`grilling`/`task`); a `Status:` line records `claimed`/`resolved`.
+- **Child ticket**: `docs/features/<effort>/issues/NN-<slug>.md`, numbered from `01`, with the question in the body. It follows the wayfinding ticket schema above; normal implementation work uses `Type: implementation` instead.
 - **Blocking**: a `Blocked by: NN, NN` line near the top. A ticket is unblocked when every file it lists is `resolved`.
 - **Frontier**: scan `docs/features/<effort>/issues/` for files that are open, unblocked, and unclaimed; first by number wins.
 - **Claim**: set `Status: claimed` and save before any work.

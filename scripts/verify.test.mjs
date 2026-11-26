@@ -59,6 +59,10 @@ function createFixture() {
       `  console.error("simulated " + tool + " failure");\n` +
       `  process.exit(23);\n` +
       `}\n` +
+      `if (process.env.VERIFY_TEST_FAIL_ARG && args.join(" ").includes(process.env.VERIFY_TEST_FAIL_ARG)) {\n` +
+      `  console.error("simulated argument failure: " + process.env.VERIFY_TEST_FAIL_ARG);\n` +
+      `  process.exit(24);\n` +
+      `}\n` +
       `if (process.env.VERIFY_TEST_CREATE_FILE && tool === "pnpm") {\n` +
       `  writeFileSync(path.join(process.cwd(), process.env.VERIFY_TEST_CREATE_FILE), "unexpected\\n");\n` +
       `}\n`
@@ -83,6 +87,10 @@ function createFixture() {
           `if (process.env.VERIFY_TEST_FAIL_TOOL === "${tool}") {\n` +
           `  console.error("simulated ${tool} failure");\n` +
           `  process.exit(23);\n` +
+          `}\n` +
+          `if (process.env.VERIFY_TEST_FAIL_ARG && args.join(" ").includes(process.env.VERIFY_TEST_FAIL_ARG)) {\n` +
+          `  console.error("simulated argument failure: " + process.env.VERIFY_TEST_FAIL_ARG);\n` +
+          `  process.exit(24);\n` +
           `}\n` +
           `if (process.env.VERIFY_TEST_CREATE_FILE && "${tool}" === "pnpm") {\n` +
           `  writeFileSync(path.join(process.cwd(), process.env.VERIFY_TEST_CREATE_FILE), "unexpected\\n");\n` +
@@ -125,6 +133,8 @@ test("full verification reports every layer and succeeds", () => {
       "TypeScript",
       "Rust",
       "PowerShell",
+      "Browser E2E",
+      "LAN",
       "Tracker",
       "Worktree",
     ]) {
@@ -154,6 +164,8 @@ test("full verification reports every layer and succeeds", () => {
       "pnpm --filter @gpt-remote/web typecheck",
       "pnpm --filter @gpt-remote/web lint",
       "pnpm --filter @gpt-remote/web test",
+      "pnpm --filter @gpt-remote/web test:e2e",
+      "pnpm test:lan",
       "cargo fmt --manifest-path apps/host-agent/Cargo.toml -- --check",
       "cargo clippy --manifest-path apps/host-agent/Cargo.toml --all-targets -- -D warnings",
       "cargo test --manifest-path apps/host-agent/Cargo.toml",
@@ -166,6 +178,68 @@ test("full verification reports every layer and succeeds", () => {
     }
   } finally {
     rmSync(fixture.fixtureRoot, { recursive: true, force: true });
+  }
+});
+
+function runVerifierFromModifiedSource(fixture, mutateSource) {
+  const modifiedPath = path.join(fixture.fixtureRoot, "verify-modified.mjs");
+  const source = readFileSync(verifierPath, "utf8");
+  const modified = mutateSource(source);
+  assert.notEqual(modified, source, "verifier source mutation did not apply");
+  writeFileSync(modifiedPath, modified);
+
+  return spawnSync(process.execPath, [modifiedPath, "--profile", "full"], {
+    cwd: fixture.repository,
+    encoding: "utf8",
+    env: fixtureEnvironment(fixture),
+  });
+}
+
+test("full verification rejects omission of each required release layer", () => {
+  const requiredCommands = [
+    ["      commands: [webE2e],", "      commands: [],", "web e2e"],
+    ["      commands: [lanTests],", "      commands: [],", "LAN command-boundary tests"],
+  ];
+
+  for (const [present, omitted, label] of requiredCommands) {
+    const fixture = createFixture();
+    try {
+      const result = runVerifierFromModifiedSource(fixture, (source) =>
+        source.replace(present, omitted)
+      );
+      const output = `${result.stdout}${result.stderr}`;
+
+      assert.equal(result.status, 1, output);
+      assert.match(
+        output,
+        new RegExp(`missing required full-profile command: ${label}`)
+      );
+      assert.match(output, /\[verify\] FAILED: full profile/);
+    } finally {
+      rmSync(fixture.fixtureRoot, { recursive: true, force: true });
+    }
+  }
+});
+
+test("failure of each new release layer fails the full gate", () => {
+  for (const [argument, layer] of [
+    ["test:e2e", "Browser E2E"],
+    ["test:lan", "LAN"],
+  ]) {
+    const fixture = createFixture();
+    try {
+      const result = runVerifier(fixture, {
+        VERIFY_TEST_FAIL_ARG: argument,
+      });
+      const output = `${result.stdout}${result.stderr}`;
+
+      assert.equal(result.status, 1, output);
+      assert.ok(output.includes(`[verify] FAIL ${layer}`), output);
+      assert.match(output, /\[verify\] PASS Tracker/);
+      assert.match(output, /\[verify\] FAILED: full profile/);
+    } finally {
+      rmSync(fixture.fixtureRoot, { recursive: true, force: true });
+    }
   }
 });
 
@@ -228,6 +302,22 @@ test("precommit profile runs only the fast useful subset", () => {
       .filter((call) => call.tool === "cargo")
       .map((call) => call.args[0]);
     assert.deepEqual(cargoCommands, ["fmt"]);
+    assert.equal(
+      calls.some(
+        (call) =>
+          call.tool === "pnpm" && call.args.join(" ").includes("test:e2e")
+      ),
+      false,
+      "precommit must not run the Chromium E2E suite"
+    );
+    assert.equal(
+      calls.some(
+        (call) =>
+          call.tool === "pnpm" && call.args.join(" ").includes("test:lan")
+      ),
+      false,
+      "precommit must not run the LAN command-boundary suite"
+    );
   } finally {
     rmSync(fixture.fixtureRoot, { recursive: true, force: true });
   }

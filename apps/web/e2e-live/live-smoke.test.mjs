@@ -86,27 +86,40 @@ async function close(server) {
   });
 }
 
-async function startGatewayFixture({ host, handleRpc }) {
+async function startGatewayFixture({
+  host,
+  hosts,
+  health = {
+    statusCode: 200,
+    body: { ok: true, service: "gpt-remote-gateway" },
+  },
+  login = {
+    statusCode: 200,
+    body: { ok: true },
+    setCookie: "gpt_remote_session=fake-session; Path=/; HttpOnly",
+  },
+  handleRpc = () => {
+    throw new Error("Unexpected RPC");
+  },
+} = {}) {
+  const hostList = hosts ?? (host ? [host] : []);
   const server = createServer((request, response) => {
-    if (request.url === "/api/health") {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ ok: true, service: "gpt-remote-gateway" }));
+    let route;
+    if (request.url === "/api/health") route = health;
+    else if (request.url === "/api/login") route = login;
+    else if (request.url === "/api/hosts") {
+      route = { statusCode: 200, body: { hosts: hostList } };
+    }
+
+    if (!route) {
+      response.writeHead(404).end();
       return;
     }
-    if (request.url === "/api/login") {
-      response.writeHead(200, {
-        "content-type": "application/json",
-        "set-cookie": "gpt_remote_session=fake-session; Path=/; HttpOnly",
-      });
-      response.end(JSON.stringify({ ok: true }));
-      return;
-    }
-    if (request.url === "/api/hosts") {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ hosts: [host] }));
-      return;
-    }
-    response.writeHead(404).end();
+
+    const headers = { "content-type": "application/json" };
+    if (route.setCookie) headers["set-cookie"] = route.setCookie;
+    response.writeHead(route.statusCode, headers);
+    response.end(JSON.stringify(route.body));
   });
   const sockets = new WebSocketServer({ noServer: true });
   server.on("upgrade", (request, socket, head) => {
@@ -116,18 +129,32 @@ async function startGatewayFixture({ host, handleRpc }) {
   });
   sockets.on("connection", (socket) => {
     socket.send(
-      JSON.stringify({ type: "ready", connectionId: "test", hosts: [host] })
+      JSON.stringify({ type: "ready", connectionId: "test", hosts: hostList })
     );
     socket.on("message", (raw) => {
       const message = JSON.parse(raw.toString());
       if (message.type !== "rpc") return;
-      socket.send(
-        JSON.stringify({
-          type: "rpc.response",
-          id: message.id,
-          result: handleRpc(message),
-        })
-      );
+
+      try {
+        socket.send(
+          JSON.stringify({
+            type: "rpc.response",
+            id: message.id,
+            result: handleRpc(message),
+          })
+        );
+      } catch (error) {
+        socket.send(
+          JSON.stringify({
+            type: "rpc.response",
+            id: message.id,
+            error: {
+              code: -32000,
+              message: error instanceof Error ? error.message : String(error),
+            },
+          })
+        );
+      }
     });
   });
 
@@ -141,8 +168,24 @@ async function startGatewayFixture({ host, handleRpc }) {
   };
 }
 
-function createFakePackageManager(lines) {
+function onlineHost(overrides = {}) {
+  return {
+    id: "online-host-sentinel",
+    name: "Online Host sentinel",
+    status: "online",
+    platform: "windows",
+    agentVersion: "test",
+    lastSeenAt: 1,
+    capabilities: ["app-server.rpc", "event.stream"],
+    ...overrides,
+  };
+}
+
+function createFakePackageManager(lines, files = {}) {
   const directory = mkdtempSync(path.join(tmpdir(), "gpt-remote-live-bin-"));
+  for (const [name, contents] of Object.entries(files)) {
+    writeFileSync(path.join(directory, name), contents);
+  }
   const command = path.join(
     directory,
     process.platform === "win32" ? "pnpm.cmd" : "pnpm"
@@ -161,17 +204,17 @@ function createFakePackageManager(lines) {
 test("reports NOT RUN when Gateway health is unavailable", async () => {
   const password = "owner-password-sentinel-a3f11c";
   const threadId = "loaded-thread-sentinel-94bc";
-  const server = createServer((request, response) => {
-    response.writeHead(request.url === "/api/health" ? 503 : 404, {
-      "content-type": "application/json",
-    });
-    response.end(JSON.stringify({ error: `unavailable ${password}` }));
+  const fixture = await startGatewayFixture({
+    health: {
+      statusCode: 503,
+      body: { error: `unavailable ${password}` },
+    },
   });
-  const gatewayUrl = await listen(server);
+
   try {
     const result = await runLiveSmoke({
       GPT_REMOTE_LIVE_SMOKE: "1",
-      GPT_REMOTE_LIVE_GATEWAY_URL: gatewayUrl,
+      GPT_REMOTE_LIVE_GATEWAY_URL: fixture.gatewayUrl,
       GPT_REMOTE_LIVE_OWNER_PASSWORD: password,
       GPT_REMOTE_LIVE_THREAD_ID: threadId,
     });
@@ -183,31 +226,24 @@ test("reports NOT RUN when Gateway health is unavailable", async () => {
     assert.doesNotMatch(output, new RegExp(password));
     assert.doesNotMatch(output, new RegExp(threadId));
   } finally {
-    await close(server);
+    await fixture.dispose();
   }
 });
 
 test("reports NOT RUN when Owner authentication is rejected without echoing the password", async () => {
   const password = "owner-password-sentinel-19adc7";
   const threadId = "loaded-thread-sentinel-a80b";
-  const server = createServer((request, response) => {
-    if (request.url === "/api/health") {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ ok: true, service: "gpt-remote-gateway" }));
-      return;
-    }
-    if (request.url === "/api/login") {
-      response.writeHead(401, { "content-type": "application/json" });
-      response.end(JSON.stringify({ error: `Invalid password ${password}` }));
-      return;
-    }
-    response.writeHead(404).end();
+  const fixture = await startGatewayFixture({
+    login: {
+      statusCode: 401,
+      body: { error: `Invalid password ${password}` },
+    },
   });
-  const gatewayUrl = await listen(server);
+
   try {
     const result = await runLiveSmoke({
       GPT_REMOTE_LIVE_SMOKE: "1",
-      GPT_REMOTE_LIVE_GATEWAY_URL: gatewayUrl,
+      GPT_REMOTE_LIVE_GATEWAY_URL: fixture.gatewayUrl,
       GPT_REMOTE_LIVE_OWNER_PASSWORD: password,
       GPT_REMOTE_LIVE_THREAD_ID: threadId,
     });
@@ -219,52 +255,28 @@ test("reports NOT RUN when Owner authentication is rejected without echoing the 
     assert.doesNotMatch(output, new RegExp(password));
     assert.doesNotMatch(output, new RegExp(threadId));
   } finally {
-    await close(server);
+    await fixture.dispose();
   }
 });
+
 test("reports NOT RUN when no Codex Host is online", async () => {
   const password = "owner-password-sentinel-53b217";
   const threadId = "loaded-thread-sentinel-ce41";
-  const server = createServer((request, response) => {
-    if (request.url === "/api/health") {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ ok: true, service: "gpt-remote-gateway" }));
-      return;
-    }
-    if (request.url === "/api/login") {
-      response.writeHead(200, {
-        "content-type": "application/json",
-        "set-cookie": "gpt_remote_session=fake-session; Path=/; HttpOnly",
-      });
-      response.end(JSON.stringify({ ok: true }));
-      return;
-    }
-    if (request.url === "/api/hosts") {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(
-        JSON.stringify({
-          hosts: [
-            {
-              id: "offline-host-sentinel",
-              name: "Offline Host sentinel",
-              status: "offline",
-              platform: "windows",
-              agentVersion: "test",
-              lastSeenAt: 1,
-              capabilities: [],
-            },
-          ],
-        })
-      );
-      return;
-    }
-    response.writeHead(404).end();
+  const fixture = await startGatewayFixture({
+    hosts: [
+      onlineHost({
+        id: "offline-host-sentinel",
+        name: "Offline Host sentinel",
+        status: "offline",
+        capabilities: [],
+      }),
+    ],
   });
-  const gatewayUrl = await listen(server);
+
   try {
     const result = await runLiveSmoke({
       GPT_REMOTE_LIVE_SMOKE: "1",
-      GPT_REMOTE_LIVE_GATEWAY_URL: gatewayUrl,
+      GPT_REMOTE_LIVE_GATEWAY_URL: fixture.gatewayUrl,
       GPT_REMOTE_LIVE_OWNER_PASSWORD: password,
       GPT_REMOTE_LIVE_THREAD_ID: threadId,
     });
@@ -277,69 +289,24 @@ test("reports NOT RUN when no Codex Host is online", async () => {
     assert.doesNotMatch(output, new RegExp(threadId));
     assert.doesNotMatch(output, /offline-host-sentinel/);
   } finally {
-    await close(server);
+    await fixture.dispose();
   }
 });
+
 test("reports NOT RUN when the configured loaded Thread is not usable", async () => {
   const password = "owner-password-sentinel-c04529";
   const threadId = "loaded-thread-sentinel-71dc";
-  const host = {
-    id: "online-host-sentinel",
-    name: "Online Host sentinel",
-    status: "online",
-    platform: "windows",
-    agentVersion: "test",
-    lastSeenAt: 1,
-    capabilities: ["app-server.rpc", "event.stream"],
-  };
-  const server = createServer((request, response) => {
-    if (request.url === "/api/health") {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ ok: true, service: "gpt-remote-gateway" }));
-      return;
-    }
-    if (request.url === "/api/login") {
-      response.writeHead(200, {
-        "content-type": "application/json",
-        "set-cookie": "gpt_remote_session=fake-session; Path=/; HttpOnly",
-      });
-      response.end(JSON.stringify({ ok: true }));
-      return;
-    }
-    if (request.url === "/api/hosts") {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ hosts: [host] }));
-      return;
-    }
-    response.writeHead(404).end();
+  const fixture = await startGatewayFixture({
+    host: onlineHost(),
+    handleRpc() {
+      throw new Error(`Thread not found: ${threadId}`);
+    },
   });
-  const sockets = new WebSocketServer({ noServer: true });
-  server.on("upgrade", (request, socket, head) => {
-    sockets.handleUpgrade(request, socket, head, (websocket) => {
-      sockets.emit("connection", websocket, request);
-    });
-  });
-  sockets.on("connection", (socket) => {
-    socket.send(
-      JSON.stringify({ type: "ready", connectionId: "test", hosts: [host] })
-    );
-    socket.on("message", (raw) => {
-      const message = JSON.parse(raw.toString());
-      if (message.type !== "rpc") return;
-      socket.send(
-        JSON.stringify({
-          type: "rpc.response",
-          id: message.id,
-          error: { code: -32004, message: `Thread not found: ${threadId}` },
-        })
-      );
-    });
-  });
-  const gatewayUrl = await listen(server);
+
   try {
     const result = await runLiveSmoke({
       GPT_REMOTE_LIVE_SMOKE: "1",
-      GPT_REMOTE_LIVE_GATEWAY_URL: gatewayUrl,
+      GPT_REMOTE_LIVE_GATEWAY_URL: fixture.gatewayUrl,
       GPT_REMOTE_LIVE_OWNER_PASSWORD: password,
       GPT_REMOTE_LIVE_THREAD_ID: threadId,
     });
@@ -351,74 +318,29 @@ test("reports NOT RUN when the configured loaded Thread is not usable", async ()
     assert.doesNotMatch(output, new RegExp(password));
     assert.doesNotMatch(output, new RegExp(threadId));
   } finally {
-    for (const client of sockets.clients) client.terminate();
-    await close(sockets);
-    await close(server);
+    await fixture.dispose();
   }
 });
+
 test("reports NOT RUN when the online Host has no project for a prompt-created Thread", async () => {
   const password = "owner-password-sentinel-80f3ce";
   const threadId = "loaded-thread-sentinel-2c47";
-  const host = {
-    id: "online-host-project-check",
-    name: "Project check Host",
-    status: "online",
-    platform: "windows",
-    agentVersion: "test",
-    lastSeenAt: 1,
-    capabilities: ["app-server.rpc", "event.stream"],
-  };
-  const server = createServer((request, response) => {
-    if (request.url === "/api/health") {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ ok: true, service: "gpt-remote-gateway" }));
-      return;
-    }
-    if (request.url === "/api/login") {
-      response.writeHead(200, {
-        "content-type": "application/json",
-        "set-cookie": "gpt_remote_session=fake-session; Path=/; HttpOnly",
-      });
-      response.end(JSON.stringify({ ok: true }));
-      return;
-    }
-    if (request.url === "/api/hosts") {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ hosts: [host] }));
-      return;
-    }
-    response.writeHead(404).end();
+  const fixture = await startGatewayFixture({
+    host: onlineHost({ id: "online-host-project-check" }),
+    handleRpc(message) {
+      if (message.method === "thread/read") return { thread: { id: threadId } };
+      if (message.method === "project/list") return { data: [], nextCursor: null };
+      if (message.method === "model/list") {
+        return { data: [{ id: "test-model" }], nextCursor: null };
+      }
+      throw new Error(`Unexpected RPC: ${message.method}`);
+    },
   });
-  const sockets = new WebSocketServer({ noServer: true });
-  server.on("upgrade", (request, socket, head) => {
-    sockets.handleUpgrade(request, socket, head, (websocket) => {
-      sockets.emit("connection", websocket, request);
-    });
-  });
-  sockets.on("connection", (socket) => {
-    socket.send(
-      JSON.stringify({ type: "ready", connectionId: "test", hosts: [host] })
-    );
-    socket.on("message", (raw) => {
-      const message = JSON.parse(raw.toString());
-      if (message.type !== "rpc") return;
-      let result;
-      if (message.method === "thread/read")
-        result = { thread: { id: threadId } };
-      else if (message.method === "project/list")
-        result = { data: [], nextCursor: null };
-      else if (message.method === "model/list")
-        result = { data: [{ id: "test-model" }], nextCursor: null };
-      socket.send(
-        JSON.stringify({ type: "rpc.response", id: message.id, result })
-      );
-    });
-  });
-  const gatewayUrl = await listen(server);
+
   try {
     const result = await runLiveSmoke({
       GPT_REMOTE_LIVE_SMOKE: "1",
-      GPT_REMOTE_LIVE_GATEWAY_URL: gatewayUrl,
+      GPT_REMOTE_LIVE_GATEWAY_URL: fixture.gatewayUrl,
       GPT_REMOTE_LIVE_OWNER_PASSWORD: password,
       GPT_REMOTE_LIVE_THREAD_ID: threadId,
     });
@@ -430,83 +352,33 @@ test("reports NOT RUN when the online Host has no project for a prompt-created T
     assert.doesNotMatch(output, new RegExp(password));
     assert.doesNotMatch(output, new RegExp(threadId));
   } finally {
-    for (const client of sockets.clients) client.terminate();
-    await close(sockets);
-    await close(server);
+    await fixture.dispose();
   }
 });
 
 test("redacts secrets from a failed Chromium child process at the command boundary", async () => {
   const password = "owner-password-sentinel-child-4b21";
   const threadId = "loaded-thread-sentinel-child-7e9a";
-  const host = {
-    id: "online-host-sentinel-child",
-    name: "Child redaction Host",
-    status: "online",
-    platform: "windows",
-    agentVersion: "test",
-    lastSeenAt: 1,
-    capabilities: ["app-server.rpc", "event.stream"],
-  };
+  const host = onlineHost({ id: "online-host-sentinel-child" });
   const projectId = "project-sentinel-child";
   const modelId = "model-sentinel-child";
-  const server = createServer((request, response) => {
-    if (request.url === "/api/health") {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ ok: true, service: "gpt-remote-gateway" }));
-      return;
-    }
-    if (request.url === "/api/login") {
-      response.writeHead(200, {
-        "content-type": "application/json",
-        "set-cookie": "gpt_remote_session=fake-session; Path=/; HttpOnly",
-      });
-      response.end(JSON.stringify({ ok: true }));
-      return;
-    }
-    if (request.url === "/api/hosts") {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ hosts: [host] }));
-      return;
-    }
-    response.writeHead(404).end();
-  });
-  const sockets = new WebSocketServer({ noServer: true });
-  server.on("upgrade", (request, socket, head) => {
-    sockets.handleUpgrade(request, socket, head, (websocket) => {
-      sockets.emit("connection", websocket, request);
-    });
-  });
-  sockets.on("connection", (socket) => {
-    socket.send(
-      JSON.stringify({ type: "ready", connectionId: "test", hosts: [host] })
-    );
-    socket.on("message", (raw) => {
-      const message = JSON.parse(raw.toString());
-      if (message.type !== "rpc") return;
-      let result;
-      if (message.method === "thread/read")
-        result = { thread: { id: threadId } };
-      else if (message.method === "project/list") {
-        result = {
+  const fixture = await startGatewayFixture({
+    host,
+    handleRpc(message) {
+      if (message.method === "thread/read") return { thread: { id: threadId } };
+      if (message.method === "project/list") {
+        return {
           data: [{ id: projectId, name: "Redaction project" }],
           nextCursor: null,
         };
-      } else if (message.method === "model/list") {
-        result = { data: [{ id: modelId, isDefault: true }], nextCursor: null };
       }
-      socket.send(
-        JSON.stringify({ type: "rpc.response", id: message.id, result })
-      );
-    });
+      if (message.method === "model/list") {
+        return { data: [{ id: modelId, isDefault: true }], nextCursor: null };
+      }
+      throw new Error(`Unexpected RPC: ${message.method}`);
+    },
   });
-  const gatewayUrl = await listen(server);
-  const fakeBin = mkdtempSync(path.join(tmpdir(), "gpt-remote-live-bin-"));
-  const fakeCommand = path.join(
-    fakeBin,
-    process.platform === "win32" ? "pnpm.cmd" : "pnpm"
-  );
-  const fakeScript =
+  const fakePackageManager = createFakePackageManager(
     process.platform === "win32"
       ? [
           "@echo off",
@@ -518,7 +390,7 @@ test("redacts secrets from a failed Chromium child process at the command bounda
           "echo model=%GPT_REMOTE_LIVE_MODEL_ID%",
           "echo marker=%GPT_REMOTE_LIVE_PROMPT_MARKER%",
           "exit /b 1",
-        ].join("\r\n")
+        ]
       : [
           "#!/bin/sh",
           'if [ "$1" = "run" ]; then exit 0; fi',
@@ -529,17 +401,16 @@ test("redacts secrets from a failed Chromium child process at the command bounda
           'echo "model=$GPT_REMOTE_LIVE_MODEL_ID"',
           'echo "marker=$GPT_REMOTE_LIVE_PROMPT_MARKER"',
           "exit 1",
-        ].join("\n");
-  writeFileSync(fakeCommand, fakeScript);
-  if (process.platform !== "win32") chmodSync(fakeCommand, 0o755);
+        ]
+  );
 
   try {
     const result = await runLiveSmoke({
       GPT_REMOTE_LIVE_SMOKE: "1",
-      GPT_REMOTE_LIVE_GATEWAY_URL: gatewayUrl,
+      GPT_REMOTE_LIVE_GATEWAY_URL: fixture.gatewayUrl,
       GPT_REMOTE_LIVE_OWNER_PASSWORD: password,
       GPT_REMOTE_LIVE_THREAD_ID: threadId,
-      PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ""}`,
+      PATH: fakePackageManager.pathValue,
     });
     const output = `${result.stdout}${result.stderr}`;
 
@@ -562,10 +433,79 @@ test("redacts secrets from a failed Chromium child process at the command bounda
       }
     }
   } finally {
-    for (const client of sockets.clients) client.terminate();
-    await close(sockets);
-    await close(server);
-    rmSync(fakeBin, { recursive: true, force: true });
+    await fixture.dispose();
+    rmSync(fakePackageManager.directory, { recursive: true, force: true });
+  }
+});
+
+test("redacts raw, URL-encoded, JSON-escaped, and HTML-escaped secrets", async () => {
+  const password = `owner&secret<"quoted">'/ plus 密`;
+  const threadId = "loaded-thread-sentinel-escaped-91f4";
+  const fixture = await startGatewayFixture({
+    host: onlineHost({ id: "online-host-escaped-check" }),
+    handleRpc(message) {
+      if (message.method === "thread/read") return { thread: { id: threadId } };
+      if (message.method === "project/list") {
+        return {
+          data: [{ id: "project-escaped-check", name: "Escaped project" }],
+          nextCursor: null,
+        };
+      }
+      if (message.method === "model/list") {
+        return {
+          data: [{ id: "model-escaped-check", isDefault: true }],
+          nextCursor: null,
+        };
+      }
+      throw new Error(`Unexpected RPC: ${message.method}`);
+    },
+  });
+  const emitScript = [
+    'const secret = process.env.GPT_REMOTE_LIVE_OWNER_PASSWORD ?? "";',
+    'const html = secret.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll(\'"\', "&quot;").replaceAll("\'", "&#39;");',
+    'const htmlHex = secret.replaceAll("&", "&#x26;").replaceAll("<", "&#x3C;").replaceAll(">", "&#x3E;").replaceAll(\'"\', "&#x22;").replaceAll("\'", "&#x27;");',
+    'console.log(`raw=${secret}`);',
+    'console.log(`url=${encodeURIComponent(secret)}`);',
+    'console.log(`json=${JSON.stringify(secret).slice(1, -1)}`);',
+    'console.log(`html=${html}`);',
+    'console.log(`htmlHex=${htmlHex}`);',
+    "process.exit(1);",
+  ].join("\n");
+  const fakePackageManager = createFakePackageManager(
+    process.platform === "win32"
+      ? [
+          "@echo off",
+          'if "%1"=="run" exit /b 0',
+          `"${process.execPath}" "%~dp0emit-secret.mjs"`,
+          "exit /b 1",
+        ]
+      : [
+          "#!/bin/sh",
+          'if [ "$1" = "run" ]; then exit 0; fi',
+          `"${process.execPath}" "$(dirname "$0")/emit-secret.mjs"`,
+          "exit 1",
+        ],
+    { "emit-secret.mjs": emitScript }
+  );
+
+  try {
+    const result = await runLiveSmoke({
+      GPT_REMOTE_LIVE_SMOKE: "1",
+      GPT_REMOTE_LIVE_GATEWAY_URL: fixture.gatewayUrl,
+      GPT_REMOTE_LIVE_OWNER_PASSWORD: password,
+      GPT_REMOTE_LIVE_THREAD_ID: threadId,
+      PATH: fakePackageManager.pathValue,
+    });
+    const output = `${result.stdout}${result.stderr}`;
+
+    assert.equal(result.status, 1, output);
+    assert.match(output, /^LIVE SMOKE: FAIL$/m);
+    for (const label of ["raw", "url", "json", "html", "htmlHex"]) {
+      assert.match(output, new RegExp(`^${label}=.*\[REDACTED\]`, "m"));
+    }
+  } finally {
+    await fixture.dispose();
+    rmSync(fakePackageManager.directory, { recursive: true, force: true });
   }
 });
 

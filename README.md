@@ -67,7 +67,7 @@ pnpm host-agent
 Gateway 启动后，在**管理员 PowerShell** 中用明确的本机局域网 IPv4 地址运行只读预检：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-LanReadiness.ps1 -LanAddress 192.168.110.101
+pnpm lan:preflight -LanAddress 192.168.110.101
 ```
 
 地址必须是实际连接局域网、网络配置为 `Private` 的适配器上的 RFC1918 地址。不要自动取第一个私网地址，因为 WSL、Hyper-V 和其他虚拟适配器也可能提供 `172.16.0.0/12` 地址。可先检查：
@@ -127,10 +127,14 @@ pnpm dev
 # 构建全部包
 pnpm build
 
-# 类型检查、单元测试、Rust 检查
-pnpm typecheck
-pnpm test
-cargo check --manifest-path apps/host-agent/Cargo.toml
+# 快速提交门禁：类型检查、单元测试、Rust 格式、PowerShell 语法、tracker
+pnpm verify:precommit
+
+# 完整发布门禁：额外运行真实 Chromium E2E 和双 PowerShell 引擎 LAN 测试
+pnpm verify
+
+# 单独运行 LAN 命令边界测试
+pnpm test:lan
 
 # 只启动已构建的 Gateway
 pnpm --dir apps/gateway start
@@ -210,7 +214,7 @@ pnpm --dir apps/web test:e2e
 pnpm --dir apps/web test:e2e:update
 ```
 
-Golden 位于 `apps/web/e2e/__screenshots__/`。真实 Codex Host 的 live smoke 不在本门禁内，也不是 `pnpm verify` 的一部分。
+Golden 位于 `apps/web/e2e/__screenshots__/`。Hermetic Chromium E2E 属于 `pnpm verify`；真实 Codex Host 的 live smoke 不在本门禁内，也不是 `pnpm verify` 的一部分。
 
 ### Live Codex smoke
 

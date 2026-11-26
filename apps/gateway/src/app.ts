@@ -16,6 +16,7 @@ import {
   clearBootstrapToken,
   createSession,
   ensureBootstrapToken,
+  isSessionActive,
   revokeAllSessions,
   revokeSession,
   setOwnerPassword,
@@ -82,6 +83,19 @@ function sessionFromRequest(request: FastifyRequest, config: GatewayConfig, data
   return authenticateSession(database.db, config, token);
 }
 
+function requireSession(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  config: GatewayConfig,
+  database: DatabaseContext,
+) {
+  const session = sessionFromRequest(request, config, database);
+  if (!session) return null;
+  const token = request.cookies[SESSION_COOKIE];
+  if (token) reply.setCookie(SESSION_COOKIE, token, cookieOptions(config));
+  return session;
+}
+
 export interface BuiltGateway {
   app: FastifyInstance;
   registry: HostRegistry;
@@ -93,7 +107,9 @@ export async function buildGateway(
   options: { logger?: boolean } = {},
 ): Promise<BuiltGateway> {
   const app = Fastify({ logger: options.logger ?? true, bodyLimit: 52 * 1024 * 1024 });
-  const registry = new HostRegistry(database);
+  const registry = new HostRegistry(database, {
+    isSessionActive: (sessionId) => isSessionActive(database.db, sessionId),
+  });
   const cookieConfig = cookieOptions(config);
 
   await app.register(cookie);
@@ -177,7 +193,10 @@ export async function buildGateway(
 
   app.post("/api/logout", async (request, reply) => {
     const session = sessionFromRequest(request, config, database);
-    if (session) revokeSession(database.db, session.sessionId);
+    if (session) {
+      revokeSession(database.db, session.sessionId);
+      registry.disconnectBrowserSession(session.sessionId);
+    }
     reply.clearCookie(SESSION_COOKIE, { path: "/" });
     return { ok: true };
   });
@@ -186,19 +205,20 @@ export async function buildGateway(
     const session = sessionFromRequest(request, config, database);
     if (!session) return reply.code(401).send({ error: "Authentication required" });
     revokeAllSessions(database.db);
+    registry.disconnectAllBrowserSessions();
     reply.clearCookie(SESSION_COOKIE, { path: "/" });
     return { ok: true };
   });
 
   app.get("/api/hosts", async (request, reply) => {
-    if (!sessionFromRequest(request, config, database)) {
+    if (!requireSession(request, reply, config, database)) {
       return reply.code(401).send({ error: "Authentication required" });
     }
     return { hosts: registry.listHostSummaries() };
   });
 
   app.post("/api/hosts/enroll", async (request, reply) => {
-    if (!sessionFromRequest(request, config, database)) {
+    if (!requireSession(request, reply, config, database)) {
       return reply.code(401).send({ error: "Authentication required" });
     }
     const parsed = enrollSchema.safeParse(request.body);
@@ -211,7 +231,7 @@ export async function buildGateway(
   });
 
   app.get<{ Params: { hostId: string } }>("/api/hosts/:hostId/threads", async (request, reply) => {
-    if (!sessionFromRequest(request, config, database)) {
+    if (!requireSession(request, reply, config, database)) {
       return reply.code(401).send({ error: "Authentication required" });
     }
     return { threads: registry.cachedThreads(request.params.hostId) };

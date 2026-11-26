@@ -25,8 +25,10 @@ function createFixture({ runtimeIgnored = true, trackTracker = true } = {}) {
     ".gitignore": runtimeIgnored ? ".scratch/\n" : "",
     "docs/features/release-hardening/spec.md": "# Release Hardening\n",
     "docs/features/release-hardening/map.md": "# Map\n",
-    "docs/features/release-hardening/issues/01-durable-tracker.md": "# 01\n",
-    "docs/features/release-hardening/issues/02-verification-gate.md": "# 02\n",
+    "docs/features/release-hardening/issues/01-durable-tracker.md":
+      "# 01\n\n**Type:** implementation\n\n**Status:** resolved\n",
+    "docs/features/release-hardening/issues/02-verification-gate.md":
+      "# 02\n\n**Type:** implementation\n\n**Status:** ready-for-human\n",
     "README.md": "# Fixture\n",
   });
   execFileSync("git", ["add", "--all"], { cwd: root });
@@ -102,6 +104,116 @@ test("fails when Git retains a runtime scratch file despite ignore rules", () =>
       result.stderr,
       /\.scratch\/host-agent-test\/agent-state\.json is tracked/
     );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+
+test("fails when implementation tickets omit Type or Status metadata", () => {
+  for (const [relativePath, metadata, expected] of [
+    [
+      "docs/features/release-hardening/issues/01-durable-tracker.md",
+      "**Status:** resolved\n",
+      "missing Type metadata",
+    ],
+    [
+      "docs/features/release-hardening/issues/02-verification-gate.md",
+      "**Type:** implementation\n",
+      "missing Status metadata",
+    ],
+  ]) {
+    const root = createFixture();
+    try {
+      writeFiles(root, {
+        [relativePath]: `# Ticket\n\n${metadata}`,
+      });
+      execFileSync("git", ["add", relativePath], { cwd: root });
+
+      const result = runChecker(root);
+
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, new RegExp(expected));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("fails ambiguous duplicate Type or Status metadata", () => {
+  for (const [metadata, expected] of [
+    [
+      "**Type:** implementation\n**Type:** task\n\n**Status:** resolved\n",
+      "contains duplicate Type metadata",
+    ],
+    [
+      "**Type:** implementation\n\n**Status:** resolved\n**Status:** ready-for-agent\n",
+      "contains duplicate Status metadata",
+    ],
+  ]) {
+    const root = createFixture();
+    try {
+      const relativePath =
+        "docs/features/release-hardening/issues/01-durable-tracker.md";
+      writeFiles(root, { [relativePath]: `# Ticket\n\n${metadata}` });
+      execFileSync("git", ["add", relativePath], { cwd: root });
+
+      const result = runChecker(root);
+
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, new RegExp(expected));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("fails invalid status combinations for each ticket schema", () => {
+  for (const [metadata, expected] of [
+    [
+      "**Type:** implementation\n\n**Status:** claimed\n",
+      "implementation ticket cannot use Status claimed",
+    ],
+    [
+      "**Type:** research\n\n**Status:** ready-for-agent\n",
+      "research ticket cannot use Status ready-for-agent",
+    ],
+    [
+      "**Type:** mystery\n\n**Status:** resolved\n",
+      "unknown ticket Type mystery",
+    ],
+  ]) {
+    const root = createFixture();
+    try {
+      const relativePath =
+        "docs/features/release-hardening/issues/01-durable-tracker.md";
+      writeFiles(root, { [relativePath]: `# Ticket\n\n${metadata}` });
+      execFileSync("git", ["add", relativePath], { cwd: root });
+
+      const result = runChecker(root);
+
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, new RegExp(expected));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("accepts the separate wayfinding ticket schema", () => {
+  const root = createFixture();
+  try {
+    const relativePath =
+      "docs/features/release-hardening/issues/01-durable-tracker.md";
+    writeFiles(root, {
+      [relativePath]:
+        "# Ticket\n\n**Type:** research\n\n**Status:** claimed\n",
+    });
+    execFileSync("git", ["add", relativePath], { cwd: root });
+
+    const result = runChecker(root);
+
+    assert.equal(result.status, 0, result.stderr);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

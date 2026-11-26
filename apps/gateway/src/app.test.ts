@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { WebSocket } from "ws";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildGateway, type BuiltGateway } from "./app.js";
 import { SESSION_COOKIE, ensureBootstrapToken } from "./auth.js";
@@ -20,6 +21,18 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 function sessionHeader(token: string): { cookie: string } {
   return { cookie: `${SESSION_COOKIE}=${token}` };
+}
+
+function waitForSocketClose(
+  socket: WebSocket,
+): Promise<{ code: number; reason: string }> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("WebSocket did not close")), 2_000);
+    socket.once("close", (code, reason) => {
+      clearTimeout(timer);
+      resolve({ code, reason: reason.toString() });
+    });
+  });
 }
 
 async function createOwnerSession(password = "correct-horse-battery"): Promise<string> {
@@ -180,6 +193,9 @@ describe("Gateway owner authentication", () => {
       headers: sessionHeader(firstDevice),
     });
     expect(firstHostsAfterLogout.statusCode).toBe(401);
+    expect(
+      firstHostsAfterLogout.cookies.some((item) => item.name === SESSION_COOKIE)
+    ).toBe(false);
 
     const secondStillActive = await context.gateway.app.inject({
       method: "GET",
@@ -215,6 +231,7 @@ describe("Gateway owner authentication", () => {
         headers: sessionHeader(token),
       });
       expect(hosts.statusCode).toBe(401);
+      expect(hosts.cookies.some((item) => item.name === SESSION_COOKIE)).toBe(false);
     }
 
     const freshDevice = await createLoginSession();
@@ -226,7 +243,7 @@ describe("Gateway owner authentication", () => {
     expect(freshMe.json()).toMatchObject({ authenticated: true });
   });
 
-  it("slides the session expiry and refreshes the cookie on authenticated use", async () => {
+  it("slides the session and refreshes the cookie on normal authenticated HTTP use", async () => {
     const setup = await context.gateway.app.inject({
       method: "POST",
       url: "/api/setup",
@@ -239,17 +256,45 @@ describe("Gateway owner authentication", () => {
     const activeAt = createdAt + 10 * DAY_MS;
     vi.spyOn(Date, "now").mockReturnValue(activeAt);
 
-    const me = await context.gateway.app.inject({
+    const hosts = await context.gateway.app.inject({
+      method: "GET",
+      url: "/api/hosts",
+      headers: sessionHeader(token),
+    });
+    expect(hosts.statusCode).toBe(200);
+    const refreshedCookie = hosts.cookies.find((item) => item.name === SESSION_COOKIE);
+    expect(refreshedCookie?.maxAge).toBe(context.config.sessionDays * 24 * 60 * 60);
+
+    const laterMe = await context.gateway.app.inject({
       method: "GET",
       url: "/api/me",
       headers: sessionHeader(token),
     });
-    expect(me.json()).toMatchObject({
+    expect(laterMe.json()).toMatchObject({
       authenticated: true,
       expiresAt: activeAt + context.config.sessionDays * DAY_MS,
     });
-    const refreshedCookie = me.cookies.find((item) => item.name === SESSION_COOKIE);
-    expect(refreshedCookie?.maxAge).toBe(context.config.sessionDays * 24 * 60 * 60);
+  });
+
+  it("closes an open browser WebSocket when its session is logged out", async () => {
+    const token = await createOwnerSession();
+    await context.gateway.app.ready();
+    const socket = await context.gateway.app.injectWS("/ws/browser", {
+      headers: sessionHeader(token),
+    });
+    const closed = waitForSocketClose(socket);
+
+    const logout = await context.gateway.app.inject({
+      method: "POST",
+      url: "/api/logout",
+      headers: sessionHeader(token),
+    });
+    expect(logout.statusCode).toBe(200);
+
+    await expect(closed).resolves.toEqual({
+      code: 1008,
+      reason: "Session is no longer active",
+    });
   });
 
   it("rejects an expired session without renewing it", async () => {
@@ -277,6 +322,7 @@ describe("Gateway owner authentication", () => {
       headers: sessionHeader(token),
     });
     expect(expiredHosts.statusCode).toBe(401);
+    expect(expiredHosts.cookies.some((item) => item.name === SESSION_COOKIE)).toBe(false);
 
     clock.mockReturnValue(expiresAt + DAY_MS);
     const stillExpired = await context.gateway.app.inject({

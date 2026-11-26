@@ -106,6 +106,7 @@ function activePublicRule(overrides = {}) {
 
 function runPreflight({
   facts = healthyFacts(),
+  rawFacts,
   lanAddress = "192.168.110.101",
   port = 8787,
 } = {}) {
@@ -113,7 +114,7 @@ function runPreflight({
     path.join(tmpdir(), "gpt-remote-lan-preflight-")
   );
   const factsPath = path.join(fixtureRoot, "facts.json");
-  writeFileSync(factsPath, JSON.stringify(facts));
+  writeFileSync(factsPath, rawFacts ?? JSON.stringify(facts));
 
   try {
     return spawnSync(
@@ -634,4 +635,145 @@ test("rejects an incomplete injected facts snapshot with exit code 2", () => {
     /FAIL facts: missing required fields: health\.local/
   );
   assert.match(result.stdout, /LAN readiness: NOT READY/);
+});
+
+
+function assertRemediation(result, expected) {
+  const output = `${result.stdout}${result.stderr}`;
+  assert.match(output, /^Next: .+/m, output);
+  assert.match(output, expected, output);
+}
+
+test("every LAN failure class reports actionable Next remediation", () => {
+  const scenarios = [
+    {
+      name: "bad target",
+      result: () => runPreflight({ lanAddress: "8.8.8.8" }),
+      expected: /private-LAN IPv4 address/,
+    },
+    {
+      name: "malformed facts",
+      result: () => runPreflight({ rawFacts: "{" }),
+      expected: /valid facts/,
+    },
+    {
+      name: "incomplete facts",
+      result: () => {
+        const facts = healthyFacts();
+        delete facts.health.local;
+        return runPreflight({ facts });
+      },
+      expected: /complete LAN readiness facts fixture/,
+    },
+    {
+      name: "missing adapter address",
+      result: () => {
+        const facts = healthyFacts();
+        facts.targetInterface.found = false;
+        return runPreflight({ facts });
+      },
+      expected: /Up LAN adapter with the Private network profile/,
+    },
+    {
+      name: "adapter down",
+      result: () => {
+        const facts = healthyFacts();
+        facts.targetInterface.adapterStatus = "Down";
+        return runPreflight({ facts });
+      },
+      expected: /Up LAN adapter with the Private network profile/,
+    },
+    {
+      name: "public network profile",
+      result: () => {
+        const facts = healthyFacts();
+        facts.targetInterface.networkCategory = "Public";
+        return runPreflight({ facts });
+      },
+      expected: /Up LAN adapter with the Private network profile/,
+    },
+    {
+      name: "non-admin",
+      result: () => {
+        const facts = healthyFacts();
+        facts.administrator = false;
+        return runPreflight({ facts });
+      },
+      expected: /elevated PowerShell/,
+    },
+    {
+      name: "no listener",
+      result: () => {
+        const facts = healthyFacts();
+        facts.listeners = [];
+        return runPreflight({ facts });
+      },
+      expected: /pnpm start/,
+    },
+    {
+      name: "no local health",
+      result: () => {
+        const facts = healthyFacts();
+        facts.health.local.reached = false;
+        facts.health.local.statusCode = null;
+        facts.health.local.ok = false;
+        return runPreflight({ facts });
+      },
+      expected: /pnpm start/,
+    },
+    {
+      name: "no LAN health",
+      result: () => {
+        const facts = healthyFacts();
+        facts.health.lan.reached = false;
+        facts.health.lan.statusCode = null;
+        facts.health.lan.ok = false;
+        return runPreflight({ facts });
+      },
+      expected: /pnpm firewall:lan/,
+    },
+    {
+      name: "missing firewall rule",
+      result: () => {
+        const facts = healthyFacts();
+        facts.firewall.rules = [];
+        return runPreflight({ facts });
+      },
+      expected: /pnpm firewall:lan/,
+    },
+    {
+      name: "wrong firewall rule",
+      result: () => {
+        const facts = healthyFacts();
+        facts.firewall.rules[0].profiles = ["Public"];
+        return runPreflight({ facts });
+      },
+      expected: /pnpm firewall:lan/,
+    },
+    {
+      name: "firewall inspection failure",
+      result: () => {
+        const facts = healthyFacts();
+        facts.firewall.queryError = "Access is denied";
+        facts.firewall.rules = [];
+        return runPreflight({ facts });
+      },
+      expected: /Inspect Windows Firewall from an elevated PowerShell/,
+    },
+    {
+      name: "active policy inspection failure",
+      result: () => {
+        const facts = healthyFacts();
+        facts.firewall.activePolicyError = "Access is denied";
+        return runPreflight({ facts });
+      },
+      expected: /Get-NetFirewallRule -PolicyStore ActiveStore/,
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    const result = scenario.result();
+    assert.notEqual(result.status, 0, scenario.name);
+    assertRemediation(result, scenario.expected);
+  }
 });

@@ -44,6 +44,17 @@ export function missingHostCapabilities(capabilities: readonly string[]): string
   return REQUIRED_HOST_CAPABILITIES.filter((required) => !capabilities.includes(required));
 }
 
+export interface HostMetadata {
+  platform: string | null;
+  agentVersion: string | null;
+  capabilities: string[];
+}
+
+export interface HostDescriptor extends HostMetadata {
+  hostId: string;
+  publicKey: string;
+}
+
 interface BrowserConnection {
   id: string;
   socket: WebSocket;
@@ -53,16 +64,11 @@ interface BrowserConnection {
   pendingRpc: Map<string, { hostId: string; hostRequestId: string }>;
 }
 
-interface HostConnection {
-  hostId: string;
+interface HostConnection extends HostDescriptor {
   socket: WebSocket;
   authenticated: boolean;
-  publicKey: string | null;
-  platform: string | null;
-  agentVersion: string | null;
   challengeNonce: string | null;
   challengePurpose: "enrollment" | "session" | null;
-  capabilities: string[];
   lastSeq: number;
   pendingRpc: Map<
     string,
@@ -104,16 +110,59 @@ export function parseCapabilities(json: string): string[] {
   }
 }
 
+export interface HostRegistryOptions {
+  isSessionActive(sessionId: string): boolean;
+}
+
+type HostHelloMessage =
+  | Extract<AgentClientMessage, { type: "enroll.begin" }>
+  | Extract<AgentClientMessage, { type: "host.hello" }>;
+
+function hostDescriptorFromMessage(message: HostHelloMessage): HostDescriptor {
+  return {
+    hostId: message.hostId,
+    publicKey: message.publicKey,
+    platform: message.platform,
+    agentVersion: message.agentVersion,
+    capabilities: [...message.capabilities],
+  };
+}
+
+function hostMetadataFromRow(row: {
+  platform: string | null;
+  agentVersion: string | null;
+  capabilitiesJson: string;
+}): HostMetadata {
+  return {
+    platform: row.platform,
+    agentVersion: row.agentVersion,
+    capabilities: parseCapabilities(row.capabilitiesJson),
+  };
+}
+
+function hostMetadataColumns(metadata: HostMetadata) {
+  return {
+    platform: metadata.platform,
+    agentVersion: metadata.agentVersion,
+    capabilitiesJson: JSON.stringify(metadata.capabilities),
+  };
+}
+
 export class HostRegistry {
   private readonly db: Db;
+  private readonly isSessionActive: (sessionId: string) => boolean;
   private readonly browserConnections = new Map<string, BrowserConnection>();
   private readonly hostConnections = new Map<string, HostConnection>();
   private readonly serverRequests = new Map<string, PendingServerRequest>();
   private readonly hostSeq = new Map<string, number>();
 
-  constructor(database: DatabaseContext) {
+  constructor(database: DatabaseContext, options: HostRegistryOptions) {
     this.db = database.db;
-    setInterval(() => this.expirePendingRequests(), 30_000).unref();
+    this.isSessionActive = options.isSessionActive;
+    setInterval(() => {
+      this.expirePendingRequests();
+      this.revalidateBrowserSessions();
+    }, 30_000).unref();
   }
 
   listHostSummaries(): HostSummary[] {
@@ -140,10 +189,8 @@ export class HostRegistry {
       id: row.id,
       name: row.name,
       status,
-      platform: row.platform,
-      agentVersion: row.agentVersion,
       lastSeenAt: row.lastSeenAt,
-      capabilities: parseCapabilities(row.capabilitiesJson),
+      ...hostMetadataFromRow(row),
     };
   }
 
@@ -178,6 +225,57 @@ export class HostRegistry {
     }
   }
 
+  private releaseBrowserLeases(connectionId: string): void {
+    const rows = this.db.select().from(leases).where(eq(leases.connectionId, connectionId)).all();
+    if (rows.length === 0) return;
+    this.db.delete(leases).where(eq(leases.connectionId, connectionId)).run();
+    for (const row of rows) {
+      this.broadcastToHostSubscribers(row.hostId, {
+        type: "lease.released",
+        hostId: row.hostId,
+        threadId: row.threadId,
+      });
+    }
+  }
+
+  private closeBrowser(browser: BrowserConnection): void {
+    if (!this.browserConnections.has(browser.id)) return;
+    this.browserConnections.delete(browser.id);
+    this.releaseBrowserLeases(browser.id);
+    send(browser.socket, {
+      type: "error",
+      code: "session_inactive",
+      message: "Session is no longer active",
+    });
+    if (browser.socket.readyState === 1) {
+      browser.socket.close(1008, "Session is no longer active");
+    }
+  }
+
+  disconnectBrowserSession(sessionId: string): void {
+    for (const browser of [...this.browserConnections.values()]) {
+      if (browser.sessionId === sessionId) this.closeBrowser(browser);
+    }
+  }
+
+  disconnectAllBrowserSessions(): void {
+    for (const browser of [...this.browserConnections.values()]) {
+      this.closeBrowser(browser);
+    }
+  }
+
+  private revalidateBrowserSessions(): void {
+    for (const browser of [...this.browserConnections.values()]) {
+      let active = false;
+      try {
+        active = this.isSessionActive(browser.sessionId);
+      } catch {
+        active = false;
+      }
+      if (!active) this.closeBrowser(browser);
+    }
+  }
+
   registerBrowser(socket: WebSocket, sessionId: string, label: string): void {
     const id = crypto.randomUUID();
     const browser: BrowserConnection = {
@@ -195,14 +293,31 @@ export class HostRegistry {
       void this.handleBrowserRaw(browser, raw.toString());
     });
     socket.on("close", () => {
-      this.browserConnections.delete(id);
+      if (this.browserConnections.has(id)) {
+        this.browserConnections.delete(id);
+        this.releaseBrowserLeases(id);
+      }
     });
     socket.on("error", () => {
-      this.browserConnections.delete(id);
+      if (this.browserConnections.has(id)) {
+        this.browserConnections.delete(id);
+        this.releaseBrowserLeases(id);
+      }
     });
   }
 
   private async handleBrowserRaw(browser: BrowserConnection, raw: string): Promise<void> {
+    let sessionActive = false;
+    try {
+      sessionActive = this.isSessionActive(browser.sessionId);
+    } catch {
+      sessionActive = false;
+    }
+    if (!sessionActive) {
+      this.closeBrowser(browser);
+      return;
+    }
+
     let message: BrowserClientMessage;
     try {
       message = parseBrowserClientMessage(JSON.parse(raw));
@@ -459,27 +574,25 @@ export class HostRegistry {
         send(socket, { type: "error", code: "already_enrolled", message: "Host is already enrolled" });
         return;
       }
-      const missing = missingHostCapabilities(message.capabilities);
+      const descriptor = hostDescriptorFromMessage(message);
+      const metadataColumns = hostMetadataColumns(descriptor);
+      const missing = missingHostCapabilities(descriptor.capabilities);
       if (missing.length > 0) {
         this.db.insert(hosts).values({
-          id: message.hostId,
+          id: descriptor.hostId,
           name: message.name,
-          publicKey: message.publicKey,
+          publicKey: descriptor.publicKey,
           status: "incompatible",
-          platform: message.platform,
-          agentVersion: message.agentVersion,
-          capabilitiesJson: JSON.stringify(message.capabilities),
+          ...metadataColumns,
           pendingCodeHash: null,
           enrollmentExpiresAt: null,
           enrolledAt: null,
           lastSeenAt: now(),
         }).onConflictDoUpdate({ target: hosts.id, set: {
           name: message.name,
-          publicKey: message.publicKey,
+          publicKey: descriptor.publicKey,
           status: "incompatible",
-          platform: message.platform,
-          agentVersion: message.agentVersion,
-          capabilitiesJson: JSON.stringify(message.capabilities),
+          ...metadataColumns,
           lastSeenAt: now(),
         } }).run();
         send(socket, { type: "error", code: "incompatible", message: `Host is missing required capabilities: ${missing.join(", ")}` });
@@ -489,13 +602,11 @@ export class HostRegistry {
       }
       const expiresAt = now() + ENROLLMENT_TTL_MS;
       const rows = {
-        id: message.hostId,
+        id: descriptor.hostId,
         name: message.name,
-        publicKey: message.publicKey,
+        publicKey: descriptor.publicKey,
         status: "pending",
-        platform: message.platform,
-        agentVersion: message.agentVersion,
-        capabilitiesJson: JSON.stringify(message.capabilities),
+        ...metadataColumns,
         pendingCodeHash: message.codeHash,
         enrollmentExpiresAt: expiresAt,
         enrolledAt: null,
@@ -507,20 +618,16 @@ export class HostRegistry {
         .onConflictDoUpdate({ target: hosts.id, set: rows })
         .run();
       const connection: HostConnection = {
-        hostId: message.hostId,
+        ...descriptor,
         socket,
         authenticated: false,
-        publicKey: message.publicKey,
-        platform: message.platform,
-        agentVersion: message.agentVersion,
         challengeNonce: null,
         challengePurpose: null,
-        capabilities: message.capabilities,
         lastSeq: 0,
         pendingRpc: new Map(),
       };
       setConnection(connection);
-      this.hostConnections.set(message.hostId, connection);
+      this.hostConnections.set(descriptor.hostId, connection);
       send(socket, { type: "enroll.pending", expiresAt });
       this.broadcastHosts();
       return;
@@ -533,15 +640,11 @@ export class HostRegistry {
         return;
       }
       const connection: HostConnection = {
-        hostId: message.hostId,
+        ...hostDescriptorFromMessage(message),
         socket,
         authenticated: false,
-        publicKey: message.publicKey,
-        platform: message.platform,
-        agentVersion: message.agentVersion,
         challengeNonce: null,
         challengePurpose: null,
-        capabilities: message.capabilities,
         lastSeq: 0,
         pendingRpc: new Map(),
       };
@@ -616,9 +719,7 @@ export class HostRegistry {
       if (missing.length > 0) {
         this.db.update(hosts).set({
           status: "incompatible",
-          platform: connection.platform,
-          agentVersion: connection.agentVersion,
-          capabilitiesJson: JSON.stringify(connection.capabilities),
+          ...hostMetadataColumns(connection),
           lastSeenAt: now(),
         }).where(eq(hosts.id, connection.hostId)).run();
         this.invalidateActiveHostForIncompatibility(connection.hostId, connection.socket);
@@ -632,9 +733,7 @@ export class HostRegistry {
       this.hostConnections.set(connection.hostId, connection);
       this.db.update(hosts).set({
         status: "online",
-        platform: connection.platform,
-        agentVersion: connection.agentVersion,
-        capabilitiesJson: JSON.stringify(connection.capabilities),
+        ...hostMetadataColumns(connection),
         lastSeenAt: now(),
       }).where(eq(hosts.id, connection.hostId)).run();
       if (previous && previous !== connection) {

@@ -4,6 +4,8 @@
 
 **Blocked by:** None (can start immediately)
 
+**Type:** implementation
+
 **Status:** resolved
 
 - [x] Spec, map, and ticket files live in a location that is retained in version control.

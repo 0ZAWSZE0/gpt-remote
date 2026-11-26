@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 
@@ -101,6 +101,63 @@ function listFiles(root, relativeDirectory) {
   return files;
 }
 
+const IMPLEMENTATION_STATUSES = new Set([
+  "needs-triage",
+  "needs-info",
+  "ready-for-agent",
+  "ready-for-human",
+  "resolved",
+  "wontfix",
+]);
+const WAYFINDING_TYPES = new Set([
+  "research",
+  "prototype",
+  "grilling",
+  "task",
+]);
+const WAYFINDING_STATUSES = new Set(["claimed", "resolved"]);
+
+function validateTicketMetadata(root, relativePath, errors) {
+  const gitPath = toGitPath(relativePath);
+  const lines = readFileSync(path.join(root, relativePath), "utf8").split(
+    /\r?\n/
+  );
+  const metadata = { Type: [], Status: [] };
+
+  for (const line of lines) {
+    const match = /^\*\*(Type|Status):\*\*\s*(\S+)\s*$/.exec(line.trim());
+    if (match) metadata[match[1]].push(match[2]);
+  }
+
+  for (const key of ["Type", "Status"]) {
+    if (metadata[key].length === 0) {
+      errors.push(`${gitPath}: missing ${key} metadata`);
+    } else if (metadata[key].length > 1) {
+      errors.push(`${gitPath}: contains duplicate ${key} metadata`);
+    }
+  }
+
+  if (metadata.Type.length !== 1 || metadata.Status.length !== 1) return;
+
+  const type = metadata.Type[0];
+  const status = metadata.Status[0];
+  if (type === "implementation") {
+    if (!IMPLEMENTATION_STATUSES.has(status)) {
+      errors.push(`${gitPath}: implementation ticket cannot use Status ${status}`);
+    }
+    return;
+  }
+
+  if (!WAYFINDING_TYPES.has(type)) {
+    errors.push(`${gitPath}: unknown ticket Type ${type}`);
+    return;
+  }
+
+  if (!WAYFINDING_STATUSES.has(status)) {
+    errors.push(`${gitPath}: ${type} ticket cannot use Status ${status}`);
+  }
+}
+
 function validateTracker(root, errors) {
   const trackerDirectory = path.join(root, TRACKER_ROOT);
 
@@ -144,6 +201,14 @@ function validateTracker(root, errors) {
 
     if (ticketFiles.length === 0) {
       errors.push(`${toGitPath(issuesRoot)} contains no numbered ticket files`);
+    }
+
+    for (const ticketFile of ticketFiles) {
+      validateTicketMetadata(
+        root,
+        path.join(issuesRoot, ticketFile.name),
+        errors
+      );
     }
 
     for (const relativePath of listFiles(root, featureRoot)) {
