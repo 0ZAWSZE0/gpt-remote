@@ -1,0 +1,3 @@
+# Use a versioned loopback contract for operations
+
+The Flutter Operations App and Rust Service Supervisor run as the same Windows Owner, need real-time updates, and must remain independent of the Gateway. They will communicate through a versioned loopback HTTP and WebSocket contract with a per-session bearer token; the Host Agent will expose a separate Supervisor-only loopback management interface for its nested Codex app-server. We rejected Windows Named Pipes for first-version Dart interoperability and rejected routing management through the Gateway because it would add remote exposure and fail with the Gateway.
