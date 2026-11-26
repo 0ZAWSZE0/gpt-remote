@@ -24,7 +24,7 @@ use futures_util::{SinkExt, StreamExt};
 use rand::RngCore;
 use rand::rngs::OsRng;
 use serde::Deserialize;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, TcpListener as StdTcpListener};
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
@@ -74,14 +74,29 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
         pid: descriptor.pid,
         started_at: descriptor.started_at.clone(),
     };
-    let observations = ObservationStore::new(ServiceDefinition::gateway(&config));
+    let host_management_port = match config.host_agent.management_port {
+        Some(port) => port,
+        None => free_loopback_port()?,
+    };
+    let host_management_token = generate_session_token();
+    let observations = ObservationStore::new(vec![
+        ServiceDefinition::gateway(&config),
+        ServiceDefinition::host_agent(&config, host_management_port, &host_management_token),
+        ServiceDefinition::observed_app_server(),
+    ]);
     let state = ApiState {
         token: Arc::from(token),
         handshake,
         observations: observations.clone(),
     };
     let router = router(state);
-    let _runtime = RuntimeTasks::start_gateway(&config, observations).await;
+    let _runtime = RuntimeTasks::start(
+        &config,
+        observations,
+        host_management_port,
+        &host_management_token,
+    )
+    .await;
 
     info!(
         address = %address,
@@ -287,6 +302,15 @@ fn error_response(
         axum::http::HeaderValue::from_static("no-store"),
     );
     response
+}
+
+fn free_loopback_port() -> Result<u16> {
+    let listener = StdTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .context("bind a temporary Host Agent management port")?;
+    listener
+        .local_addr()
+        .map(|address| address.port())
+        .context("read Host Agent management port")
 }
 
 fn generate_session_token() -> String {

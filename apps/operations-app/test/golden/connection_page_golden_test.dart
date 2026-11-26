@@ -76,6 +76,45 @@ void main() {
     );
   });
 
+  testWidgets('Host Agent disconnected and app-server failed at 1024x720', (
+    tester,
+  ) async {
+    final driver = ObservationStreamDriver([
+      testEnvelope(
+        eventType: EventType.snapshot,
+        payload: testSnapshot(<ServiceObservation>[
+          testGatewayObservation(),
+          testGatewayObservation(
+            serviceId: ServiceId.hostAgent,
+            gatewayConnectivity: GatewayConnectivity.disconnected,
+          ),
+          testGatewayObservation(
+            serviceId: ServiceId.codexAppServer,
+            parentServiceId: ServiceId.hostAgent,
+            lifecycleState: LifecycleState.failed,
+            healthState: HealthState.unhealthy,
+            failureCategory: FailureCategory.appServerStartFailed,
+            initializationState: AppServerInitializationState.failed,
+          ),
+        ]).toJson(),
+      ),
+    ]);
+    addTearDown(driver.dispose);
+    await _pumpGolden(
+      tester,
+      size: const Size(1024, 720),
+      brightness: Brightness.light,
+      connector: _FixedConnector(testConnectedSession()),
+      observationFactory: driver.factory,
+    );
+    await expectLater(
+      find.byType(Scaffold),
+      matchesGoldenFile(
+        'goldens/host-agent-disconnected-app-server-failed-light-1024x720.png',
+      ),
+    );
+  });
+
   testWidgets('disconnected desktop golden at 1024x720', (tester) async {
     await _pumpGolden(
       tester,
@@ -98,7 +137,18 @@ void main() {
 }
 
 ObservationStreamDriver _healthyDriver() {
-  final snapshot = testSnapshot([testGatewayObservation()]);
+  final snapshot = testSnapshot(<ServiceObservation>[
+    testGatewayObservation(),
+    testGatewayObservation(
+      serviceId: ServiceId.hostAgent,
+      gatewayConnectivity: GatewayConnectivity.connected,
+    ),
+    testGatewayObservation(
+      serviceId: ServiceId.codexAppServer,
+      parentServiceId: ServiceId.hostAgent,
+      initializationState: AppServerInitializationState.initialized,
+    ),
+  ]);
   return ObservationStreamDriver([
     testEnvelope(eventType: EventType.snapshot, payload: snapshot.toJson()),
   ]);

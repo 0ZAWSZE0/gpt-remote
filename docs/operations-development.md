@@ -56,6 +56,18 @@ The descriptor contains the protocol version, instance ID, PID, random loopback 
 
 The Operations App validates the descriptor before connecting, uses `127.0.0.1` directly with proxy resolution disabled, requires the bearer token, and verifies that the handshake instance, PID, and start time match the descriptor. A stale descriptor is therefore never followed blindly.
 
+## Host Agent Management Observation
+
+The Supervisor creates a fresh loopback management port and bearer token for each Host Agent Managed Instance. It injects them only into that child process:
+
+- `GPT_REMOTE_MANAGEMENT_PORT`
+- `GPT_REMOTE_MANAGEMENT_TOKEN`
+- `GPT_REMOTE_INSTANCE_ID`
+
+The Host Agent binds only `127.0.0.1`. Its management surface exposes observation-only `GET /v1/health` and `GET /v1/app-server`; both require the injected bearer token and operations protocol major. Browser `Origin` requests fail closed. These routes are not Gateway capabilities and must never be added to the Gateway relay allowlist.
+
+Host Agent health is based on the loopback management endpoint. `gatewayConnectivity` is independent: a disconnected Gateway does not make a reachable Host Agent unhealthy. The nested Codex app-server is observed through Host Agent only, has an opaque Host-Agent-owned instance ID, and is never controlled by the Supervisor through a PID. A Host Agent Job Object owns each app-server process tree so closing the Host Agent generation cleans up the nested process and descendants.
+
 ## Windows Plugin Symlinks And Sandbox State
 
 The current Operations App has no native plugins. If a future dependency adds Windows plugin symlinks and `flutter pub get` reports symlink support is unavailable:

@@ -67,6 +67,54 @@ void main() {
   );
 
   testWidgets(
+    'Service Tree separates Host Agent health, Gateway connectivity, and app-server initialization',
+    (tester) async {
+      final services = <ServiceObservation>[
+        testGatewayObservation(),
+        testGatewayObservation(
+          serviceId: ServiceId.hostAgent,
+          gatewayConnectivity: GatewayConnectivity.disconnected,
+        ),
+        testGatewayObservation(
+          serviceId: ServiceId.codexAppServer,
+          parentServiceId: ServiceId.hostAgent,
+          lifecycleState: LifecycleState.failed,
+          healthState: HealthState.unhealthy,
+          failureCategory: FailureCategory.appServerStartFailed,
+          initializationState: AppServerInitializationState.failed,
+        ),
+      ];
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(useMaterial3: true),
+          home: Scaffold(
+            body: ServiceOverview(snapshot: testSnapshot(services)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Gateway 连接'), findsOneWidget);
+      expect(find.text('disconnected'), findsOneWidget);
+      expect(find.text('初始化状态'), findsOneWidget);
+      expect(find.text('failed'), findsNWidgets(2));
+      expect(find.textContaining('app_server_start_failed'), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(
+          'Host Agent，生命周期状态：running，健康状态：healthy，期望状态：running，Gateway 连接：disconnected，实例：managed',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.bySemanticsLabel(
+          'Codex app-server，生命周期状态：failed，健康状态：unhealthy，期望状态：running，初始化状态：failed，失败分类：app_server_start_failed，实例：managed',
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
     'Service Tree shell supports two roots and nested app-server children',
     (tester) async {
       final services = <ServiceObservation>[

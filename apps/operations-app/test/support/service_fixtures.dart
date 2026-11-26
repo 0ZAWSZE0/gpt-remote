@@ -46,6 +46,8 @@ ServiceObservation testGatewayObservation({
   HealthState healthState = HealthState.healthy,
   DesiredState desiredState = DesiredState.running,
   FailureCategory? failureCategory,
+  AppServerInitializationState? initializationState,
+  GatewayConnectivity? gatewayConnectivity,
   InstanceKind? instanceKind = InstanceKind.managed,
   HealthEvidence? healthEvidence,
 }) {
@@ -55,8 +57,9 @@ ServiceObservation testGatewayObservation({
     lifecycleState: lifecycleState,
     healthState: healthState,
     desiredState: desiredState,
-    gatewayConnectivity: null,
+    gatewayConnectivity: gatewayConnectivity,
     failureCategory: failureCategory,
+    initializationState: initializationState,
     instanceKind: instanceKind,
     instanceId: instanceKind == null ? null : 'instance-1234567890',
     healthEvidence:
