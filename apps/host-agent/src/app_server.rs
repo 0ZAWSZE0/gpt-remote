@@ -39,6 +39,7 @@ type PendingResult = Result<Value, RpcError>;
 
 pub struct AppServer {
     writer_tx: mpsc::Sender<Value>,
+    shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<PendingResult>>>>,
     server_request_ids: Arc<Mutex<HashMap<String, Value>>>,
     next_id: AtomicU64,
@@ -76,6 +77,7 @@ impl AppServer {
             .context("app-server stderr unavailable")?;
 
         let (writer_tx, mut writer_rx) = mpsc::channel::<Value>(512);
+        let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
         let pending = Arc::new(Mutex::new(
             HashMap::<u64, oneshot::Sender<PendingResult>>::new(),
         ));
@@ -84,16 +86,24 @@ impl AppServer {
 
         tokio::spawn(async move {
             let mut stdin = stdin;
-            while let Some(message) = writer_rx.recv().await {
-                let mut line = serde_json::to_vec(&message)?;
-                line.push(b'\n');
-                if let Err(error) = stdin.write_all(&line).await {
-                    warn!(%error, "failed writing to app-server stdin");
-                    break;
-                }
-                if let Err(error) = stdin.flush().await {
-                    warn!(%error, "failed flushing app-server stdin");
-                    break;
+            loop {
+                tokio::select! {
+                    _ = &mut shutdown_rx => break,
+                    message = writer_rx.recv() => {
+                        let Some(message) = message else {
+                            break;
+                        };
+                        let mut line = serde_json::to_vec(&message)?;
+                        line.push(b'\n');
+                        if let Err(error) = stdin.write_all(&line).await {
+                            warn!(%error, "failed writing to app-server stdin");
+                            break;
+                        }
+                        if let Err(error) = stdin.flush().await {
+                            warn!(%error, "failed flushing app-server stdin");
+                            break;
+                        }
+                    }
                 }
             }
             Ok::<(), anyhow::Error>(())
@@ -205,6 +215,7 @@ impl AppServer {
 
         let server = Arc::new(Self {
             writer_tx,
+            shutdown_tx: Mutex::new(Some(shutdown_tx)),
             pending,
             server_request_ids,
             next_id: AtomicU64::new(1),
@@ -260,6 +271,26 @@ impl AppServer {
             .try_lock()
             .expect("app-server capabilities lock poisoned")
             .clone()
+    }
+
+    pub async fn request_shutdown(&self) -> Result<()> {
+        let shutdown = self
+            .shutdown_tx
+            .lock()
+            .await
+            .take()
+            .context("app-server shutdown was already requested")?;
+        shutdown
+            .send(())
+            .map_err(|()| anyhow!("app-server writer task is no longer available"))
+    }
+
+    pub async fn is_running(&self) -> Result<bool> {
+        let mut child = self._child.lock().await;
+        Ok(child
+            .try_wait()
+            .context("query app-server process status")?
+            .is_none())
     }
 
     pub async fn request(&self, method: &str, params: Value, wait: Duration) -> Result<Value> {

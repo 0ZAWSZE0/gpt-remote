@@ -1,20 +1,25 @@
-use crate::app_server_manager::AppServerManager;
+use crate::app_server_manager::{
+    AppServerManager, AppServerOperationRejection, SubmittedAppServerOperation,
+};
 use crate::config::ManagementConfig;
 use crate::connectivity::GatewayConnectivityState;
 use crate::operations_contract::{
-    ApiError, AppServerObservation, ErrorEnvelope, HOST_AGENT_APP_SERVER_PATH,
-    HOST_AGENT_HEALTH_PATH, HOST_AGENT_SERVICE_IDENTITY, HostAgentHealth, PROTOCOL_MAJOR,
-    PROTOCOL_MAJOR_HEADER, PROTOCOL_VERSION,
+    ApiError, AppServerObservation, ErrorEnvelope, HOST_AGENT_APP_SERVER_OPERATION_PATH_PREFIX,
+    HOST_AGENT_APP_SERVER_OPERATIONS_PATH, HOST_AGENT_APP_SERVER_PATH, HOST_AGENT_HEALTH_PATH,
+    HOST_AGENT_SERVICE_IDENTITY, HostAgentHealth, OperationAction, PROTOCOL_MAJOR,
+    PROTOCOL_MAJOR_HEADER, PROTOCOL_VERSION, ServiceOperationRequest,
 };
 use anyhow::{Context, Result};
-use axum::extract::{Request, State};
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, ORIGIN};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{SecondsFormat, Utc};
+use std::future::Future;
 use std::net::Ipv4Addr;
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
@@ -50,7 +55,14 @@ struct ApiState {
     management: ManagementState,
 }
 
-pub async fn run(config: ManagementConfig, management: ManagementState) -> Result<()> {
+pub async fn run<F>(
+    config: ManagementConfig,
+    management: ManagementState,
+    shutdown: F,
+) -> Result<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port))
         .await
         .context("bind Host Agent management endpoint to 127.0.0.1")?;
@@ -64,7 +76,7 @@ pub async fn run(config: ManagementConfig, management: ManagementState) -> Resul
     info!(address = %address, "Host Agent management endpoint listening");
 
     axum::serve(listener, router(state))
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(shutdown)
         .await
         .context("serve Host Agent management endpoint")
 }
@@ -73,6 +85,14 @@ fn router(state: ApiState) -> Router {
     Router::new()
         .route(HOST_AGENT_HEALTH_PATH, get(get_health))
         .route(HOST_AGENT_APP_SERVER_PATH, get(get_app_server))
+        .route(
+            HOST_AGENT_APP_SERVER_OPERATIONS_PATH,
+            post(submit_app_server_operation),
+        )
+        .route(
+            &format!("{HOST_AGENT_APP_SERVER_OPERATION_PATH_PREFIX}{{id}}"),
+            get(get_app_server_operation),
+        )
         .fallback(not_found)
         .with_state(state.clone())
         .layer(middleware::from_fn_with_state(state, authorize))
@@ -141,17 +161,76 @@ async fn get_app_server(State(state): State<ApiState>) -> Response {
     json_no_store(observation)
 }
 
+async fn submit_app_server_operation(
+    State(state): State<ApiState>,
+    request: Result<Json<ServiceOperationRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(_) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_operation",
+                "The nested app-server operation request body is invalid.",
+                Some("Use the ServiceOperationRequest schema without PID or process selectors."),
+            );
+        }
+    };
+    if !valid_client_operation_id(&request.client_operation_id) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_operation",
+            "clientOperationId must be 1-128 ASCII letters, digits, '.', '_', ':' or '-'.",
+            Some("Generate a new client operation ID and retry."),
+        );
+    }
+    if let Some(response) = validate_confirmation(&request) {
+        return response;
+    }
+    match state
+        .management
+        .app_server
+        .submit_operation(&request.client_operation_id, request.action)
+        .await
+    {
+        Ok(SubmittedAppServerOperation::Accepted(operation)) => {
+            json_no_store_status(StatusCode::ACCEPTED, operation)
+        }
+        Ok(SubmittedAppServerOperation::Duplicate(operation)) => json_no_store(operation),
+        Err(rejection) => operation_rejection_response(rejection),
+    }
+}
+
+async fn get_app_server_operation(
+    Path(id): Path<String>,
+    State(state): State<ApiState>,
+) -> Response {
+    match state.management.app_server.operation(&id) {
+        Some(operation) => json_no_store(operation),
+        None => error_response(
+            StatusCode::NOT_FOUND,
+            "stale_operation",
+            "The requested nested app-server operation is not available in this Host Agent generation.",
+            Some("Inspect the app-server state and submit a new operation if needed."),
+        ),
+    }
+}
+
 async fn not_found() -> Response {
     error_response(
         StatusCode::NOT_FOUND,
         "invalid_operation",
         "The requested Host Agent management endpoint does not exist.",
-        Some("Only health and app-server observation are available."),
+        Some("Only health, app-server observation, and app-server inspect/restart are available."),
     )
 }
 
 fn json_no_store<T: serde::Serialize>(body: T) -> Response {
-    let mut response = Json(body).into_response();
+    json_no_store_status(StatusCode::OK, body)
+}
+
+fn json_no_store_status<T: serde::Serialize>(status: StatusCode, body: T) -> Response {
+    let mut response = (status, Json(body)).into_response();
     response.headers_mut().insert(
         CACHE_CONTROL,
         axum::http::HeaderValue::from_static("no-store"),
@@ -184,6 +263,40 @@ fn timestamp() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
+fn valid_client_operation_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
+}
+
+fn validate_confirmation(request: &ServiceOperationRequest) -> Option<Response> {
+    let valid = match request.action {
+        OperationAction::Inspect => request.confirmation.is_none(),
+        OperationAction::Restart => request.confirmation.as_deref() == Some("codex-app-server"),
+        _ => return None,
+    };
+    if valid {
+        return None;
+    }
+    Some(error_response(
+        StatusCode::BAD_REQUEST,
+        "confirmation_required",
+        "The nested app-server operation requires the exact confirmation value.",
+        Some("Confirm app-server restart in the Operations App and retry."),
+    ))
+}
+
+fn operation_rejection_response(rejection: AppServerOperationRejection) -> Response {
+    let status = match rejection.code {
+        "operation_in_progress" => StatusCode::CONFLICT,
+        _ => StatusCode::BAD_REQUEST,
+    };
+    error_response(
+        status,
+        rejection.code,
+        &rejection.message,
+        Some(rejection.remediation),
+    )
 }

@@ -1,61 +1,93 @@
 use crate::app_server::{AppEvent, AppServer};
 use crate::operations_contract::{
     AppServerInitializationState, AppServerObservation, FailureCategory, HealthState,
-    LifecycleState, PROTOCOL_MAJOR, PROTOCOL_VERSION,
+    LifecycleState, OperationAction, OperationStatus, PROTOCOL_MAJOR, PROTOCOL_VERSION, ServiceId,
+    ServiceOperation,
 };
 use chrono::{SecondsFormat, Utc};
-use std::sync::{Arc, Mutex};
-use tokio::sync::broadcast;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
+use tokio::sync::{Mutex, OwnedMutexGuard, broadcast};
+use tokio::time::sleep;
 use tracing::{error, info};
 use uuid::Uuid;
 
 const APP_EVENT_CAPACITY: usize = 4096;
+const OPERATION_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 #[derive(Clone)]
 pub struct AppServerManager {
-    inner: Arc<Mutex<AppServerManagerState>>,
+    inner: Arc<AppServerManagerInner>,
+}
+
+struct AppServerManagerInner {
+    state: StdMutex<AppServerManagerState>,
     events: broadcast::Sender<AppEvent>,
+    codex_command: String,
+    stop_timeout: Duration,
+    lifecycle_gate: Arc<Mutex<()>>,
+    submission_gate: Arc<Mutex<()>>,
 }
 
 struct AppServerManagerState {
     observation: AppServerObservation,
     server: Option<Arc<AppServer>>,
+    expected_exit_instance_id: Option<String>,
+    operations: HashMap<String, ServiceOperation>,
+    client_operations: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AppServerOperationRejection {
+    pub code: &'static str,
+    pub message: String,
+    pub remediation: &'static str,
+}
+
+#[derive(Debug, Clone)]
+pub enum SubmittedAppServerOperation {
+    Accepted(ServiceOperation),
+    Duplicate(ServiceOperation),
 }
 
 impl AppServerManager {
-    pub fn start(codex_command: String) -> Arc<Self> {
+    pub fn start(codex_command: String, stop_timeout: Duration) -> Self {
         let (events, _) = broadcast::channel(APP_EVENT_CAPACITY);
-        let manager = Arc::new(Self {
-            inner: Arc::new(Mutex::new(AppServerManagerState {
-                observation: AppServerObservation {
-                    protocol_version: PROTOCOL_VERSION.to_string(),
-                    protocol_major: PROTOCOL_MAJOR,
-                    initialization_state: AppServerInitializationState::Initializing,
-                    lifecycle_state: LifecycleState::Starting,
-                    health_state: HealthState::Unknown,
-                    failure_category: None,
-                    instance_id: None,
-                    user_agent: None,
-                    server_capabilities: None,
-                    checked_at: timestamp(),
-                },
-                server: None,
-            })),
-            events,
-        });
-        let startup = Arc::clone(&manager);
+        let manager = Self {
+            inner: Arc::new(AppServerManagerInner {
+                state: StdMutex::new(AppServerManagerState {
+                    observation: initial_observation(),
+                    server: None,
+                    expected_exit_instance_id: None,
+                    operations: HashMap::new(),
+                    client_operations: HashMap::new(),
+                }),
+                events,
+                codex_command,
+                stop_timeout,
+                lifecycle_gate: Arc::new(Mutex::new(())),
+                submission_gate: Arc::new(Mutex::new(())),
+            }),
+        };
+        let startup = manager.clone();
         tokio::spawn(async move {
-            startup.start_once(codex_command).await;
+            let gate = startup.inner.lifecycle_gate.clone().lock_owned().await;
+            if let Err(error) = startup.start_once().await {
+                error!(%error, "nested Codex app-server failed to initialize");
+            }
+            drop(gate);
         });
         manager
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<AppEvent> {
-        self.events.subscribe()
+        self.inner.events.subscribe()
     }
 
     pub fn server(&self) -> Option<Arc<AppServer>> {
         self.inner
+            .state
             .lock()
             .expect("app-server manager lock poisoned")
             .server
@@ -64,80 +96,461 @@ impl AppServerManager {
 
     pub fn observation(&self) -> AppServerObservation {
         self.inner
+            .state
             .lock()
             .expect("app-server manager lock poisoned")
             .observation
             .clone()
     }
 
-    async fn start_once(&self, codex_command: String) {
-        let instance_id = Uuid::new_v4().to_string();
-        match AppServer::start(&codex_command).await {
-            Ok((server, mut events)) => {
-                let user_agent = server.user_agent();
-                let server_capabilities = server.server_capabilities();
-                {
-                    let mut inner = self.inner.lock().expect("app-server manager lock poisoned");
-                    inner.observation.initialization_state =
-                        AppServerInitializationState::Initialized;
-                    inner.observation.lifecycle_state = LifecycleState::Running;
-                    inner.observation.health_state = HealthState::Healthy;
-                    inner.observation.failure_category = None;
-                    inner.observation.instance_id = Some(instance_id);
-                    inner.observation.user_agent = user_agent;
-                    inner.observation.server_capabilities = server_capabilities;
-                    inner.observation.checked_at = timestamp();
-                    inner.server = Some(Arc::clone(&server));
-                }
-                info!("nested Codex app-server initialized");
+    pub fn operation(&self, operation_id: &str) -> Option<ServiceOperation> {
+        self.inner
+            .state
+            .lock()
+            .expect("app-server manager lock poisoned")
+            .operations
+            .get(operation_id)
+            .cloned()
+    }
 
-                let manager = self.clone();
-                let events_tx = self.events.clone();
-                tokio::spawn(async move {
-                    loop {
-                        let event = match events.recv().await {
-                            Ok(event) => event,
-                            Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                                error!(skipped, "app-server lifecycle event stream lagged");
-                                continue;
-                            }
-                            Err(broadcast::error::RecvError::Closed) => break,
-                        };
-                        if let AppEvent::Exited { status } = &event {
-                            let mut inner = manager
-                                .inner
-                                .lock()
-                                .expect("app-server manager lock poisoned");
-                            inner.server = None;
-                            inner.observation.initialization_state =
-                                AppServerInitializationState::Failed;
-                            inner.observation.lifecycle_state = LifecycleState::Failed;
-                            inner.observation.health_state = HealthState::Unhealthy;
-                            inner.observation.failure_category =
-                                Some(FailureCategory::AppServerCrashed);
-                            inner.observation.checked_at = timestamp();
-                            error!(status, "nested Codex app-server exited unexpectedly");
-                        }
-                        let _ = events_tx.send(event);
+    pub async fn submit_operation(
+        &self,
+        client_operation_id: &str,
+        action: OperationAction,
+    ) -> Result<SubmittedAppServerOperation, AppServerOperationRejection> {
+        let _submission = self.inner.submission_gate.lock().await;
+        if let Some(existing) = self.operation_for_client(client_operation_id) {
+            if existing.action == action {
+                return Ok(SubmittedAppServerOperation::Duplicate(existing));
+            }
+            return Err(AppServerOperationRejection {
+                code: "invalid_operation",
+                message: "The client operation ID was already used for a different request."
+                    .to_string(),
+                remediation: "Generate a new client operation ID for each distinct request.",
+            });
+        }
+
+        if !matches!(action, OperationAction::Inspect | OperationAction::Restart) {
+            return Err(AppServerOperationRejection {
+                code: "operation_not_supported",
+                message: "The Host Agent owns the Codex app-server and supports only inspect and restart for it.".to_string(),
+                remediation: "Use Restart on Codex app-server, or Restart/Force Stop Host Agent when the nested service cannot recover.",
+            });
+        }
+
+        if action == OperationAction::Inspect {
+            let operation = self.create_operation(client_operation_id, action);
+            let completed = self
+                .update_operation(
+                    &operation.id,
+                    OperationStatus::Succeeded,
+                    1.0,
+                    "Nested app-server observation is available from GET /v1/app-server.",
+                )
+                .expect("inspect operation exists");
+            return Ok(SubmittedAppServerOperation::Accepted(completed));
+        }
+
+        let observation = self.observation();
+        if observation.lifecycle_state == LifecycleState::StopTimedOut {
+            return Err(AppServerOperationRejection {
+                code: "operation_not_supported",
+                message: "The previous app-server generation did not stop gracefully and is still observable.".to_string(),
+                remediation: "Restart or Force Stop Host Agent. The nested app-server is never force-stopped by PID.",
+            });
+        }
+
+        let gate = self
+            .inner
+            .lifecycle_gate
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| AppServerOperationRejection {
+                code: "operation_in_progress",
+                message: "A conflicting nested app-server operation is already in progress."
+                    .to_string(),
+                remediation: "Wait for the current operation to finish before retrying.",
+            })?;
+
+        let operation = self.create_operation(client_operation_id, action);
+        let accepted = operation.clone();
+        let manager = self.clone();
+        tokio::spawn(async move {
+            if let Err(error) = manager.restart(operation.id.clone(), gate).await {
+                error!(%error, operation_id = %operation.id, "nested app-server restart failed");
+                manager.update_operation(
+                    &operation.id,
+                    OperationStatus::Failed,
+                    1.0,
+                    format!("Nested app-server restart failed: {error:#}"),
+                );
+            }
+        });
+        Ok(SubmittedAppServerOperation::Accepted(accepted))
+    }
+
+    fn operation_for_client(&self, client_operation_id: &str) -> Option<ServiceOperation> {
+        let state = self
+            .inner
+            .state
+            .lock()
+            .expect("app-server manager lock poisoned");
+        state
+            .client_operations
+            .get(client_operation_id)
+            .and_then(|operation_id| state.operations.get(operation_id))
+            .cloned()
+    }
+
+    fn create_operation(
+        &self,
+        client_operation_id: &str,
+        action: OperationAction,
+    ) -> ServiceOperation {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .expect("app-server manager lock poisoned");
+        let operation = ServiceOperation {
+            id: Uuid::new_v4().to_string(),
+            client_operation_id: client_operation_id.to_string(),
+            service_id: Some(ServiceId::CodexAppServer),
+            action,
+            status: OperationStatus::Running,
+            progress: 0.0,
+            message: Some("Nested app-server operation accepted.".to_string()),
+            created_at: timestamp(),
+            updated_at: timestamp(),
+        };
+        state
+            .client_operations
+            .insert(client_operation_id.to_string(), operation.id.clone());
+        state
+            .operations
+            .insert(operation.id.clone(), operation.clone());
+        operation
+    }
+
+    fn update_operation(
+        &self,
+        operation_id: &str,
+        status: OperationStatus,
+        progress: f64,
+        message: impl Into<String>,
+    ) -> Option<ServiceOperation> {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .expect("app-server manager lock poisoned");
+        let operation = state.operations.get_mut(operation_id)?;
+        if is_terminal(operation.status) {
+            return Some(operation.clone());
+        }
+        operation.status = status;
+        operation.progress = progress.clamp(0.0, 1.0);
+        operation.message = Some(message.into());
+        operation.updated_at = timestamp();
+        Some(operation.clone())
+    }
+
+    async fn restart(&self, operation_id: String, gate: OwnedMutexGuard<()>) -> anyhow::Result<()> {
+        let current = self.server();
+        if let Some(server) = current {
+            let instance_id = self.observation().instance_id.ok_or_else(|| {
+                anyhow::anyhow!("running app-server generation has no instance ID")
+            })?;
+            {
+                let mut state = self
+                    .inner
+                    .state
+                    .lock()
+                    .expect("app-server manager lock poisoned");
+                state.expected_exit_instance_id = Some(instance_id.clone());
+                state.observation.lifecycle_state = LifecycleState::Stopping;
+                state.observation.health_state = HealthState::Unknown;
+                state.observation.failure_category = None;
+                state.observation.checked_at = timestamp();
+            }
+            self.update_operation(
+                &operation_id,
+                OperationStatus::Running,
+                0.25,
+                "Closing app-server stdin and requesting graceful termination.",
+            );
+
+            if let Err(error) = server.request_shutdown().await {
+                drop(gate);
+                self.mark_stop_timed_out();
+                self.update_operation(
+                    &operation_id,
+                    OperationStatus::Failed,
+                    1.0,
+                    format!("App-server graceful shutdown request failed: {error:#}. Restart or Force Stop Host Agent."),
+                );
+                return Ok(());
+            }
+
+            let deadline = tokio::time::Instant::now() + self.inner.stop_timeout;
+            loop {
+                match server.is_running().await {
+                    Ok(false) => break,
+                    Ok(true) if tokio::time::Instant::now() < deadline => {
+                        sleep(OPERATION_POLL_INTERVAL).await;
                     }
-                });
+                    Ok(true) => {
+                        drop(gate);
+                        self.mark_stop_timed_out();
+                        self.update_operation(
+                            &operation_id,
+                            OperationStatus::StopTimedOut,
+                            1.0,
+                            format!(
+                                "App-server did not exit within {} after stdin closed. The old generation remains observable; Restart or Force Stop Host Agent to recover.",
+                                duration_label(self.inner.stop_timeout)
+                            ),
+                        );
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        drop(gate);
+                        self.mark_stop_timed_out();
+                        self.update_operation(
+                            &operation_id,
+                            OperationStatus::Failed,
+                            1.0,
+                            format!("Could not verify app-server graceful exit: {error:#}. Restart or Force Stop Host Agent."),
+                        );
+                        return Ok(());
+                    }
+                }
+            }
+
+            {
+                let mut state = self
+                    .inner
+                    .state
+                    .lock()
+                    .expect("app-server manager lock poisoned");
+                if state
+                    .server
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &server))
+                {
+                    state.server = None;
+                    state.expected_exit_instance_id = None;
+                    state.observation.lifecycle_state = LifecycleState::Stopped;
+                    state.observation.health_state = HealthState::Unknown;
+                    state.observation.initialization_state =
+                        AppServerInitializationState::NotStarted;
+                    state.observation.failure_category = None;
+                    state.observation.instance_id = None;
+                    state.observation.user_agent = None;
+                    state.observation.server_capabilities = None;
+                    state.observation.checked_at = timestamp();
+                }
+            }
+            self.update_operation(
+                &operation_id,
+                OperationStatus::Running,
+                0.65,
+                "Old app-server generation exited; starting a replacement generation.",
+            );
+        }
+
+        match self.start_once().await {
+            Ok(()) => {
+                drop(gate);
+                self.update_operation(
+                    &operation_id,
+                    OperationStatus::Succeeded,
+                    1.0,
+                    "Codex app-server restarted and initialized.",
+                );
+                Ok(())
             }
             Err(error) => {
-                let category = classify_start_failure(&error);
-                error!(%error, ?category, "nested Codex app-server failed to initialize");
-                let mut inner = self.inner.lock().expect("app-server manager lock poisoned");
-                inner.server = None;
-                inner.observation.initialization_state = AppServerInitializationState::Failed;
-                inner.observation.lifecycle_state = LifecycleState::Failed;
-                inner.observation.health_state = HealthState::Unhealthy;
-                inner.observation.failure_category = Some(category);
-                inner.observation.instance_id = Some(instance_id);
-                inner.observation.user_agent = None;
-                inner.observation.server_capabilities = None;
-                inner.observation.checked_at = timestamp();
+                drop(gate);
+                self.update_operation(
+                    &operation_id,
+                    OperationStatus::Failed,
+                    1.0,
+                    format!("Codex app-server replacement failed to initialize: {error:#}"),
+                );
+                Ok(())
             }
         }
     }
+
+    fn mark_stop_timed_out(&self) {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .expect("app-server manager lock poisoned");
+        state.observation.lifecycle_state = LifecycleState::StopTimedOut;
+        state.observation.health_state = HealthState::Unknown;
+        state.observation.checked_at = timestamp();
+    }
+
+    async fn start_once(&self) -> anyhow::Result<()> {
+        let instance_id = Uuid::new_v4().to_string();
+        {
+            let mut state = self
+                .inner
+                .state
+                .lock()
+                .expect("app-server manager lock poisoned");
+            state.server = None;
+            state.expected_exit_instance_id = None;
+            state.observation.initialization_state = AppServerInitializationState::Initializing;
+            state.observation.lifecycle_state = LifecycleState::Starting;
+            state.observation.health_state = HealthState::Unknown;
+            state.observation.failure_category = None;
+            state.observation.instance_id = None;
+            state.observation.user_agent = None;
+            state.observation.server_capabilities = None;
+            state.observation.checked_at = timestamp();
+        }
+
+        match AppServer::start(&self.inner.codex_command).await {
+            Ok((server, events)) => {
+                let user_agent = server.user_agent();
+                let server_capabilities = server.server_capabilities();
+                {
+                    let mut state = self
+                        .inner
+                        .state
+                        .lock()
+                        .expect("app-server manager lock poisoned");
+                    state.observation.initialization_state =
+                        AppServerInitializationState::Initialized;
+                    state.observation.lifecycle_state = LifecycleState::Running;
+                    state.observation.health_state = HealthState::Healthy;
+                    state.observation.failure_category = None;
+                    state.observation.instance_id = Some(instance_id.clone());
+                    state.observation.user_agent = user_agent;
+                    state.observation.server_capabilities = server_capabilities;
+                    state.observation.checked_at = timestamp();
+                    state.server = Some(Arc::clone(&server));
+                }
+                info!("nested Codex app-server initialized");
+                self.monitor_server(server, instance_id, events);
+                Ok(())
+            }
+            Err(error) => {
+                let category = classify_start_failure(&error);
+                let mut state = self
+                    .inner
+                    .state
+                    .lock()
+                    .expect("app-server manager lock poisoned");
+                state.server = None;
+                state.expected_exit_instance_id = None;
+                state.observation.initialization_state = AppServerInitializationState::Failed;
+                state.observation.lifecycle_state = LifecycleState::Failed;
+                state.observation.health_state = HealthState::Unhealthy;
+                state.observation.failure_category = Some(category);
+                state.observation.instance_id = Some(instance_id);
+                state.observation.user_agent = None;
+                state.observation.server_capabilities = None;
+                state.observation.checked_at = timestamp();
+                Err(error)
+            }
+        }
+    }
+
+    fn monitor_server(
+        &self,
+        server: Arc<AppServer>,
+        instance_id: String,
+        mut events: broadcast::Receiver<AppEvent>,
+    ) {
+        let manager = self.clone();
+        let events_tx = self.inner.events.clone();
+        tokio::spawn(async move {
+            loop {
+                let event = match events.recv().await {
+                    Ok(event) => event,
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        error!(skipped, "app-server lifecycle event stream lagged");
+                        continue;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                };
+                if let AppEvent::Exited { status } = &event {
+                    let mut state = manager
+                        .inner
+                        .state
+                        .lock()
+                        .expect("app-server manager lock poisoned");
+                    let current = state
+                        .server
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &server))
+                        && state.observation.instance_id.as_deref() == Some(instance_id.as_str());
+                    if !current {
+                        let _ = events_tx.send(event);
+                        break;
+                    }
+                    let expected =
+                        state.expected_exit_instance_id.as_deref() == Some(instance_id.as_str());
+                    state.server = None;
+                    state.expected_exit_instance_id = None;
+                    state.observation.checked_at = timestamp();
+                    state.observation.instance_id = None;
+                    state.observation.user_agent = None;
+                    state.observation.server_capabilities = None;
+                    if expected {
+                        state.observation.initialization_state =
+                            AppServerInitializationState::NotStarted;
+                        state.observation.lifecycle_state = LifecycleState::Stopped;
+                        state.observation.health_state = HealthState::Unknown;
+                        state.observation.failure_category = None;
+                        info!(status, "nested Codex app-server stopped gracefully");
+                    } else {
+                        state.observation.initialization_state =
+                            AppServerInitializationState::Failed;
+                        state.observation.lifecycle_state = LifecycleState::Failed;
+                        state.observation.health_state = HealthState::Unhealthy;
+                        state.observation.failure_category =
+                            Some(FailureCategory::AppServerCrashed);
+                        error!(status, "nested Codex app-server exited unexpectedly");
+                    }
+                    let _ = events_tx.send(event);
+                    break;
+                }
+                let _ = events_tx.send(event);
+            }
+        });
+    }
+}
+
+fn initial_observation() -> AppServerObservation {
+    AppServerObservation {
+        protocol_version: PROTOCOL_VERSION.to_string(),
+        protocol_major: PROTOCOL_MAJOR,
+        initialization_state: AppServerInitializationState::NotStarted,
+        lifecycle_state: LifecycleState::Stopped,
+        health_state: HealthState::Unknown,
+        failure_category: None,
+        instance_id: None,
+        user_agent: None,
+        server_capabilities: None,
+        checked_at: timestamp(),
+    }
+}
+
+fn is_terminal(status: OperationStatus) -> bool {
+    matches!(
+        status,
+        OperationStatus::Succeeded
+            | OperationStatus::Failed
+            | OperationStatus::Cancelled
+            | OperationStatus::StopTimedOut
+    )
 }
 
 fn classify_start_failure(error: &anyhow::Error) -> FailureCategory {
@@ -163,4 +576,12 @@ fn classify_start_failure(error: &anyhow::Error) -> FailureCategory {
 
 fn timestamp() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn duration_label(duration: Duration) -> String {
+    if duration.as_millis().is_multiple_of(1_000) {
+        format!("{} seconds", duration.as_secs())
+    } else {
+        format!("{} ms", duration.as_millis())
+    }
 }

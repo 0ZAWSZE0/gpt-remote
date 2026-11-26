@@ -1,4 +1,5 @@
 use crate::config::SupervisorConfig;
+use crate::coordinator::{OperationRejection, ServiceRuntimeCoordinator, SubmittedOperation};
 use crate::definition::ServiceDefinition;
 use crate::descriptor::DescriptorGuard;
 use crate::instance::InstanceGuard;
@@ -7,7 +8,6 @@ use crate::operations_contract::{
     ApiError, ErrorEnvelope, EventEnvelope, EventType, PROTOCOL_MAJOR, PROTOCOL_MAJOR_HEADER,
     PROTOCOL_VERSION, ServiceId, ServiceOperationRequest, SessionDescriptor, SessionHandshake,
 };
-use crate::runtime::{GatewayRuntime, OperationRejection, RuntimeTasks, SubmittedOperation};
 use anyhow::{Context, Result};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -37,7 +37,7 @@ struct ApiState {
     token: Arc<str>,
     handshake: SessionHandshake,
     observations: ObservationStore,
-    runtime: GatewayRuntime,
+    runtime: ServiceRuntimeCoordinator,
 }
 
 #[derive(Deserialize)]
@@ -86,7 +86,12 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
         ServiceDefinition::host_agent(&config, host_management_port, &host_management_token),
         ServiceDefinition::observed_app_server(),
     ]);
-    let runtime = GatewayRuntime::start(&config, observations.clone());
+    let runtime = ServiceRuntimeCoordinator::start(
+        &config,
+        observations.clone(),
+        host_management_port,
+        &host_management_token,
+    );
     let state = ApiState {
         token: Arc::from(token),
         handshake,
@@ -94,14 +99,6 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
         runtime,
     };
     let router = router(state);
-    let _runtime_tasks = RuntimeTasks::start(
-        &config,
-        observations,
-        host_management_port,
-        &host_management_token,
-    )
-    .await;
-
     info!(
         address = %address,
         descriptor = %config.runtime_dir.join(crate::descriptor::DESCRIPTOR_FILE_NAME).display(),
@@ -247,7 +244,12 @@ async fn submit_service_operation(
     }
     match state
         .runtime
-        .submit_operation(service_id, &request.client_operation_id, request.action)
+        .submit_operation(
+            service_id,
+            &request.client_operation_id,
+            request.action,
+            request.confirmation.as_deref(),
+        )
         .await
     {
         Ok(SubmittedOperation::Accepted(operation)) => {
@@ -396,6 +398,16 @@ fn validate_confirmation(
     service_id: ServiceId,
     request: &ServiceOperationRequest,
 ) -> Option<Response> {
+    if service_id == ServiceId::CodexAppServer
+        && !matches!(
+            request.action,
+            crate::operations_contract::OperationAction::Inspect
+                | crate::operations_contract::OperationAction::Restart
+        )
+    {
+        // The operation coordinator owns the stable unsupported-action explanation.
+        return None;
+    }
     let service_wire = match service_id {
         ServiceId::Gateway => "gateway",
         ServiceId::HostAgent => "host-agent",

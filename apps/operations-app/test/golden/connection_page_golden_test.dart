@@ -115,6 +115,49 @@ void main() {
     );
   });
 
+  testWidgets('app-server failed controls at 1440x900 light', (tester) async {
+    final driver = ObservationStreamDriver([
+      testEnvelope(
+        eventType: EventType.snapshot,
+        payload: testSnapshot(<ServiceObservation>[
+          testGatewayObservation(),
+          testGatewayObservation(
+            serviceId: ServiceId.hostAgent,
+            gatewayConnectivity: GatewayConnectivity.connected,
+          ),
+          testGatewayObservation(
+            serviceId: ServiceId.codexAppServer,
+            parentServiceId: ServiceId.hostAgent,
+            lifecycleState: LifecycleState.failed,
+            healthState: HealthState.unhealthy,
+            failureCategory: FailureCategory.appServerStartFailed,
+            initializationState: AppServerInitializationState.failed,
+          ),
+        ]).toJson(),
+      ),
+    ]);
+    addTearDown(driver.dispose);
+    await _pumpGolden(
+      tester,
+      size: const Size(1440, 900),
+      brightness: Brightness.light,
+      connector: _FixedConnector(testConnectedSession()),
+      observationFactory: driver.factory,
+    );
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('app-server-unsupported-help')),
+      320,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await expectLater(
+      find.byType(Scaffold),
+      matchesGoldenFile(
+        'goldens/app-server-controls-failed-light-1440x900.png',
+      ),
+    );
+  });
+
   testWidgets('disconnected desktop golden at 1024x720', (tester) async {
     await _pumpGolden(
       tester,

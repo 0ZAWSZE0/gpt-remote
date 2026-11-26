@@ -298,17 +298,15 @@ final class _ControlErrorBanner extends StatelessWidget {
   }
 }
 
-final class _GatewayControlActions extends StatelessWidget {
-  const _GatewayControlActions({
-    required this.service,
-    required this.onOperation,
-  });
+final class _RootControlActions extends StatelessWidget {
+  const _RootControlActions({required this.service, required this.onOperation});
 
   final ServiceObservation service;
   final ServiceOperationRequest onOperation;
 
   @override
   Widget build(BuildContext context) {
+    final serviceWire = service.serviceId.wireValue;
     final busy = service.currentOperationId != null;
     final managed = service.instanceKind == InstanceKind.managed;
     final stopTimedOut = service.lifecycleState == LifecycleState.stopTimedOut;
@@ -330,23 +328,23 @@ final class _GatewayControlActions extends StatelessWidget {
       runSpacing: 10,
       children: <Widget>[
         FilledButton.tonalIcon(
-          key: const Key('operation-start-gateway'),
+          key: Key('operation-start-$serviceWire'),
           onPressed: canStart
               ? () async {
-                  await onOperation(ServiceId.gateway, OperationAction.start);
+                  await onOperation(service.serviceId, OperationAction.start);
                 }
               : null,
           icon: const Icon(Icons.play_arrow),
           label: const Text('启动'),
         ),
         OutlinedButton.icon(
-          key: const Key('operation-stop-gateway'),
+          key: Key('operation-stop-$serviceWire'),
           onPressed: canStop
               ? () async {
                   await _confirmAndRun(
                     context,
                     action: OperationAction.stop,
-                    confirmation: 'gateway',
+                    confirmation: serviceWire,
                   );
                 }
               : null,
@@ -354,13 +352,13 @@ final class _GatewayControlActions extends StatelessWidget {
           label: const Text('停止'),
         ),
         OutlinedButton.icon(
-          key: const Key('operation-restart-gateway'),
+          key: Key('operation-restart-$serviceWire'),
           onPressed: canRestart
               ? () async {
                   await _confirmAndRun(
                     context,
                     action: OperationAction.restart,
-                    confirmation: 'gateway',
+                    confirmation: serviceWire,
                   );
                 }
               : null,
@@ -368,18 +366,18 @@ final class _GatewayControlActions extends StatelessWidget {
           label: const Text('重新启动'),
         ),
         FilledButton.icon(
-          key: const Key('operation-force-stop-gateway'),
+          key: Key('operation-force-stop-$serviceWire'),
           onPressed: canForce
               ? () async {
                   final confirmed = await showDialog<bool>(
                     context: context,
-                    builder: (context) => const _ForceStopDialog(),
+                    builder: (context) => _ForceStopDialog(service: service),
                   );
                   if (confirmed == true) {
                     await onOperation(
-                      ServiceId.gateway,
+                      service.serviceId,
                       OperationAction.forceStop,
-                      confirmation: 'force-stop:gateway',
+                      confirmation: 'force-stop:$serviceWire',
                     );
                   }
                 }
@@ -401,13 +399,25 @@ final class _GatewayControlActions extends StatelessWidget {
     required String confirmation,
   }) async {
     final isRestart = action == OperationAction.restart;
+    final serviceName = _serviceName(service.serviceId);
+    final hostAgent = service.serviceId == ServiceId.hostAgent;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) {
         return AlertDialog(
-          title: Text(isRestart ? '重新启动 Gateway？' : '停止 Gateway？'),
+          title: Text(isRestart ? '重新启动 $serviceName？' : '停止 $serviceName？'),
           content: Text(
-            isRestart
+            hostAgent
+                ? isRestart
+                      ? 'Host Agent 将先执行优雅停止，再等待新实例健康。'
+                            '其 Codex app-server 进程树会停止，'
+                            'Gateway Connectivity 会中断，'
+                            '正在进行的 Codex Turn 会失败。'
+                      : '停止 Host Agent 会立即请求优雅关闭。'
+                            '其 Codex app-server 进程树会停止，'
+                            'Gateway Connectivity 会中断，'
+                            '正在进行的 Codex Turn 会失败。'
+                : isRestart
                 ? 'Gateway 将先执行优雅停止，再等待新实例健康。'
                       '此过程中 Host Agent 的 Gateway Connectivity 会中断，'
                       '并可能中断正在进行的 Codex Turn。'
@@ -430,13 +440,115 @@ final class _GatewayControlActions extends StatelessWidget {
       },
     );
     if (confirmed == true && context.mounted) {
-      await onOperation(ServiceId.gateway, action, confirmation: confirmation);
+      await onOperation(service.serviceId, action, confirmation: confirmation);
     }
   }
 }
 
+final class _AppServerControlActions extends StatelessWidget {
+  const _AppServerControlActions({
+    required this.service,
+    required this.onOperation,
+  });
+
+  final ServiceObservation service;
+  final ServiceOperationRequest onOperation;
+
+  @override
+  Widget build(BuildContext context) {
+    final busy = service.currentOperationId != null;
+    final stopTimedOut = service.lifecycleState == LifecycleState.stopTimedOut;
+    final canRestart =
+        !busy &&
+        !stopTimedOut &&
+        (service.lifecycleState == LifecycleState.failed ||
+            service.lifecycleState == LifecycleState.stopped ||
+            service.healthState != HealthState.healthy);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            key: const Key('operation-restart-codex-app-server'),
+            onPressed: canRestart
+                ? () async {
+                    final confirmed = await showDialog<bool>(
+                      context: context,
+                      builder: (context) => AlertDialog(
+                        title: const Text('重新启动 Codex app-server？'),
+                        content: const Text(
+                          'Host Agent 将关闭 stdin 请求 app-server 优雅退出，并等待 15 秒。'
+                          '正在进行的 Codex Turn 会中断。'
+                          '超时不会强制停止，也不会按 PID 控制；'
+                          '旧 generation 会保留，请重新启动或强制停止 Host Agent。',
+                        ),
+                        actions: <Widget>[
+                          TextButton(
+                            onPressed: () => Navigator.of(context).pop(false),
+                            child: const Text('取消'),
+                          ),
+                          FilledButton(
+                            key: const Key('confirm-operation'),
+                            onPressed: () => Navigator.of(context).pop(true),
+                            child: const Text('确认重新启动'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (confirmed == true && context.mounted) {
+                      await onOperation(
+                        ServiceId.codexAppServer,
+                        OperationAction.restart,
+                        confirmation: 'codex-app-server',
+                      );
+                    }
+                  }
+                : null,
+            icon: const Icon(Icons.restart_alt),
+            label: const Text('重新启动 app-server'),
+          ),
+        ),
+        const SizedBox(height: 12),
+        _AppServerUnsupportedHelp(service: service),
+      ],
+    );
+  }
+}
+
+final class _AppServerUnsupportedHelp extends StatelessWidget {
+  const _AppServerUnsupportedHelp({required this.service});
+
+  final ServiceObservation service;
+
+  @override
+  Widget build(BuildContext context) {
+    final stalled = service.lifecycleState == LifecycleState.stopTimedOut;
+    return Container(
+      key: const Key('app-server-unsupported-help'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surfaceContainerHighest
+            .withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Text(
+        stalled
+            ? 'Codex app-server 由 Host Agent 独占；直接启动、停止或强制停止不可用。'
+                  '优雅停止已超时，旧 generation 仍在运行，请重新启动或强制停止 Host Agent。'
+            : 'Codex app-server 由 Host Agent 独占；直接启动、停止或强制停止不可用。'
+                  '仅支持确认后重新启动，超时也不会由 Supervisor 按 PID 强制终止。',
+        style: Theme.of(context).textTheme.bodySmall,
+      ),
+    );
+  }
+}
+
 final class _ForceStopDialog extends StatefulWidget {
-  const _ForceStopDialog();
+  const _ForceStopDialog({required this.service});
+
+  final ServiceObservation service;
 
   @override
   State<_ForceStopDialog> createState() => _ForceStopDialogState();
@@ -445,7 +557,9 @@ final class _ForceStopDialog extends StatefulWidget {
 final class _ForceStopDialogState extends State<_ForceStopDialog> {
   final TextEditingController _controller = TextEditingController();
 
-  bool get _confirmed => _controller.text == 'force-stop:gateway';
+  String get _phrase => 'force-stop:${widget.service.serviceId.wireValue}';
+
+  bool get _confirmed => _controller.text == _phrase;
 
   @override
   void dispose() {
@@ -456,30 +570,35 @@ final class _ForceStopDialogState extends State<_ForceStopDialog> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final serviceName = _serviceName(widget.service.serviceId);
+    final hostAgent = widget.service.serviceId == ServiceId.hostAgent;
     return AlertDialog(
-      title: const Text('强制停止 Gateway？'),
+      title: Text('强制停止 $serviceName？'),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             Text(
-              '强制停止不会等待优雅停止，会立即终止 Gateway 及其托管进程树。'
-              'Host Agent 的 Gateway Connectivity 将立即中断，'
-              '正在进行的 Codex Turn 也可能失败。',
+              hostAgent
+                  ? '强制停止不会等待优雅停止，会立即终止 Host Agent 及其 Codex app-server 进程树。'
+                        'Gateway Connectivity 将立即中断，正在进行的 Codex Turn 会失败。'
+                  : '强制停止不会等待优雅停止，会立即终止 Gateway 及其托管进程树。'
+                        'Host Agent 的 Gateway Connectivity 将立即中断，'
+                        '正在进行的 Codex Turn 也可能失败。',
               style: TextStyle(color: scheme.error),
             ),
             const SizedBox(height: 16),
-            const Text('请输入 force-stop:gateway 以确认：'),
+            Text('请输入 $_phrase 以确认：'),
             const SizedBox(height: 8),
             TextField(
               key: const Key('force-stop-confirmation'),
               controller: _controller,
               autofocus: true,
               onChanged: (_) => setState(() {}),
-              decoration: const InputDecoration(
-                border: OutlineInputBorder(),
-                hintText: 'force-stop:gateway',
+              decoration: InputDecoration(
+                border: const OutlineInputBorder(),
+                hintText: _phrase,
               ),
             ),
           ],
@@ -657,11 +776,10 @@ final class _ServiceCard extends StatelessWidget {
       if (service.instanceKind != null) '实例：${service.instanceKind!.wireValue}',
     ].join('，');
 
-    final interactiveGateway =
-        service.serviceId == ServiceId.gateway && onOperation != null;
+    final hasControls = onOperation != null;
     return Semantics(
       container: true,
-      excludeSemantics: !interactiveGateway,
+      excludeSemantics: !hasControls,
       label: semantics,
       child: Card(
         elevation: 0,
@@ -721,11 +839,19 @@ final class _ServiceCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                  if (service.serviceId == ServiceId.gateway &&
-                      onOperation != null)
-                    const Chip(
-                      avatar: Icon(Icons.tune, size: 16),
-                      label: Text('安全控制'),
+                  if (hasControls)
+                    Chip(
+                      avatar: Icon(
+                        service.serviceId == ServiceId.codexAppServer
+                            ? Icons.restart_alt
+                            : Icons.tune,
+                        size: 16,
+                      ),
+                      label: Text(
+                        service.serviceId == ServiceId.codexAppServer
+                            ? '仅重启'
+                            : '安全控制',
+                      ),
                     )
                   else
                     const Chip(
@@ -774,13 +900,18 @@ final class _ServiceCard extends StatelessWidget {
               ),
               const SizedBox(height: 16),
               _EvidenceRow(service: service),
-              if (service.serviceId == ServiceId.gateway &&
-                  onOperation != null) ...<Widget>[
+              if (hasControls) ...<Widget>[
                 const SizedBox(height: 18),
-                _GatewayControlActions(
-                  service: service,
-                  onOperation: onOperation!,
-                ),
+                if (service.serviceId == ServiceId.codexAppServer)
+                  _AppServerControlActions(
+                    service: service,
+                    onOperation: onOperation!,
+                  )
+                else
+                  _RootControlActions(
+                    service: service,
+                    onOperation: onOperation!,
+                  ),
               ],
             ],
           ),

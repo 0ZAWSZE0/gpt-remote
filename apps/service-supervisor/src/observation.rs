@@ -460,32 +460,25 @@ impl ObservationStore {
             return;
         };
         let runtime = &mut inner.services[index];
-        let (lifecycle_state, health_state) = match app_server.initialization_state {
-            AppServerInitializationState::NotStarted => {
-                (LifecycleState::Stopped, HealthState::Unknown)
-            }
-            AppServerInitializationState::Initializing => {
-                (LifecycleState::Starting, HealthState::Unknown)
-            }
-            AppServerInitializationState::Initialized => {
-                (LifecycleState::Running, HealthState::Healthy)
-            }
-            AppServerInitializationState::Failed => {
-                (LifecycleState::Failed, HealthState::Unhealthy)
-            }
-        };
+        let lifecycle_state = app_server.lifecycle_state;
+        let health_state = app_server.health_state;
+        let expected_instance_kind = (app_server.instance_id.is_some()
+            && matches!(
+                lifecycle_state,
+                LifecycleState::Running | LifecycleState::Stopping | LifecycleState::StopTimedOut
+            ))
+        .then_some(InstanceKind::Managed);
         let changed = runtime.observation.lifecycle_state != lifecycle_state
             || runtime.observation.health_state != health_state
             || runtime.observation.failure_category != app_server.failure_category
             || runtime.observation.initialization_state != Some(app_server.initialization_state)
-            || runtime.observation.instance_id != app_server.instance_id;
+            || runtime.observation.instance_id != app_server.instance_id
+            || runtime.observation.instance_kind != expected_instance_kind;
         runtime.observation.lifecycle_state = lifecycle_state;
         runtime.observation.health_state = health_state;
         runtime.observation.failure_category = app_server.failure_category;
         runtime.observation.initialization_state = Some(app_server.initialization_state);
-        runtime.observation.instance_kind = (app_server.initialization_state
-            == AppServerInitializationState::Initialized)
-            .then_some(InstanceKind::Managed);
+        runtime.observation.instance_kind = expected_instance_kind;
         runtime.observation.instance_id = app_server.instance_id.clone();
         runtime.observation.health_evidence = match health_state {
             HealthState::Healthy => Some(HealthEvidence {
@@ -508,10 +501,10 @@ impl ObservationStore {
             inner.publish_state_change(
                 index,
                 ServiceEventKind::Process,
-                if health_state == HealthState::Unhealthy {
-                    EventSeverity::Error
-                } else {
-                    EventSeverity::Info
+                match health_state {
+                    HealthState::Unhealthy => EventSeverity::Error,
+                    HealthState::Unknown => EventSeverity::Warning,
+                    HealthState::Healthy => EventSeverity::Info,
                 },
                 &format!(
                     "Codex app-server initialization is {}.",
@@ -652,15 +645,27 @@ impl ObservationStore {
         outcome: AuditOutcome,
         message: impl Into<String>,
     ) -> AuditEntry {
+        self.record_operation_audit(operation, outcome, message, AuditSeverity::High)
+    }
+
+    pub fn record_operation_audit(
+        &self,
+        operation: &ServiceOperation,
+        outcome: AuditOutcome,
+        message: impl Into<String>,
+        severity: AuditSeverity,
+    ) -> AuditEntry {
         let mut inner = self.inner.lock().expect("observation store poisoned");
         let entry = AuditEntry {
             id: Uuid::new_v4().to_string(),
             sequence: inner.sequence + 1,
-            service_id: operation.service_id.expect("force stop has a Service ID"),
+            service_id: operation
+                .service_id
+                .expect("audited operation has a Service ID"),
             operation_id: operation.id.clone(),
             client_operation_id: operation.client_operation_id.clone(),
             action: operation.action,
-            severity: AuditSeverity::High,
+            severity,
             outcome,
             occurred_at: timestamp(),
             message: message.into(),
@@ -671,6 +676,19 @@ impl ObservationStore {
             serde_json::to_value(&entry).expect("serialize Audit Entry"),
         );
         entry
+    }
+
+    pub fn record_service_event(
+        &self,
+        service_id: ServiceId,
+        kind: ServiceEventKind,
+        severity: EventSeverity,
+        message: &str,
+    ) {
+        let mut inner = self.inner.lock().expect("observation store poisoned");
+        if let Some(index) = inner.index(service_id) {
+            inner.publish_state_change(index, kind, severity, message);
+        }
     }
 
     pub fn snapshot(&self) -> ServiceTreeSnapshot {
