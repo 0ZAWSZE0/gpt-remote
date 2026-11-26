@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -229,5 +230,47 @@ test("precommit profile runs only the fast useful subset", () => {
     assert.deepEqual(cargoCommands, ["fmt"]);
   } finally {
     rmSync(fixture.fixtureRoot, { recursive: true, force: true });
+  }
+});
+
+test("PowerShell syntax checker includes module files", () => {
+  const fixtureRoot = mkdtempSync(
+    path.join(tmpdir(), "gpt-remote-powershell-syntax-")
+  );
+  const scriptsDirectory = path.join(fixtureRoot, "scripts");
+  mkdirSync(scriptsDirectory);
+  copyFileSync(
+    path.join(import.meta.dirname, "check-powershell-syntax.ps1"),
+    path.join(scriptsDirectory, "check-powershell-syntax.ps1")
+  );
+  writeFiles(scriptsDirectory, {
+    "valid.ps1": "$fixture = 42\n",
+    "valid.psm1": "function Get-FixtureValue { return 42 }\n",
+  });
+
+  try {
+    const result = spawnSync(
+      "powershell",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        path.join(scriptsDirectory, "check-powershell-syntax.ps1"),
+      ],
+      {
+        cwd: fixtureRoot,
+        encoding: "utf8",
+        windowsHide: true,
+      }
+    );
+
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.match(result.stdout, /PowerShell syntax OK: valid\.ps1/);
+    assert.match(result.stdout, /PowerShell syntax OK: valid\.psm1/);
+    assert.match(result.stdout, /PowerShell syntax check passed: 3 files\./);
+  } finally {
+    rmSync(fixtureRoot, { recursive: true, force: true });
   }
 });

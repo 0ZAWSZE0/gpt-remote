@@ -64,13 +64,47 @@ pnpm host-agent
 
 ## 局域网访问
 
-只允许私有网络访问时，以管理员身份运行：
+Gateway 启动后，在**管理员 PowerShell** 中用明确的本机局域网 IPv4 地址运行只读预检：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-LanReadiness.ps1 -LanAddress 192.168.110.101
+```
+
+地址必须是实际连接局域网、网络配置为 `Private` 的适配器上的 RFC1918 地址。不要自动取第一个私网地址，因为 WSL、Hyper-V 和其他虚拟适配器也可能提供 `172.16.0.0/12` 地址。可先检查：
+
+```powershell
+Get-NetIPAddress -AddressFamily IPv4 |
+  Where-Object AddressState -eq Preferred |
+  Select-Object InterfaceAlias, IPAddress, PrefixLength
+Get-NetConnectionProfile |
+  Select-Object InterfaceAlias, NetworkCategory
+```
+
+预检只读，不会创建、删除或修改防火墙规则，也不会探测公网地址。它会验证：
+
+- 目标地址属于 RFC1918 私网，且适配器为 `Up`、地址为 `Preferred`、网络配置为 `Private`。
+- 当前 PowerShell 是否以管理员身份运行。
+- TCP 监听端口是否覆盖目标地址或 `0.0.0.0`。
+- 本机 `127.0.0.1` 和目标 LAN 地址的 `/api/health` 是否都返回 GPT Remote Gateway 健康响应。
+- 是否只有一条启用、入站、允许、TCP/指定端口、仅 `Private` 配置文件的 `GPT Remote Gateway (TCP <port>)` 规则，并且本地/远程地址、远程端口、程序、服务、接口类型和接口别名过滤均为 `Any`。
+- 该受管规则是否禁用 NAT 边缘穿越和阻止规则覆盖：`EdgeTraversalPolicy=Block`、`OverrideBlockRules=False`、`LocalOnlyMapping=False`、`LooseSourceMapping=False`。
+- 有效 `ActiveStore` 规则中是否存在其他启用、入站、允许、TCP/指定端口且能作用于目标地址的规则，其配置文件包含 Public/`Any`，或启用了不安全的边缘穿越、阻止规则覆盖、松散源映射；这也包括不同名称的规则和 GPO 来源规则。
+
+退出码为 `0` 表示全部通过，`1` 表示 LAN 就绪检查失败，`2` 表示参数或事实输入无效。失败时最后几行会列出最小修复命令；管理员权限、Gateway 启动和防火墙问题会分别报告。
+
+防火墙规则由下面的命令创建或修复。该命令同样必须以管理员身份运行；若同名规则已存在但属性错误或重复，会先移除错误规则再创建一条精确的 `Private` 规则：
 
 ```powershell
 pnpm firewall:lan
 ```
 
-该命令只创建 `Private` 配置文件的 TCP 8787 入站规则：
+如需只查看修复决定而不修改防火墙，可运行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\configure-firewall.ps1 -PlanOnly
+```
+
+该规则只允许 `Private` 配置文件的 TCP 8787 入站流量：
 
 ```text
 GPT Remote Gateway (TCP 8787)
@@ -215,9 +249,9 @@ pnpm host-agent
 ### 手机打不开
 
 1. 确认手机与电脑在同一私有网络。
-2. 使用 Gateway 日志中的局域网 IP，不要使用手机上的 `127.0.0.1`。
-3. 确认防火墙规则存在，并检查当前网络配置是否为 `Private`。
-4. 在电脑上先验证 `http://127.0.0.1:8787/api/health`。
+2. 以管理员身份运行 LAN 预检，并传入实际物理网卡的局域网 IP；不要使用手机上的 `127.0.0.1`，也不要直接选择 WSL/Hyper-V 地址。
+3. 根据预检输出的 `Next:` 行启动 Gateway 或运行 `pnpm firewall:lan` 修复防火墙规则。
+4. 重新运行预检，直到输出 `LAN readiness: READY`。
 
 ### Host 一直 Offline
 
