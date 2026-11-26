@@ -23,7 +23,11 @@ impl AgentConfig {
         let host_name = env::var("GPT_REMOTE_HOST_NAME")
             .ok()
             .filter(|value| !value.trim().is_empty())
-            .or_else(|| hostname::get().ok().and_then(|value| value.into_string().ok()))
+            .or_else(|| {
+                hostname::get()
+                    .ok()
+                    .and_then(|value| value.into_string().ok())
+            })
             .unwrap_or_else(|| "Codex Host".to_string());
 
         Ok(Self {

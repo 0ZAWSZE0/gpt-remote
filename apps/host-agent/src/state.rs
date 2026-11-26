@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use rand::{Rng, thread_rng, distributions::Alphanumeric};
+use rand::{Rng, distributions::Alphanumeric, thread_rng};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -115,7 +115,6 @@ impl AgentIdentity {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::AgentIdentity;
@@ -129,7 +128,8 @@ mod tests {
         let public_key = first.public_key_base64url();
         drop(first);
 
-        let second = AgentIdentity::load(directory.path(), "Renamed Host").expect("second identity");
+        let second =
+            AgentIdentity::load(directory.path(), "Renamed Host").expect("second identity");
         assert_eq!(second.host_id(), host_id);
         assert_eq!(second.public_key_base64url(), public_key);
         assert!(!second.enrolled());
