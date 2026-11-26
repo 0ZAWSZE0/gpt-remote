@@ -1,0 +1,219 @@
+import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import * as ed from "@noble/ed25519";
+import type { WebSocket } from "ws";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { GatewayConfig } from "./config.js";
+import { openDatabase, type DatabaseContext } from "./db/index.js";
+import { HostRegistry, REQUIRED_HOST_CAPABILITIES, enrollmentCodeHash, missingHostCapabilities } from "./hosts.js";
+
+class FakeSocket extends EventEmitter {
+  readyState = 1;
+  sent: Array<Record<string, unknown>> = [];
+  closed: { code?: number; reason?: string } | null = null;
+
+  send(value: string): void {
+    this.sent.push(JSON.parse(value) as Record<string, unknown>);
+  }
+
+  close(code?: number, reason?: string): void {
+    this.readyState = 3;
+    this.closed = { ...(code !== undefined ? { code } : {}), ...(reason !== undefined ? { reason } : {}) };
+    this.emit("close");
+  }
+
+  messages(type: string): Array<Record<string, unknown>> {
+    return this.sent.filter((message) => message.type === type);
+  }
+
+  latest(type: string): Record<string, unknown> | undefined {
+    return this.messages(type).at(-1);
+  }
+}
+
+function asWebSocket(socket: FakeSocket): WebSocket {
+  return socket as unknown as WebSocket;
+}
+
+function sendJson(socket: FakeSocket, message: unknown): void {
+  socket.emit("message", Buffer.from(JSON.stringify(message)));
+}
+
+async function waitFor(
+  socket: FakeSocket,
+  predicate: (message: Record<string, unknown>) => boolean,
+  timeoutMs = 2_000,
+): Promise<Record<string, unknown>> {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeoutMs) {
+    const message = socket.sent.find(predicate);
+    if (message) return message;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`Timed out waiting for socket message. Received: ${JSON.stringify(socket.sent)}`);
+}
+
+let directory: string;
+let database: DatabaseContext;
+let registry: HostRegistry;
+
+beforeEach(() => {
+  directory = mkdtempSync(path.join(tmpdir(), "gpt-remote-hosts-"));
+  const config: GatewayConfig = {
+    host: "127.0.0.1",
+    port: 0,
+    dataDir: directory,
+    dbPath: path.join(directory, "gateway.db"),
+    webDistDir: path.join(directory, "missing-web-dist"),
+    sessionDays: 30,
+    bootstrapTokenPath: path.join(directory, "bootstrap-token"),
+  };
+  database = openDatabase(config);
+  registry = new HostRegistry(database);
+});
+
+afterEach(() => {
+  database.sqlite.close();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+describe("Host capability gate", () => {
+  it("reports every missing required capability", () => {
+    expect(missingHostCapabilities([])).toEqual([...REQUIRED_HOST_CAPABILITIES]);
+    expect(missingHostCapabilities([...REQUIRED_HOST_CAPABILITIES])).toEqual([]);
+  });
+});
+
+describe("HostRegistry relay", () => {
+  it("enrolls an Ed25519 Host, enforces a single Driver lease, and relays approvals", async () => {
+    const hostId = "host-test-1";
+    const code = "ABCD-EFGH";
+    const secretKey = new Uint8Array(Array.from({ length: 32 }, (_, index) => index + 1));
+    const publicKey = Buffer.from(ed.getPublicKey(secretKey)).toString("base64url");
+    const hostSocket = new FakeSocket();
+    registry.acceptHost(asWebSocket(hostSocket));
+
+    sendJson(hostSocket, {
+      type: "enroll.begin",
+      hostId,
+      name: "Test Host",
+      codeHash: enrollmentCodeHash(code),
+      publicKey,
+      agentVersion: "0.1.0-test",
+      platform: "windows",
+      capabilities: [...REQUIRED_HOST_CAPABILITIES],
+    });
+    await waitFor(hostSocket, (message) => message.type === "enroll.pending");
+
+    registry.approveEnrollment(code);
+    const enrollmentChallenge = await waitFor(
+      hostSocket,
+      (message) => message.type === "challenge" && message.purpose === "enrollment",
+    );
+    const enrollmentSignature = await ed.signAsync(
+      new TextEncoder().encode(String(enrollmentChallenge.nonce)),
+      secretKey,
+    );
+    sendJson(hostSocket, {
+      type: "auth.signature",
+      signature: Buffer.from(enrollmentSignature).toString("base64url"),
+    });
+    await waitFor(hostSocket, (message) => message.type === "auth.ok");
+    expect(registry.listHostSummaries()).toMatchObject([{ id: hostId, status: "online" }]);
+
+    const rogueSocket = new FakeSocket();
+    registry.acceptHost(asWebSocket(rogueSocket));
+    sendJson(rogueSocket, {
+      type: "enroll.begin",
+      hostId,
+      name: "Rogue Host",
+      codeHash: enrollmentCodeHash("ZZZZ-ZZZZ"),
+      publicKey: Buffer.from(ed.getPublicKey(new Uint8Array(32).fill(9))).toString("base64url"),
+      agentVersion: "0.1.0-test",
+      platform: "windows",
+      capabilities: [],
+    });
+    const replay = await waitFor(rogueSocket, (message) => message.type === "error");
+    expect(replay.code).toBe("already_enrolled");
+    expect(registry.listHostSummaries()).toMatchObject([{ id: hostId, status: "online" }]);
+
+    const browserOne = new FakeSocket();
+    registry.registerBrowser(asWebSocket(browserOne), "session-one", "Desktop browser");
+    await waitFor(browserOne, (message) => message.type === "ready");
+    sendJson(browserOne, { type: "subscribe", hostId });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const browserTwo = new FakeSocket();
+    registry.registerBrowser(asWebSocket(browserTwo), "session-two", "Phone browser");
+    await waitFor(browserTwo, (message) => message.type === "ready");
+    sendJson(browserTwo, { type: "subscribe", hostId });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    sendJson(browserOne, { type: "lease.acquire", id: "lease-one", hostId, threadId: "thread-1" });
+    const firstLease = await waitFor(
+      browserOne,
+      (message) => message.type === "rpc.response" && message.id === "lease-one",
+    );
+    expect(firstLease.error).toBeUndefined();
+
+    sendJson(browserTwo, { type: "lease.acquire", id: "lease-two", hostId, threadId: "thread-1" });
+    const blockedLease = await waitFor(
+      browserTwo,
+      (message) => message.type === "rpc.response" && message.id === "lease-two",
+    );
+    expect(blockedLease.error).toMatchObject({ code: -32010 });
+
+    sendJson(browserOne, { type: "rpc", id: "rpc-denied", hostId, method: "account/login", params: {} });
+    const deniedRpc = await waitFor(
+      browserOne,
+      (message) => message.type === "rpc.response" && message.id === "rpc-denied",
+    );
+    expect(deniedRpc.error).toMatchObject({ code: -32003 });
+    expect(hostSocket.messages("rpc.request")).toHaveLength(0);
+
+    sendJson(browserOne, { type: "rpc", id: "rpc-allowed", hostId, method: "model/list", params: {} });
+    const relayedRpc = await waitFor(hostSocket, (message) => message.type === "rpc.request");
+    expect(relayedRpc.method).toBe("model/list");
+    sendJson(hostSocket, {
+      type: "rpc.response",
+      id: relayedRpc.id,
+      result: { data: [{ id: "test-model" }], nextCursor: null },
+    });
+    const rpcResult = await waitFor(
+      browserOne,
+      (message) => message.type === "rpc.response" && message.id === "rpc-allowed",
+    );
+    expect(rpcResult.result).toMatchObject({ data: [{ id: "test-model" }] });
+
+    sendJson(hostSocket, {
+      type: "server.request",
+      id: "approval-1",
+      method: "execCommandApproval",
+      params: { threadId: "thread-1", reason: "Run a test command" },
+    });
+    const approval = await waitFor(browserOne, (message) => message.type === "server.request");
+    expect(approval).toMatchObject({ method: "execCommandApproval" });
+    expect(approval.id).not.toBe("approval-1");
+    sendJson(browserOne, {
+      type: "server.response",
+      id: approval.id,
+      hostId,
+      result: { decision: "approved" },
+    });
+    const approvalResponse = await waitFor(
+      hostSocket,
+      (message) => message.type === "server.response" && message.id === "approval-1",
+    );
+    expect(approvalResponse.result).toEqual({ decision: "approved" });
+    await waitFor(browserOne, (message) => message.type === "server.request.resolved" && message.id === approval.id);
+
+    sendJson(browserOne, { type: "lease.release", id: "lease-release", hostId, threadId: "thread-1" });
+    const released = await waitFor(
+      browserOne,
+      (message) => message.type === "rpc.response" && message.id === "lease-release",
+    );
+    expect(released.error).toBeUndefined();
+  });
+});

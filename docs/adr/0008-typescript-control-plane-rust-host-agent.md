@@ -1,0 +1,3 @@
+# Use TypeScript for the control plane and Rust for the Host Agent
+
+The repository is a pnpm monorepo. The Web Control Plane uses React, Vite, and TanStack; the Gateway uses Node, Fastify, and ws with SQLite and Drizzle. The Windows Host Agent uses Rust and Tauri 2 for tray integration, process supervision, and an outbound WebSocket client. The app-server capability schema remains the shared source of truth. We rejected an all-Electron implementation because the Host Agent is long-running and security-sensitive, and rejected a Next.js monolith because streaming RPC and process supervision have different runtime constraints.

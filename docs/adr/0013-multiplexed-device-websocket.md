@@ -1,0 +1,3 @@
+# Multiplex all Device traffic over one WebSocket
+
+Each Device maintains one authenticated WebSocket to the Gateway, and each Host Agent maintains one outbound authenticated WebSocket. Allowed app-server traffic retains JSON-RPC-compatible request, response, and notification shapes; Gateway control operations use a separate namespace for Host routing, Leases, Devices, subscriptions, and replay cursors. The Gateway isolates and rewrites request identifiers between connections. Per-Thread sockets and a separate REST control plane were rejected because they multiply connections and split ordering across transports.

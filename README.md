@@ -1,0 +1,239 @@
+# GPT Remote
+
+自托管的 Codex Web 控制面：手机或浏览器通过局域网操作本机 Codex Host，直接复用官方 `codex app-server` 的项目、线程、工具和登录状态。
+
+- 桌面布局：Codex Desktop 风格三栏工作区。
+- 手机布局：ChatGPT 风格单列时间线、抽屉导航和底部面板。
+- 主题：自动跟随系统明暗主题。
+- 架构：Gateway + 出站 Host Agent + 官方 app-server。
+- 内容边界：Thread 内容只保存在 Host；Gateway 只保存 Host、Thread 摘要和 Lease 等控制元数据。
+- 当前定位：单 Owner、多 Host、局域网 HTTP 首版，不包含公网穿透和 TLS。
+
+## 架构
+
+```text
+Browser / Phone
+      │ HTTP + WebSocket
+      ▼
+GPT Remote Gateway (Fastify + SQLite)
+      │ WebSocket，由 Host Agent 主动外连
+      ▼
+GPT Remote Host Agent (Rust)
+      │ stdio JSON-RPC
+      ▼
+Official `codex app-server`
+```
+
+Gateway 只转发能力白名单内的 app-server 方法。审批、用户输入和 Lease 都有独立的转发路径；账户登录、配置写入、插件安装、任意文件读写不会暴露给浏览器。
+
+## 环境要求
+
+- Windows 10/11
+- Node.js 22+ 和 pnpm 11+
+- Rust 1.100+
+- Codex CLI 已安装并完成登录，`codex app-server` 可正常启动
+- 已验证版本：Codex `0.172.0`
+
+## 快速开始
+
+在仓库根目录执行：
+
+```powershell
+pnpm install
+pnpm start
+```
+
+首次启动会构建共享协议和 Web 资源，然后启动 Gateway。终端会打印类似：
+
+```text
+First-run setup: http://127.0.0.1:8787/setup?token=...
+LAN access: http://192.168.x.x:8787
+```
+
+1. 在 Gateway 所在电脑打开首次设置 URL，设置 Owner 密码。
+2. 在手机或另一台电脑访问终端打印的 `LAN access` 地址并登录。
+3. 新开一个 PowerShell，在 Codex Host 上启动 Agent：
+
+```powershell
+pnpm host-agent
+```
+
+4. Agent 首次启动会在日志中打印一次性 Host 入网码，例如 `enrollment_code=ABCD-EFGH`。
+5. 在 Web 左侧 Host 菜单点击 `Add Host`，输入入网码。
+6. Host 完成 Ed25519 challenge 后显示 Online，即可选择项目并发送第一条消息。
+
+## 局域网访问
+
+只允许私有网络访问时，以管理员身份运行：
+
+```powershell
+pnpm firewall:lan
+```
+
+该命令只创建 `Private` 配置文件的 TCP 8787 入站规则：
+
+```text
+GPT Remote Gateway (TCP 8787)
+```
+
+删除规则：
+
+```powershell
+pnpm firewall:lan:remove
+```
+
+请不要把 8787 直接映射到公网。当前首版使用 HTTP，适合可信局域网；远程访问需要后续的隧道、TLS 和额外安全设计。
+
+## 常用命令
+
+```powershell
+# 开发模式：Gateway 8787 + Vite 5173
+pnpm dev
+
+# 构建全部包
+pnpm build
+
+# 类型检查、单元测试、Rust 检查
+pnpm typecheck
+pnpm test
+cargo check --manifest-path apps/host-agent/Cargo.toml
+
+# 只启动已构建的 Gateway
+pnpm --dir apps/gateway start
+
+# 只启动 Host Agent
+pnpm host-agent
+```
+
+开发 Web 时打开 `http://127.0.0.1:5173`；生产/局域网使用 Gateway 的 `8787` 端口。
+
+## 重置 Owner 密码
+
+交互式重置：
+
+```powershell
+pnpm reset-password
+```
+
+脚本会隐藏输入并要求二次确认，成功后撤销所有现有会话。脚本化场景可使用环境变量：
+
+```powershell
+$env:GPT_REMOTE_NEW_PASSWORD = "new-password-at-least-8-chars"
+pnpm reset-password
+```
+
+## 配置
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `GPT_REMOTE_HOST` | `0.0.0.0` | Gateway 监听地址 |
+| `GPT_REMOTE_PORT` | `8787` | Gateway 端口 |
+| `GPT_REMOTE_DATA_DIR` | `apps/gateway/data` | Gateway SQLite 与会话数据目录 |
+| `GPT_REMOTE_WEB_DIST` | `apps/web/dist` | 已构建 Web 资源目录 |
+| `GPT_REMOTE_SESSION_DAYS` | `30` | 滑动会话有效期 |
+| `GPT_REMOTE_GATEWAY_URL` | `ws://127.0.0.1:8787/ws/host` | Host Agent 连接的 Gateway WebSocket |
+| `GPT_REMOTE_AGENT_DATA_DIR` | 系统本地应用数据目录 | Host 身份、密钥和入网状态 |
+| `GPT_REMOTE_HOST_NAME` | 系统主机名 | Web 中显示的 Host 名称 |
+| `GPT_REMOTE_CODEX_PATH` | `codex` | Codex CLI 可执行文件路径 |
+
+Host 身份文件包含 Ed25519 私钥。迁移或备份 Host 时必须保护 `GPT_REMOTE_AGENT_DATA_DIR`。
+
+## 测试与验收
+
+单元/集成测试：
+
+```powershell
+pnpm test
+```
+
+覆盖范围包括：
+
+- Owner 首次设置、密码登录、会话和登出。
+- 能力白名单拒绝账户、配置、插件和任意文件方法。
+- Host Ed25519 入网与签名认证。
+- 单 Thread Driver Lease。
+- 审批请求转发和 Web 审批结果映射。
+- Timeline 增量合并与 Composer 行为。
+
+真实 Chromium E2E 需要运行中的 Gateway、在线 Host 和一个已加载内容的 Thread：
+
+```powershell
+$env:GPT_REMOTE_E2E_PASSWORD = "your-owner-password"
+$env:GPT_REMOTE_E2E_THREAD_ID = "01a..."
+$env:GPT_REMOTE_E2E_THREAD_SEARCH = "用于筛选快照 Thread 的文本"
+pnpm --dir apps/web test:e2e
+```
+
+门禁包括：
+
+- `1440x900` 桌面 Thread + Activity 面板。
+- `390x844` 手机单列布局、抽屉、设置底部面板、Activity 底部面板。
+- 登录页无失败资源、控制台 error/warning 或表单告警。
+- 真实发送 prompt 到 Codex Host 并等待真实回复。
+- 已提交 Golden screenshots，普通测试只比较，不自动更新。
+
+只有明确需要更新基线时才执行：
+
+```powershell
+pnpm --dir apps/web test:e2e:update
+```
+
+Golden 位于 `apps/web/e2e/__screenshots__/`。
+
+## 数据与恢复
+
+- Gateway 数据库：`apps/gateway/data/gpt-remote.db`
+- Gateway 临时测试数据：`.scratch/`
+- Host Agent 默认数据目录由 `directories` 决定；测试脚本可使用 `GPT_REMOTE_AGENT_DATA_DIR`
+- SQLite 使用 WAL 模式；备份时应同时处理 `gpt-remote.db`、`-wal` 和 `-shm`
+
+## 当前限制
+
+- 尚未提供 Tauri Tray 和 Windows 安装包。
+- 附件上传与 24 小时 Host 临时文件清理尚未完成；附件按钮会显示为未启用。
+- 公网访问、TLS、内网穿透、Passkey、MFA、设备审批、PWA 和 Web Push 不在首版。
+- 页面内完成/审批提示与标题徽标已提供；后台和锁屏通知未提供。
+- Host 必须声明核心能力集合；缺失时会标记为 Incompatible 并拒绝执行。逐方法的 app-server 版本协商矩阵仍是后续工作。
+- 手机真机验收需要由 Owner 在同一局域网设备上完成；仓库内的 Chromium 手机仿真不能替代真机证据。
+
+## 故障排查
+
+### `codex` 找不到
+
+确认：
+
+```powershell
+codex --version
+codex app-server
+```
+
+若 Codex 不在 `PATH`：
+
+```powershell
+$env:GPT_REMOTE_CODEX_PATH = "C:\path\to\codex.exe"
+pnpm host-agent
+```
+
+### 手机打不开
+
+1. 确认手机与电脑在同一私有网络。
+2. 使用 Gateway 日志中的局域网 IP，不要使用手机上的 `127.0.0.1`。
+3. 确认防火墙规则存在，并检查当前网络配置是否为 `Private`。
+4. 在电脑上先验证 `http://127.0.0.1:8787/api/health`。
+
+### Host 一直 Offline
+
+检查 Host Agent 终端日志。常见原因：
+
+- `GPT_REMOTE_GATEWAY_URL` 指向错误地址。
+- Host 入网码过期或被重复使用。
+- Gateway 重启期间 Agent 正在退避重连。
+- Host Agent 数据目录中的身份与 Gateway 记录不匹配。
+
+## 设计文档
+
+- `GLOSSARY.md`
+- `docs/adr/`
+- `docs/design/ux-spec.md`
+- `docs/acceptance.md`
+- `docs/acceptance-report.md`

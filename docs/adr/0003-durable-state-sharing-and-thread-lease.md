@@ -1,0 +1,3 @@
+# Share durable Thread state without sharing a live app-server process
+
+The Windows Codex Desktop app starts its own stdio app-server and exposes no documented local attach endpoint. We will instead let each Host Agent own a persistent app-server process and share projects and Threads through Host state, with a Thread Lease ensuring that only one surface drives a Turn at a time. We rejected hijacking the Desktop app's child process because it relies on undocumented internals and would be fragile across Codex updates. The consequence is that two surfaces do not share an in-flight Turn; the non-driving surface is read-only until the lease is released.

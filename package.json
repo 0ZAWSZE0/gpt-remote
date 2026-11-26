@@ -1,0 +1,23 @@
+{
+  "name": "gpt-remote",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@11.24.0",
+  "scripts": {
+    "prepare:protocol": "pnpm --dir packages/protocol build",
+    "predev": "pnpm prepare:protocol",
+    "dev": "pnpm --parallel --filter @gpt-remote/gateway --filter @gpt-remote/web dev",
+    "prebuild": "pnpm prepare:protocol",
+    "build": "pnpm -r build",
+    "pretypecheck": "pnpm prepare:protocol",
+    "typecheck": "pnpm -r typecheck",
+    "pretest": "pnpm prepare:protocol",
+    "test": "pnpm -r test",
+    "lint": "pnpm -r lint",
+    "start": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-gateway.ps1",
+    "host-agent": "cargo run --manifest-path apps/host-agent/Cargo.toml",
+    "reset-password": "pnpm --dir apps/gateway reset-password",
+    "firewall:lan": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/configure-firewall.ps1",
+    "firewall:lan:remove": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/configure-firewall.ps1 -Remove"
+  }
+}

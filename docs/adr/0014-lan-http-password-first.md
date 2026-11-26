@@ -1,0 +1,3 @@
+# Use LAN HTTP with one Owner password for the first release
+
+The first release is accessed by private IP over HTTP and authenticates the Owner with a single password and session cookie. The password is set during first-run bootstrap, stored only as an Argon2id hash, and never logged. Sessions are sliding, expire after 30 days, and can be revoked together; the local operator can reset the password from the command line. Login throttling and Origin checks remain in scope even though passkeys, MFA, per-Device approval, step-up verification, HTTPS, Service Workers, PWA installation, and Web Push are deferred. This temporary tradeoff is not safe to expose through a tunnel until transport security and the deferred authentication controls are added.
