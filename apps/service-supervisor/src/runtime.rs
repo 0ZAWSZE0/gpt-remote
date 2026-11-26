@@ -289,6 +289,11 @@ impl GatewayRuntime {
         );
         let force_result = instance.force_terminate().await;
         if let Err(error) = force_result {
+            self.inner.observations.mark_stop_timed_out(
+                ServiceId::Gateway,
+                generation,
+                DesiredState::Stopped,
+            );
             self.inner.observations.update_operation(
                 operation_id,
                 OperationStatus::Failed,
@@ -332,6 +337,11 @@ impl GatewayRuntime {
                     tokio::time::sleep(OPERATION_POLL_INTERVAL).await;
                 }
                 Ok(None) => {
+                    self.inner.observations.mark_stop_timed_out(
+                        ServiceId::Gateway,
+                        generation,
+                        DesiredState::Stopped,
+                    );
                     self.inner.observations.update_operation(
                         operation_id,
                         OperationStatus::Failed,
@@ -346,6 +356,11 @@ impl GatewayRuntime {
                     return Ok(());
                 }
                 Err(error) => {
+                    self.inner.observations.mark_stop_timed_out(
+                        ServiceId::Gateway,
+                        generation,
+                        DesiredState::Stopped,
+                    );
                     self.inner.observations.update_operation(
                         operation_id,
                         OperationStatus::Failed,
