@@ -2,7 +2,7 @@
 
 ### Issue tracker
 
-Local markdown issue tracker in `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
+Tracked local Markdown issue tracker in `docs/features/<feature>/`. Ignored runtime scratch belongs in `.scratch/`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

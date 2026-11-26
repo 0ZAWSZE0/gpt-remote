@@ -1,0 +1,15 @@
+# Release Hardening Map
+
+## Notes
+
+- This map and its spec, tickets, and implementation decisions are durable repository documents under `docs/features/release-hardening/`.
+- Host Agent test state, logs, traces, screenshots, and other runtime output belong under ignored `.scratch/` paths and are not tracker records.
+
+## Decisions so far
+
+- 01: The local tracker is durable under `docs/features/<feature>/`; `.scratch/` remains ignored runtime scratch, and `pnpm check:tracker` verifies the boundary. See `issues/01-make-local-tracker-durable.md`.
+
+## Fog
+
+- Tickets 02 through 06 remain agent-implementable release-hardening work.
+- Ticket 07 remains `ready-for-human` until the Owner supplies physical-phone evidence.
