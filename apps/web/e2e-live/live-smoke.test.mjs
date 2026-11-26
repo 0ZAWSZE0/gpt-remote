@@ -86,6 +86,78 @@ async function close(server) {
   });
 }
 
+async function startGatewayFixture({ host, handleRpc }) {
+  const server = createServer((request, response) => {
+    if (request.url === "/api/health") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ ok: true, service: "gpt-remote-gateway" }));
+      return;
+    }
+    if (request.url === "/api/login") {
+      response.writeHead(200, {
+        "content-type": "application/json",
+        "set-cookie": "gpt_remote_session=fake-session; Path=/; HttpOnly",
+      });
+      response.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (request.url === "/api/hosts") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ hosts: [host] }));
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  const sockets = new WebSocketServer({ noServer: true });
+  server.on("upgrade", (request, socket, head) => {
+    sockets.handleUpgrade(request, socket, head, (websocket) => {
+      sockets.emit("connection", websocket, request);
+    });
+  });
+  sockets.on("connection", (socket) => {
+    socket.send(
+      JSON.stringify({ type: "ready", connectionId: "test", hosts: [host] })
+    );
+    socket.on("message", (raw) => {
+      const message = JSON.parse(raw.toString());
+      if (message.type !== "rpc") return;
+      socket.send(
+        JSON.stringify({
+          type: "rpc.response",
+          id: message.id,
+          result: handleRpc(message),
+        })
+      );
+    });
+  });
+
+  return {
+    gatewayUrl: await listen(server),
+    async dispose() {
+      for (const client of sockets.clients) client.terminate();
+      await close(sockets);
+      await close(server);
+    },
+  };
+}
+
+function createFakePackageManager(lines) {
+  const directory = mkdtempSync(path.join(tmpdir(), "gpt-remote-live-bin-"));
+  const command = path.join(
+    directory,
+    process.platform === "win32" ? "pnpm.cmd" : "pnpm"
+  );
+  writeFileSync(
+    command,
+    lines.join(process.platform === "win32" ? "\r\n" : "\n")
+  );
+  if (process.platform !== "win32") chmodSync(command, 0o755);
+  return {
+    directory,
+    pathValue: `${directory}${path.delimiter}${process.env.PATH ?? ""}`,
+  };
+}
+
 test("reports NOT RUN when Gateway health is unavailable", async () => {
   const password = "owner-password-sentinel-a3f11c";
   const threadId = "loaded-thread-sentinel-94bc";
@@ -494,5 +566,202 @@ test("redacts secrets from a failed Chromium child process at the command bounda
     await close(sockets);
     await close(server);
     rmSync(fakeBin, { recursive: true, force: true });
+  }
+});
+
+test("reports NOT RUN when the online Host has no model", async () => {
+  const password = "owner-password-sentinel-model-3f7a";
+  const threadId = "loaded-thread-sentinel-model-91c2";
+  const host = {
+    id: "online-host-model-check",
+    name: "Model check Host",
+    status: "online",
+    platform: "windows",
+    agentVersion: "test",
+    lastSeenAt: 1,
+    capabilities: ["app-server.rpc", "event.stream"],
+  };
+  const fixture = await startGatewayFixture({
+    host,
+    handleRpc(message) {
+      if (message.method === "thread/read") return { thread: { id: threadId } };
+      if (message.method === "project/list") {
+        return {
+          data: [{ id: "project-model-check", name: "Model check project" }],
+          nextCursor: null,
+        };
+      }
+      if (message.method === "model/list") {
+        return { data: [], nextCursor: null };
+      }
+      throw new Error(`Unexpected RPC: ${message.method}`);
+    },
+  });
+
+  try {
+    const result = await runLiveSmoke({
+      GPT_REMOTE_LIVE_SMOKE: "1",
+      GPT_REMOTE_LIVE_GATEWAY_URL: fixture.gatewayUrl,
+      GPT_REMOTE_LIVE_OWNER_PASSWORD: password,
+      GPT_REMOTE_LIVE_THREAD_ID: threadId,
+    });
+    const output = `${result.stdout}${result.stderr}`;
+
+    assert.equal(result.status, 2, output);
+    assert.match(output, /^LIVE SMOKE: NOT RUN$/m);
+    assert.match(output, /no Codex model is available/i);
+    assert.doesNotMatch(output, /^LIVE SMOKE: PASS$/m);
+    assert.doesNotMatch(output, new RegExp(password));
+    assert.doesNotMatch(output, new RegExp(threadId));
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+test("reports NOT RUN when Chromium is unavailable", async () => {
+  const password = "owner-password-sentinel-browser-6c12";
+  const threadId = "loaded-thread-sentinel-browser-42ab";
+  const host = {
+    id: "online-host-browser-check",
+    name: "Browser check Host",
+    status: "online",
+    platform: "windows",
+    agentVersion: "test",
+    lastSeenAt: 1,
+    capabilities: ["app-server.rpc", "event.stream"],
+  };
+  const fixture = await startGatewayFixture({
+    host,
+    handleRpc(message) {
+      if (message.method === "thread/read") return { thread: { id: threadId } };
+      if (message.method === "project/list") {
+        return {
+          data: [
+            { id: "project-browser-check", name: "Browser check project" },
+          ],
+          nextCursor: null,
+        };
+      }
+      if (message.method === "model/list") {
+        return {
+          data: [{ id: "model-browser-check", isDefault: true }],
+          nextCursor: null,
+        };
+      }
+      throw new Error(`Unexpected RPC: ${message.method}`);
+    },
+  });
+  const fakePackageManager = createFakePackageManager(
+    process.platform === "win32"
+      ? [
+          "@echo off",
+          'if "%1"=="run" exit /b 0',
+          "echo browserType.launch: Executable doesn't exist at C:\\Playwright\\chrome.exe",
+          "exit /b 1",
+        ]
+      : [
+          "#!/bin/sh",
+          'if [ "$1" = "run" ]; then exit 0; fi',
+          'echo "browserType.launch: Executable does not exist at /playwright/chrome"',
+          "exit 1",
+        ]
+  );
+
+  try {
+    const result = await runLiveSmoke({
+      GPT_REMOTE_LIVE_SMOKE: "1",
+      GPT_REMOTE_LIVE_GATEWAY_URL: fixture.gatewayUrl,
+      GPT_REMOTE_LIVE_OWNER_PASSWORD: password,
+      GPT_REMOTE_LIVE_THREAD_ID: threadId,
+      PATH: fakePackageManager.pathValue,
+    });
+    const output = `${result.stdout}${result.stderr}`;
+
+    assert.equal(result.status, 2, output);
+    assert.match(output, /^LIVE SMOKE: NOT RUN$/m);
+    assert.match(output, /Playwright Chromium is unavailable/i);
+    assert.doesNotMatch(output, /^LIVE SMOKE: PASS$/m);
+  } finally {
+    await fixture.dispose();
+    rmSync(fakePackageManager.directory, { recursive: true, force: true });
+  }
+});
+
+test("redacts a prompt-created Thread ID reported through the child result channel", async () => {
+  const password = "owner-password-sentinel-channel-2e6d";
+  const threadId = "loaded-thread-sentinel-channel-8f43";
+  const createdThreadId = "created-thread-sentinel-5c09";
+  const host = {
+    id: "online-host-channel-check",
+    name: "Channel check Host",
+    status: "online",
+    platform: "windows",
+    agentVersion: "test",
+    lastSeenAt: 1,
+    capabilities: ["app-server.rpc", "event.stream"],
+  };
+  const fixture = await startGatewayFixture({
+    host,
+    handleRpc(message) {
+      if (message.method === "thread/read") return { thread: { id: threadId } };
+      if (message.method === "project/list") {
+        return {
+          data: [
+            { id: "project-channel-check", name: "Channel check project" },
+          ],
+          nextCursor: null,
+        };
+      }
+      if (message.method === "model/list") {
+        return {
+          data: [{ id: "model-channel-check", isDefault: true }],
+          nextCursor: null,
+        };
+      }
+      throw new Error(`Unexpected RPC: ${message.method}`);
+    },
+  });
+  const fakePackageManager = createFakePackageManager(
+    process.platform === "win32"
+      ? [
+          "@echo off",
+          'if "%1"=="run" exit /b 0',
+          `> "%GPT_REMOTE_LIVE_RESULT_PATH%" echo {"threadId":"${createdThreadId}"}`,
+          `echo url=http://gateway.test/thread/${createdThreadId}?view=live`,
+          `echo path=C:\\work\\thread\\${createdThreadId}\\index.html`,
+          `echo html=id="${createdThreadId}"`,
+          "exit /b 1",
+        ]
+      : [
+          "#!/bin/sh",
+          'if [ "$1" = "run" ]; then exit 0; fi',
+          `printf '%s\\n' '{"threadId":"${createdThreadId}"}' > "$GPT_REMOTE_LIVE_RESULT_PATH"`,
+          `echo "url=http://gateway.test/thread/${createdThreadId}?view=live"`,
+          `echo "path=/work/thread/${createdThreadId}/index.html"`,
+          `echo "html=<div id=\\"${createdThreadId}\\">"`,
+          "exit 1",
+        ]
+  );
+
+  try {
+    const result = await runLiveSmoke({
+      GPT_REMOTE_LIVE_SMOKE: "1",
+      GPT_REMOTE_LIVE_GATEWAY_URL: fixture.gatewayUrl,
+      GPT_REMOTE_LIVE_OWNER_PASSWORD: password,
+      GPT_REMOTE_LIVE_THREAD_ID: threadId,
+      PATH: fakePackageManager.pathValue,
+    });
+    const output = `${result.stdout}${result.stderr}`;
+
+    assert.equal(result.status, 1, output);
+    assert.match(output, /^LIVE SMOKE: FAIL$/m);
+    assert.doesNotMatch(output, /^LIVE SMOKE: PASS$/m);
+    assert.doesNotMatch(output, new RegExp(createdThreadId));
+    assert.match(output, /url=.*\[REDACTED\]/);
+    assert.match(output, /path=.*\[REDACTED\]/);
+    assert.match(output, /html=.*\[REDACTED\]/);
+  } finally {
+    await fixture.dispose();
+    rmSync(fakePackageManager.directory, { recursive: true, force: true });
   }
 });

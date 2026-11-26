@@ -1,13 +1,26 @@
 import { expect, test, type Page } from "@playwright/test";
+import { writeFileSync } from "node:fs";
 
 interface ObservedFrame {
   order: number;
+  observedAt: number;
   method: string | null;
   threadId: string | null;
   turnId: string | null;
   delta: string | null;
   rpcThreadId: string | null;
 }
+
+interface ToastObservation {
+  at: number;
+  text: string;
+}
+
+const TOAST_RENDER_TOLERANCE_MS = 500;
+
+type LiveToastWindow = Window & {
+  __gptRemoteLiveCompletionToasts?: ToastObservation[];
+};
 
 function requiredEnvironment(name: string): string {
   const value = process.env[name]?.trim();
@@ -49,6 +62,7 @@ test("a loaded Thread is usable and a prompt creates a streaming Thread", async 
   const projectId = requiredEnvironment("GPT_REMOTE_LIVE_PROJECT_ID");
   const modelId = requiredEnvironment("GPT_REMOTE_LIVE_MODEL_ID");
   const marker = requiredEnvironment("GPT_REMOTE_LIVE_PROMPT_MARKER");
+  const resultPath = process.env.GPT_REMOTE_LIVE_RESULT_PATH;
 
   const frames: ObservedFrame[] = [];
   let frameOrder = 0;
@@ -74,6 +88,7 @@ test("a loaded Thread is usable and a prompt creates a streaming Thread", async 
 
       frames.push({
         order: ++frameOrder,
+        observedAt: Date.now(),
         method: type === "notification" ? String(message.method ?? "") : null,
         threadId:
           (typeof params?.threadId === "string" && params.threadId) ||
@@ -148,14 +163,41 @@ test("a loaded Thread is usable and a prompt creates a streaming Thread", async 
     name: "Message Codex",
   });
   await newThreadComposer.fill(prompt);
+  const completionToast = page
+    .locator(".notification-toast.complete")
+    .filter({ hasText: "Codex finished a turn." });
+  await expect(completionToast).toHaveCount(0);
+
+  await page.evaluate(() => {
+    const records: ToastObservation[] = [];
+    (window as LiveToastWindow).__gptRemoteLiveCompletionToasts = records;
+    const seen = new WeakSet<Element>();
+    const scan = () => {
+      for (const element of document.querySelectorAll(
+        ".notification-toast.complete"
+      )) {
+        if (seen.has(element)) continue;
+        seen.add(element);
+        const text = element.textContent?.trim() ?? "";
+        if (text.includes("Codex finished a turn.")) {
+          records.push({ at: Date.now(), text });
+        }
+      }
+    };
+    new MutationObserver(scan).observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+    scan();
+  });
+
   const observationStart = frameOrder;
   const newThreadNavigation = page.waitForURL(
     (url) => url.pathname.startsWith("/thread/"),
     { timeout: 120_000 }
   );
-  const completionToast = page
-    .getByText("Codex finished a turn.", { exact: true })
-    .waitFor({ state: "visible", timeout: 180_000 });
+  const submittedAt = Date.now();
   await page.getByRole("button", { name: "Send message" }).click();
 
   await newThreadNavigation;
@@ -163,6 +205,12 @@ test("a loaded Thread is usable and a prompt creates a streaming Thread", async 
     new URL(page.url()).pathname.split("/").filter(Boolean).at(-1) ?? ""
   );
   expect(newThreadId).not.toBe("");
+  if (resultPath) {
+    writeFileSync(resultPath, JSON.stringify({ threadId: newThreadId }), {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+  }
   expect(newThreadId).not.toBe(loadedThreadId);
   await expect(page.locator(".user-message").last()).toContainText(marker);
 
@@ -244,9 +292,72 @@ test("a loaded Thread is usable and a prompt creates a streaming Thread", async 
   );
   expect(streamDelta).toBeDefined();
   expect(completion).toBeDefined();
+  expect(completion?.observedAt).toBeGreaterThanOrEqual(submittedAt);
   expect(streamDelta?.order).toBeLessThan(completion?.order ?? 0);
+  expect(
+    frames.find(
+      (frame) =>
+        frame.order > observationStart &&
+        frame.order < (completion?.order ?? 0) &&
+        frame.method === "turn/completed"
+    )
+  ).toBeUndefined();
 
-  await completionToast;
+  const completionObservedAt = completion?.observedAt ?? 0;
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          ({ completedAt, toleranceMs }) => {
+            const records =
+              (window as LiveToastWindow).__gptRemoteLiveCompletionToasts ?? [];
+            return records.filter(
+              (toast) => toast.at >= completedAt - toleranceMs
+            ).length;
+          },
+          {
+            completedAt: completionObservedAt,
+            toleranceMs: TOAST_RENDER_TOLERANCE_MS,
+          }
+        ),
+      { timeout: 30_000 }
+    )
+    .toBeGreaterThan(0);
+
+  const toastTiming = await page.evaluate(
+    ({ submittedAt, completedAt, toleranceMs }) => {
+      const records =
+        (window as LiveToastWindow).__gptRemoteLiveCompletionToasts ?? [];
+      const targetTimes = records
+        .filter((toast) => toast.at >= completedAt - toleranceMs)
+        .map((toast) => toast.at);
+      return {
+        premature: records.filter(
+          (toast) =>
+            toast.at >= submittedAt && toast.at < completedAt - toleranceMs
+        ).length,
+        targetTimes,
+      };
+    },
+    {
+      submittedAt,
+      completedAt: completionObservedAt,
+      toleranceMs: TOAST_RENDER_TOLERANCE_MS,
+    }
+  );
+  expect(toastTiming.premature).toBe(0);
+  expect(toastTiming.targetTimes).not.toHaveLength(0);
+  const targetToastAt = Math.min(...toastTiming.targetTimes);
+  expect(
+    frames.find(
+      (frame) =>
+        frame.order > observationStart &&
+        frame.method === "turn/completed" &&
+        !belongsToNewTurn(frame) &&
+        frame.observedAt <= targetToastAt
+    )
+  ).toBeUndefined();
+  await expect(completionToast.last()).toBeVisible({ timeout: 30_000 });
   await expect(page.locator(".assistant-message").last()).toContainText(
     marker,
     {

@@ -4,15 +4,19 @@
 
 **Blocked by:** 04 (Make Web Control Plane UI E2E hermetic)
 
-**Status:** resolved
+**Status:** ready-for-human
 
 - [x] The live command requires an Owner password, a loaded Thread, and an online Host.
 - [x] Missing live prerequisites are reported as NOT RUN, never as PASS.
-- [x] The test sends a unique prompt through the Web Control Plane.
-- [x] The test observes the real streamed response and completion toast.
-- [x] Credentials are supplied only through environment variables and are not written to tracker files or logs.
+- [x] Command-boundary tests cover missing model and unavailable Chromium as NOT RUN with exit status `2`.
+- [x] The live harness submits a uniquely marked prompt through the Web Control Plane and requires a different prompt-created Thread.
+- [x] Before submission, the harness waits for any stale completion toast to disappear; afterward it correlates the target toast timestamp with the prompt-created Turn and its `turn/completed` notification.
+- [x] The prompt-created Thread ID is written to a temporary result channel, read by the parent before failure output, and redacted from URL, path, HTML, and escaped forms.
+- [ ] The Owner has run the command against the real Gateway, online Host Agent, and official app-server and observed the real streamed response before target completion plus the target completion toast.
 
 ## Answer
+
+The implementation is complete, but this ticket is `ready-for-human` because the final checkbox requires real live execution evidence that is not available in the current environment. No live PASS is claimed.
 
 The live command is `pnpm live:smoke`. It is separate from `pnpm --dir apps/web test:e2e` and is not part of `pnpm verify`. It uses a dedicated `playwright.live.config.ts` with no web server, screenshots, video, traces, or HTML report.
 
@@ -29,15 +33,24 @@ The command resolves the ticket/spec wording with one sequenced run:
 1. Authenticate to the real Gateway and require an online enrolled Codex Host.
 2. Read the configured loaded Thread with `thread/read`, then discover a real project and model. Any missing or unusable input is `NOT RUN` with exit status `2`.
 3. Open the loaded Thread in the real Chromium Web Control Plane and prove its composer is driveable before starting the new-Thread flow.
-4. Submit a uniquely marked prompt from the new-Thread page and require the navigation to a different Thread ID.
-5. Observe `thread/started`/`turn/started`, require an `item/agentMessage/delta` before `turn/completed`, and wait for both the completion toast and the final marker in the assistant message.
+4. Submit a uniquely marked prompt from the new-Thread page and require navigation to a different Thread ID.
+5. Observe `thread/started`/`turn/started`, require an `item/agentMessage/delta` before the prompt-created Turn's `turn/completed`, and correlate the completion-toast observation with that target Turn after its completion time.
 
-`LIVE SMOKE: PASS` is printed only after the real Chromium probe succeeds. Product failures exit `1`; missing Gateway, authentication, online Host, loaded Thread, project, model, or Chromium prerequisites exit `2` as `LIVE SMOKE: NOT RUN`. The wrapper captures child output and redacts the password, session cookie, Thread/Host/project/model identifiers, and unique prompt marker before printing any failure details. Runtime output is confined to a temporary directory and removed after the probe.
+The completion-toast check no longer races or accepts stale state:
 
-Verification performed for this ticket:
+- Any existing `Codex finished a turn.` toast must disappear before submission.
+- A page-local observer records matching completion-toast insertion times only after that stale check.
+- The target `turn/completed` frame must belong to the prompt-created Thread/Turn and occur after submission; no unrelated `turn/completed` may precede the target completion or its matching toast.
+- A matching toast observation must occur at or after that target completion, allowing only a bounded cross-context render tolerance. Earlier matching observations after submission fail the run.
 
-- `pnpm test:live-smoke:harness`: 8 prerequisite-classification and child-output redaction tests passed at the process boundary.
+The child writes the prompt-created Thread ID to `GPT_REMOTE_LIVE_RESULT_PATH` inside the temporary output directory. The parent reads it after the child exits and adds it to the redaction set before printing any failure output. Exact, URL-encoded, path, and HTML occurrences are therefore covered. The result file is removed with the temporary directory.
+
+`LIVE SMOKE: PASS` is printed only after the real Chromium probe succeeds. Product failures exit `1`; missing Gateway, authentication, online Host, loaded Thread, project, model, or Chromium prerequisites exit `2` as `LIVE SMOKE: NOT RUN`. The wrapper captures child output and redacts the password, session cookie, Thread/Host/project/model identifiers, prompt marker, and child-created Thread ID before printing failure details.
+
+Verification performed for the implementation:
+
+- `pnpm test:live-smoke:harness`: 11 command-boundary tests passed, including missing model, unavailable Chromium, child-output redaction, and prompt-created Thread ID redaction from URL/path/HTML contexts.
 - `pnpm --dir apps/web typecheck:e2e`: passed.
-- `pnpm live:smoke` in the current environment: exit `2`, `LIVE SMOKE: NOT RUN`, with missing opt-in, Gateway URL, Owner password, and loaded Thread reasons.
+- `pnpm live:smoke` with opt-in but no live environment variables: exit `2`, `LIVE SMOKE: NOT RUN`, with missing Gateway URL, Owner password, and loaded Thread reasons.
 
-No live PASS is claimed because this environment has no configured real Gateway/Host/Thread credential set. A future run with all prerequisites available is still required to exercise the actual official app-server Turn.
+A future Owner run with all prerequisites available must check the remaining live-execution box and record the real PASS evidence before this ticket can be resolved.

@@ -2,7 +2,7 @@
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -406,7 +406,23 @@ function printSanitizedFailure(output, secrets) {
   console.log(lines.slice(-80).join("\n"));
 }
 
-function playwrightEnvironment(config, host, loaded, marker, outputDir) {
+function readChildCreatedThreadId(resultPath) {
+  try {
+    const result = JSON.parse(readFileSync(resultPath, "utf8"));
+    return typeof result?.threadId === "string" ? result.threadId : null;
+  } catch {
+    return null;
+  }
+}
+
+function playwrightEnvironment(
+  config,
+  host,
+  loaded,
+  marker,
+  outputDir,
+  resultPath
+) {
   return {
     ...process.env,
     GPT_REMOTE_LIVE_SMOKE: "1",
@@ -419,6 +435,7 @@ function playwrightEnvironment(config, host, loaded, marker, outputDir) {
     GPT_REMOTE_LIVE_MODEL_ID: loaded.model.id,
     GPT_REMOTE_LIVE_PROMPT_MARKER: marker,
     GPT_REMOTE_LIVE_OUTPUT_DIR: outputDir,
+    GPT_REMOTE_LIVE_RESULT_PATH: resultPath,
     CI: "1",
   };
 }
@@ -478,6 +495,7 @@ async function main() {
 
   const marker = `gpt-remote-live-${Date.now()}-${randomUUID().slice(0, 8)}`;
   const outputDir = mkdtempSync(path.join(tmpdir(), "gpt-remote-live-smoke-"));
+  const resultPath = path.join(outputDir, "live-result.json");
   const secrets = [
     config.password,
     authentication.cookie,
@@ -507,10 +525,14 @@ async function main() {
           discovery.host,
           loaded,
           marker,
-          outputDir
+          outputDir,
+          resultPath
         ),
       }
     );
+
+    const childCreatedThreadId = readChildCreatedThreadId(resultPath);
+    if (childCreatedThreadId) secrets.push(childCreatedThreadId);
 
     if (probe.status === 0) {
       console.log("LIVE SMOKE: PASS");
