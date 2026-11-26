@@ -120,6 +120,7 @@ async function authenticateEnrolledHost(
 let directory: string;
 let database: DatabaseContext;
 let registry: HostRegistry;
+let sessionActive: boolean;
 
 beforeEach(() => {
   directory = mkdtempSync(path.join(tmpdir(), "gpt-remote-hosts-"));
@@ -133,7 +134,10 @@ beforeEach(() => {
     bootstrapTokenPath: path.join(directory, "bootstrap-token"),
   };
   database = openDatabase(config);
-  registry = new HostRegistry(database);
+  sessionActive = true;
+  registry = new HostRegistry(database, {
+    isSessionActive: () => sessionActive,
+  });
 });
 
 afterEach(() => {
@@ -145,6 +149,28 @@ describe("Host capability gate", () => {
   it("reports every missing required capability", () => {
     expect(missingHostCapabilities([])).toEqual([...REQUIRED_HOST_CAPABILITIES]);
     expect(missingHostCapabilities([...REQUIRED_HOST_CAPABILITIES])).toEqual([]);
+  });
+});
+
+describe("Browser WebSocket session revalidation", () => {
+  it("closes a browser socket and rejects later messages when its session expires", async () => {
+    const browser = new FakeSocket();
+    registry.registerBrowser(asWebSocket(browser), "expiring-session", "Phone browser");
+    await waitFor(browser, (message) => message.type === "ready");
+
+    sessionActive = false;
+    sendJson(browser, { type: "ping", nonce: "after-expiry" });
+
+    const rejection = await waitFor(
+      browser,
+      (message) => message.type === "error" && message.code === "session_inactive",
+    );
+    expect(rejection.message).toBe("Session is no longer active");
+    expect(browser.closed).toEqual({
+      code: 1008,
+      reason: "Session is no longer active",
+    });
+    expect(browser.messages("pong")).toHaveLength(0);
   });
 });
 

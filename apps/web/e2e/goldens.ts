@@ -11,7 +11,7 @@ export function isGoldenUpdateInvocation(): boolean {
   return process.argv.includes("--update-snapshots=all");
 }
 
-export function goldenPath(name: string): string {
+function goldenPath(name: string): string {
   return path.join(screenshotDirectory, name);
 }
 

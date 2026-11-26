@@ -4,6 +4,8 @@
 
 **Blocked by:** 01 (Make the local tracker durable), 02 (Add the unified verification gate)
 
+**Type:** implementation
+
 **Status:** resolved
 
 - [x] The UI E2E command starts from a fixed Owner and Thread fixture.

@@ -1,55 +1,64 @@
-# Web Control Plane Acceptance Report
+# Release Hardening Acceptance Report
 
 Date: 2026-11-26
-Environment: Windows, `D:\code\gpt-remote`, Codex app-server `0.172.0`
-Network: private LAN, Gateway `0.0.0.0:8787`
+Environment: isolated Windows worktree `D:\code\gpt-remote-worktrees\release-hardening-review-fixes`
+Scope: release-hardening implementation on branch `codex/release-hardening-review-fixes`
 
-## Automated checks
+This report separates hermetic automated evidence from environment-dependent evidence. A hermetic browser PASS is not a live Gateway/Host/app-server PASS, and Chromium device emulation is not physical-phone acceptance.
+
+## Automated hermetic checks
 
 | Gate | Result | Evidence |
 | --- | --- | --- |
-| Protocol build | PASS | `pnpm build` |
-| TypeScript typecheck | PASS | `pnpm typecheck` |
-| Gateway tests | PASS | 10 tests: auth, SPA routing, capability gate/policy, Ed25519, Lease, approval relay |
-| Web unit tests | PASS | 8 tests: Timeline, Composer, ApprovalCard |
-| Host Agent tests | PASS | 2 Rust tests: identity persistence and enrollment code lifecycle |
-| Real Chromium E2E | PASS | 5 Playwright tests against the live Gateway and Codex Host |
-| Browser console/resource gate | PASS | No console error/warning, no failed HTTP resources, no password-form warning |
-| Desktop 1440x900 golden | PASS | `apps/web/e2e/__screenshots__/thread-desktop-dark-1440x900.png` |
-| Desktop light-theme golden | PASS | `apps/web/e2e/__screenshots__/thread-desktop-light-1440x900.png` |
-| Phone 390x844 golden | PASS | `apps/web/e2e/__screenshots__/thread-phone-dark-390x844.png` |
-| Real Turn round trip | PASS | Prompt created a Thread, reached app-server, streamed a response, and raised the completion toast |
+| Full verification gate | PASS | `pnpm verify` runs TypeScript, Rust, PowerShell, real Chromium E2E, both-engine LAN command-boundary tests, tracker checks, verification-gate tests, and the worktree-mutation guard |
+| Gateway tests | PASS | 21 tests, including sliding `/api/hosts` cookie refresh, logout/logout-all fail-closed behavior, WebSocket session revalidation, Host capability rejection, and signed reconnect handling |
+| Real Chromium E2E | PASS | 7 hermetic Playwright tests against the fixed fixture; no live Owner password, Gateway, Host, or Thread required |
+| Visual golden gate | PASS | Desktop dark, desktop light, and phone viewport screenshots compared with committed baselines and `--update-snapshots=none` |
+| Browser diagnostics | PASS | Console errors/warnings, page errors, failed resources, HTTP 4xx/5xx responses, and password-form warnings are rejected by the hermetic fixture |
+| Live-smoke harness boundary tests | PASS | 12 tests, including NOT RUN status `2`, Chromium-unavailable handling, fixture isolation, child-result-channel redaction, and raw/URL/JSON/HTML escaped-secret redaction |
+| LAN command-boundary tests | PASS | 23 tests under both Windows PowerShell 5.1 and PowerShell 7; every failure class asserts an actionable `Next:` remediation |
+| LAN module structure | PASS | Network/address/listener/health facts and firewall snapshot/validation/repair planning are separate modules behind a thin orchestrator |
+| Tracker durability and schema | PASS | Tracker checker tests cover missing/duplicate/cross-schema Type and Status metadata; durable tracker files are tracked and `.scratch/` remains ignored |
 
-The Playwright run also exercises the phone drawer, model/reasoning bottom sheet, Activity bottom sheet, desktop Activity panel, root SPA route, and a real Codex response.
+The full gate is authoritative. The fast pre-commit profile remains limited to fast TypeScript/Rust/PowerShell/tracker checks and does not run the Chromium E2E or LAN command-boundary suites.
 
-## Manual Chromium visual checks
+## Live smoke
 
-- Desktop dark home and Thread layouts reviewed at `1440x900`.
-- Desktop light home and Thread layouts reviewed at `1440x900`.
-- Phone dark Thread layout reviewed at `390x844`.
-- Phone model/reasoning bottom sheet reviewed after fixing its `backdrop-filter` containing-block bug.
-- Phone Activity bottom sheet reviewed.
-- Composer placeholder clipping and login favicon/MIME issues were found in Chromium and fixed.
+**Result: NOT RUN / pending.**
 
-Manual captures used for the review are under ignored `output/playwright/`; the committed visual gates are the three golden PNGs above.
+`pnpm live:smoke` was invoked without live prerequisites and returned exit status `2` with `LIVE SMOKE: NOT RUN` for the missing opt-in flag, Gateway URL, Owner password, and loaded Thread. No real Gateway, online Host Agent, official app-server, or prompt-created real Turn was available in this environment.
 
-## LAN checks
+No live Gateway/Host E2E PASS and no real Turn PASS are claimed. Ticket 05 remains `ready-for-human` until the Owner supplies a real run and records the remaining evidence.
 
-- Gateway listens on all interfaces and reports `http://192.168.110.101:8787`.
-- `http://192.168.110.101:8787/api/health` returned HTTP 200 from the host machine.
-- A Windows Private-profile firewall rule script is provided at `scripts/configure-firewall.ps1`.
-- No firewall rule was created during this run because the current PowerShell session was not elevated.
+## LAN preflight
 
-## Physical-device checks
+**Result: NOT READY in this non-admin/unstarted environment.**
 
-Not completed. No physical phone was available to the agent in this run. Chromium device emulation is not treated as a substitute for the physical-phone acceptance gate.
+Read-only invocation:
 
-## Unverified/remaining release work
+```powershell
+pnpm lan:preflight -LanAddress 192.168.110.101
+```
 
-- Physical iPhone/Android access over the same LAN.
-- Creation of the Windows firewall rule requires an Administrator terminal.
-- Tauri Tray and Windows installer.
-- Attachment upload and 24-hour temporary Host cleanup.
-- Remote access, tunnel, TLS and extra network hardening.
-- Background/lock-screen notifications.
-- Full per-method app-server version negotiation. The required Host capability gate and fail-closed rejection are implemented.
+Observed evidence:
+
+- PASS: `192.168.110.101` is an RFC1918 private IPv4 address.
+- PASS: the adapter is Up with the Private network profile.
+- FAIL: the current shell is not elevated.
+- FAIL: no TCP listener on port 8787.
+- FAIL: local and LAN health endpoints are unavailable because the Gateway is not started.
+- FAIL: the managed Private-profile firewall rule is missing.
+- FAIL: effective ActiveStore firewall policy inspection was denied without elevation.
+
+The command returned exit status `1`, `LAN readiness: NOT READY`, and concrete `Next:` commands. No firewall or network configuration was changed.
+
+## Physical phone
+
+**Result: unverified / pending.**
+
+No physical iPhone or Android device was available. Chromium phone emulation is not accepted as physical-device evidence. Ticket 07 remains `ready-for-human` until the Owner completes the physical-device checklist and records the platform and viewport conditions.
+
+## Remaining human acceptance gaps
+
+- Real live smoke against the configured Gateway, online Host Agent, official app-server, and preloaded Thread (ticket 05).
+- Physical-phone LAN acceptance, including a real Turn and completion notification (ticket 07).

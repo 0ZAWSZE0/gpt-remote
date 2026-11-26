@@ -381,17 +381,52 @@ function runProcess(command, args, options) {
   });
 }
 
+function escapedSecretVariants(value) {
+  const urlEncoded = encodeURIComponent(value);
+  const jsonEscaped = JSON.stringify(value).slice(1, -1);
+  const jsonUnicodeEscaped = jsonEscaped.replace(/[<>&']/g, (character) => {
+    return (
+      String.fromCharCode(92) +
+      `u${character.charCodeAt(0).toString(16).padStart(4, "0")}`
+    );
+  });
+  const htmlEscaped = value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+  const htmlHexEscaped = value
+    .replaceAll("&", "&#x26;")
+    .replaceAll("<", "&#x3C;")
+    .replaceAll(">", "&#x3E;")
+    .replaceAll('"', "&#x22;")
+    .replaceAll("'", "&#x27;");
+  const lowerHexUrlEncoded = urlEncoded.replace(/%[0-9A-F]{2}/g, (escape) =>
+    escape.toLowerCase()
+  );
+
+  return [
+    ...new Set([
+      value,
+      urlEncoded,
+      lowerHexUrlEncoded,
+      jsonEscaped,
+      jsonUnicodeEscaped,
+      htmlEscaped,
+      htmlHexEscaped,
+    ]),
+  ].filter(Boolean);
+}
+
 function redactOutput(output, secrets) {
   let sanitized = output;
   const values = secrets
     .filter((value) => typeof value === "string" && value.length > 0)
+    .flatMap(escapedSecretVariants)
     .sort((left, right) => right.length - left.length);
   for (const value of values) {
     sanitized = sanitized.split(value).join("[REDACTED]");
-    const encoded = encodeURIComponent(value);
-    if (encoded !== value) {
-      sanitized = sanitized.split(encoded).join("[REDACTED]");
-    }
   }
   return sanitized.replace(
     /gpt_remote_session=[^\s;]+/g,

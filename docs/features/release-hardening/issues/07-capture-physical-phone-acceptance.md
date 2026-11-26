@@ -4,7 +4,11 @@
 
 **Blocked by:** 05 (Add an explicit live Codex smoke test), 06 (Add LAN readiness preflight)
 
+**Type:** implementation
+
 **Status:** ready-for-human
+
+No physical-device evidence has been supplied. This ticket remains open and cannot be resolved by an implementer agent or by Chromium emulation.
 
 - [ ] A physical phone reaches the Gateway through the private-LAN address.
 - [ ] The Owner signs in and sees the phone single-column layout.

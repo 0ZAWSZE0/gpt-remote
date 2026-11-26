@@ -118,6 +118,15 @@ export function authenticateSession(
   return { sessionId: row.id, expiresAt };
 }
 
+export function isSessionActive(db: Db, sessionId: string): boolean {
+  const row = db
+    .select({ expiresAt: sessions.expiresAt, revokedAt: sessions.revokedAt })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .get();
+  return Boolean(row && row.revokedAt === null && row.expiresAt > Date.now());
+}
+
 export function revokeSession(db: Db, sessionId: string): void {
   db.update(sessions).set({ revokedAt: Date.now() }).where(eq(sessions.id, sessionId)).run();
 }

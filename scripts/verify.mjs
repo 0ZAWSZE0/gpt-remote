@@ -64,6 +64,16 @@ const webTest = {
   executable: "pnpm",
   args: ["--filter", "@gpt-remote/web", "test"],
 };
+const webE2e = {
+  label: "web e2e",
+  executable: "pnpm",
+  args: ["--filter", "@gpt-remote/web", "test:e2e"],
+};
+const lanTests = {
+  label: "LAN command-boundary tests",
+  executable: "pnpm",
+  args: ["test:lan"],
+};
 const rustFormat = {
   label: "format",
   executable: "cargo",
@@ -121,6 +131,8 @@ const verifierTests = {
   args: ["test:verify"],
 };
 
+const REQUIRED_FULL_COMMANDS = [webE2e, lanTests];
+
 const PROFILES = {
   full: [
     {
@@ -147,6 +159,14 @@ const PROFILES = {
     {
       name: "PowerShell",
       commands: [powershellSyntax],
+    },
+    {
+      name: "Browser E2E",
+      commands: [webE2e],
+    },
+    {
+      name: "LAN",
+      commands: [lanTests],
     },
     {
       name: "Tracker",
@@ -209,6 +229,18 @@ function parseArguments(argv) {
   }
 
   return profile;
+}
+
+function validateProfileCoverage(profile) {
+  if (profile !== "full") return;
+  const labels = new Set(
+    PROFILES.full.flatMap((layer) => layer.commands.map((command) => command.label))
+  );
+  for (const command of REQUIRED_FULL_COMMANDS) {
+    if (!labels.has(command.label)) {
+      fail(`full profile is missing required full-profile command: ${command.label}`);
+    }
+  }
 }
 
 function runCommand(command) {
@@ -274,6 +306,7 @@ function worktreeStatus() {
 
 function main() {
   const profile = parseArguments(process.argv.slice(2));
+  validateProfileCoverage(profile);
   console.log(`[verify] START: ${profile} profile`);
 
   const before = worktreeStatus();
