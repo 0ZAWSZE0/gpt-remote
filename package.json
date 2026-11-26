@@ -13,6 +13,8 @@
     "typecheck": "pnpm -r typecheck",
     "pretest": "pnpm prepare:protocol",
     "test": "pnpm -r test",
+    "test:tracker": "node --test scripts/check-tracker-durability.test.mjs",
+    "check:tracker": "node scripts/check-tracker-durability.mjs",
     "lint": "pnpm -r lint",
     "start": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-gateway.ps1",
     "host-agent": "cargo run --manifest-path apps/host-agent/Cargo.toml",
