@@ -31,6 +31,7 @@ Verification:
 
 - `node --test scripts/lan-readiness.test.mjs`: 13 tests passed under Windows PowerShell 5.1 and PowerShell 7.
 - Parser checks passed for the preflight, shared module, and firewall script under both PowerShell engines.
+- `pnpm verify`: the full merged gate passed after ticket 02 integration; its PowerShell layer checked all 6 `.ps1`/`.psm1` operator files, including `scripts/lan-readiness.psm1`.
 - A read-only live invocation against `192.168.110.101` returned exit 1 and correctly reported non-admin, no TCP 8787 listener, no local/LAN health, and no firewall rule; no host configuration was changed.
 
 Residual risk: a green live result still requires an elevated shell, a running Gateway, the intended physical adapter, and an operator to confirm phone reachability. This ticket proves the preflight contract, not a currently ready host.
