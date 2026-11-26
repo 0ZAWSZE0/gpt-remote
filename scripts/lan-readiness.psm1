@@ -55,6 +55,191 @@ function ConvertTo-GptRemoteNormalizedValues {
   return @($values)
 }
 
+function Test-GptRemoteProfileIncludesPublic {
+  param(
+    $Value,
+    $NumericValue
+  )
+
+  $profiles = @(ConvertTo-GptRemoteNormalizedValues -Value $Value)
+  foreach ($profile in $profiles) {
+    if ($profile -eq "Any" -or $profile -eq "Public") {
+      return $true
+    }
+  }
+
+  if ($null -ne $NumericValue -and [string]$NumericValue -ne "") {
+    $mask = [int]$NumericValue
+    if ($mask -eq 0 -or ($mask -band 4) -ne 0) {
+      return $true
+    }
+  }
+
+  return $false
+}
+
+function Test-GptRemotePortRangeContains {
+  param(
+    [string]$Value,
+    [int]$ExpectedPort
+  )
+
+  $text = $Value.Trim()
+  if ($text -eq "Any" -or $text -eq "*") {
+    return $true
+  }
+
+  $range = [regex]::Match($text, '^\s*(\d+)\s*-\s*(\d+)\s*$')
+  if ($range.Success) {
+    return $ExpectedPort -ge [int]$range.Groups[1].Value -and $ExpectedPort -le [int]$range.Groups[2].Value
+  }
+
+  $port = 0
+  if ([int]::TryParse($text, [ref]$port)) {
+    return $port -eq $ExpectedPort
+  }
+
+  return $true
+}
+
+function Test-GptRemoteRulePortApplies {
+  param(
+    $Value,
+    [int]$ExpectedPort
+  )
+
+  $ports = @(ConvertTo-GptRemoteNormalizedValues -Value $Value)
+  if ($ports.Count -eq 0) {
+    return $true
+  }
+
+  foreach ($port in $ports) {
+    if (Test-GptRemotePortRangeContains -Value $port -ExpectedPort $ExpectedPort) {
+      return $true
+    }
+  }
+
+  return $false
+}
+
+function Test-GptRemoteIpv4RangeContains {
+  param(
+    [string]$Value,
+    [System.Net.IPAddress]$TargetAddress
+  )
+
+  $range = [regex]::Match($Value.Trim(), '^\s*([0-9.]+)\s*-\s*([0-9.]+)\s*$')
+  if (-not $range.Success) {
+    return $false
+  }
+
+  $start = $null
+  $end = $null
+  if (-not [System.Net.IPAddress]::TryParse($range.Groups[1].Value, [ref]$start)) {
+    return $false
+  }
+  if (-not [System.Net.IPAddress]::TryParse($range.Groups[2].Value, [ref]$end)) {
+    return $false
+  }
+  if ($start.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork -or
+      $end.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) {
+    return $false
+  }
+
+  $startNumber = [System.BitConverter]::ToUInt32($start.GetAddressBytes()[3..0], 0)
+  $endNumber = [System.BitConverter]::ToUInt32($end.GetAddressBytes()[3..0], 0)
+  $targetNumber = [System.BitConverter]::ToUInt32($TargetAddress.GetAddressBytes()[3..0], 0)
+  return $targetNumber -ge $startNumber -and $targetNumber -le $endNumber
+}
+
+function Test-GptRemoteLocalAddressApplies {
+  param(
+    $Value,
+    [string]$LanAddress
+  )
+
+  $targetAddress = $null
+  if (-not [System.Net.IPAddress]::TryParse($LanAddress, [ref]$targetAddress)) {
+    return $true
+  }
+
+  $addresses = @(ConvertTo-GptRemoteNormalizedValues -Value $Value)
+  if ($addresses.Count -eq 0) {
+    return $true
+  }
+
+  foreach ($addressText in $addresses) {
+    if ($addressText -eq "Any" -or $addressText -eq "LocalSubnet" -or $addressText -eq "*") {
+      return $true
+    }
+
+    if (Test-GptRemoteIpv4RangeContains -Value $addressText -TargetAddress $targetAddress) {
+      return $true
+    }
+
+    $address = $null
+    if ([System.Net.IPAddress]::TryParse($addressText, [ref]$address)) {
+      if ($address.AddressFamily -eq $targetAddress.AddressFamily -and $address.Equals($targetAddress)) {
+        return $true
+      }
+      continue
+    }
+
+    return $true
+  }
+
+  return $false
+}
+
+function Test-GptRemotePublicExposureRule {
+  param(
+    $Rule,
+    [int]$ExpectedPort,
+    [string]$LanAddress
+  )
+
+  if ([string]$Rule.enabled -ne "True" -or
+      [string]$Rule.direction -ne "Inbound" -or
+      [string]$Rule.action -ne "Allow") {
+    return $false
+  }
+
+  $publicProfile = Test-GptRemoteProfileIncludesPublic -Value $Rule.profiles -NumericValue $Rule.profilesNumeric
+  $edgeTraversalPolicy = ([string]$Rule.edgeTraversalPolicy).Trim()
+  $overrideBlockRules = ([string]$Rule.overrideBlockRules).Trim()
+  $looseSourceMapping = ([string]$Rule.looseSourceMapping).Trim()
+  $edgeTraversalUnsafe = $edgeTraversalPolicy -ne "Block" -and $edgeTraversalPolicy -ne "0"
+  $overrideBlockRulesUnsafe = $overrideBlockRules -ne "False" -and $overrideBlockRules -ne "0"
+  $looseSourceMappingUnsafe = $looseSourceMapping -ne "False" -and $looseSourceMapping -ne "0"
+
+  if (-not ($publicProfile -or $edgeTraversalUnsafe -or $overrideBlockRulesUnsafe -or $looseSourceMappingUnsafe)) {
+    return $false
+  }
+
+  $protocols = @(ConvertTo-GptRemoteNormalizedValues -Value $Rule.protocol)
+  $protocolCouldBeTcp = $protocols.Count -eq 0
+  foreach ($protocol in $protocols) {
+    $normalized = $protocol.ToUpperInvariant()
+    if ($normalized -eq "TCP" -or $normalized -eq "6" -or $normalized -eq "ANY" -or $normalized -eq "256") {
+      $protocolCouldBeTcp = $true
+      break
+    }
+  }
+  if (-not $protocolCouldBeTcp) {
+    return $false
+  }
+
+  if (-not (Test-GptRemoteRulePortApplies -Value $Rule.localPorts -ExpectedPort $ExpectedPort)) {
+    return $false
+  }
+
+  if (-not (Test-GptRemoteLocalAddressApplies -Value $Rule.localAddresses -LanAddress $LanAddress)) {
+    return $false
+  }
+
+  return $true
+}
+
 function Test-GptRemoteFirewallRuleFacts {
   param(
     $Rule,
@@ -62,6 +247,7 @@ function Test-GptRemoteFirewallRuleFacts {
   )
 
   $profiles = @(ConvertTo-GptRemoteNormalizedValues -Value $Rule.profiles)
+  $profilesNumeric = [int]$Rule.profilesNumeric
   $localPorts = @(ConvertTo-GptRemoteNormalizedValues -Value $Rule.localPorts)
   $remotePorts = @(ConvertTo-GptRemoteNormalizedValues -Value $Rule.remotePorts)
   $localAddresses = @(ConvertTo-GptRemoteNormalizedValues -Value $Rule.localAddresses)
@@ -71,11 +257,16 @@ function Test-GptRemoteFirewallRuleFacts {
   $interfaceTypes = @(ConvertTo-GptRemoteNormalizedValues -Value $Rule.interfaceType)
   $interfaceAliases = @(ConvertTo-GptRemoteNormalizedValues -Value $Rule.interfaceAliases)
   $protocol = ([string]$Rule.protocol).Trim().ToUpperInvariant()
+  $edgeTraversalPolicy = ([string]$Rule.edgeTraversalPolicy).Trim()
+  $overrideBlockRules = ([string]$Rule.overrideBlockRules).Trim()
+  $looseSourceMapping = ([string]$Rule.looseSourceMapping).Trim()
+  $localOnlyMapping = ([string]$Rule.localOnlyMapping).Trim()
 
   $enabledOk = ([string]$Rule.enabled).Trim() -eq "True"
   $directionOk = ([string]$Rule.direction).Trim() -eq "Inbound"
   $actionOk = ([string]$Rule.action).Trim() -eq "Allow"
   $profilesOk = $profiles.Count -eq 1 -and $profiles[0] -eq "Private"
+  $profileMaskOk = $profilesNumeric -eq 2
   $protocolOk = $protocol -eq "TCP" -or $protocol -eq "6"
   $portsOk = $localPorts.Count -eq 1 -and $localPorts[0] -eq [string]$ExpectedPort
   $remotePortsOk = $remotePorts.Count -eq 1 -and $remotePorts[0] -eq "Any"
@@ -85,6 +276,10 @@ function Test-GptRemoteFirewallRuleFacts {
   $servicesOk = $services.Count -eq 1 -and $services[0] -eq "Any"
   $interfaceTypesOk = $interfaceTypes.Count -eq 1 -and $interfaceTypes[0] -eq "Any"
   $interfaceAliasesOk = $interfaceAliases.Count -eq 1 -and $interfaceAliases[0] -eq "Any"
+  $edgeTraversalOk = $edgeTraversalPolicy -eq "Block" -or $edgeTraversalPolicy -eq "0"
+  $overrideBlockRulesOk = $overrideBlockRules -eq "False" -or $overrideBlockRules -eq "0"
+  $looseSourceMappingOk = $looseSourceMapping -eq "False" -or $looseSourceMapping -eq "0"
+  $localOnlyMappingOk = $localOnlyMapping -eq "False" -or $localOnlyMapping -eq "0"
 
   $issues = New-Object System.Collections.Generic.List[string]
   if (-not $enabledOk) {
@@ -109,6 +304,9 @@ function Test-GptRemoteFirewallRuleFacts {
 
   if (-not $profilesOk) {
     $issues.Add("profiles=$profileText")
+  }
+  if (-not $profileMaskOk) {
+    $issues.Add("profilesNumeric=$profilesNumeric")
   }
   if (-not $protocolOk) {
     $issues.Add("protocol=$($Rule.protocol)")
@@ -137,6 +335,18 @@ function Test-GptRemoteFirewallRuleFacts {
   if (-not $interfaceAliasesOk) {
     $issues.Add("interfaceAliases=$interfaceAliasText")
   }
+  if (-not $edgeTraversalOk) {
+    $issues.Add("edgeTraversalPolicy=$edgeTraversalPolicy")
+  }
+  if (-not $overrideBlockRulesOk) {
+    $issues.Add("overrideBlockRules=$overrideBlockRules")
+  }
+  if (-not $looseSourceMappingOk) {
+    $issues.Add("looseSourceMapping=$looseSourceMapping")
+  }
+  if (-not $localOnlyMappingOk) {
+    $issues.Add("localOnlyMapping=$localOnlyMapping")
+  }
   if ($Rule.error) {
     $issues.Add("filterError=$($Rule.error)")
   }
@@ -157,6 +367,48 @@ function Get-GptRemoteConciseError {
   }
 
   return $message
+}
+
+function Get-GptRemoteFirewallRepairDecision {
+  param(
+    $Snapshot,
+    [int]$ExpectedPort
+  )
+
+  if ($Snapshot.queryError) {
+    return [pscustomobject]@{
+      Action = "Error"
+      Detail = "could not inspect firewall state: $($Snapshot.queryError)"
+    }
+  }
+
+  $rules = @($Snapshot.rules)
+  if ($rules.Count -eq 0) {
+    return [pscustomobject]@{
+      Action = "Repair"
+      Detail = "$($Snapshot.ruleName) is missing"
+    }
+  }
+
+  if ($rules.Count -gt 1) {
+    return [pscustomobject]@{
+      Action = "Repair"
+      Detail = "$($Snapshot.ruleName) must be unique (found $($rules.Count))"
+    }
+  }
+
+  $ruleCheck = Test-GptRemoteFirewallRuleFacts -Rule $rules[0] -ExpectedPort $ExpectedPort
+  if (-not $ruleCheck.IsValid) {
+    return [pscustomobject]@{
+      Action = "Repair"
+      Detail = $ruleCheck.Detail
+    }
+  }
+
+  return [pscustomobject]@{
+    Action = "Keep"
+    Detail = "exact managed rule is valid"
+  }
 }
 
 function Get-GptRemoteAdministratorState {
@@ -320,17 +572,19 @@ function Get-GptRemoteFirewallSnapshot {
 
   $ruleName = Get-GptRemoteFirewallRuleName -Port $Port
   try {
-    $matchingRules = @(Get-NetFirewallRule -ErrorAction Stop |
-      Where-Object { $_.DisplayName -eq $ruleName })
+    $activeRules = @(Get-NetFirewallRule -PolicyStore ActiveStore -ErrorAction Stop)
   } catch {
     $message = Get-GptRemoteConciseError -ErrorRecord $_
     return [pscustomobject]@{
       ruleName = $ruleName
       queryError = $message
+      activePolicyError = $message
       rules = @()
+      activeInboundAllowRules = @()
     }
   }
 
+  $matchingRules = @($activeRules | Where-Object { $_.DisplayName -eq $ruleName })
   $rules = @($matchingRules | ForEach-Object {
     $rule = $_
     try {
@@ -340,13 +594,20 @@ function Get-GptRemoteFirewallSnapshot {
       $serviceFilter = $rule | Get-NetFirewallServiceFilter -ErrorAction Stop | Select-Object -First 1
       $interfaceTypeFilter = $rule | Get-NetFirewallInterfaceTypeFilter -ErrorAction Stop | Select-Object -First 1
       $interfaceFilter = $rule | Get-NetFirewallInterfaceFilter -ErrorAction Stop | Select-Object -First 1
+      $securityFilter = $rule | Get-NetFirewallSecurityFilter -ErrorAction Stop | Select-Object -First 1
 
       [pscustomobject]@{
+        name = [string]$rule.Name
         displayName = [string]$rule.DisplayName
         enabled = [string]$rule.Enabled
         direction = [string]$rule.Direction
         action = [string]$rule.Action
         profiles = @(ConvertTo-GptRemoteNormalizedValues -Value ([string]$rule.Profile))
+        profilesNumeric = [int]$rule.Profiles
+        edgeTraversalPolicy = [string]$rule.EdgeTraversalPolicy
+        overrideBlockRules = [string]$securityFilter.OverrideBlockRules
+        looseSourceMapping = [string]$rule.LooseSourceMapping
+        localOnlyMapping = [string]$rule.LocalOnlyMapping
         protocol = [string]$portFilter.Protocol
         localPorts = @(ConvertTo-GptRemoteNormalizedValues -Value $portFilter.LocalPort)
         remotePorts = @(ConvertTo-GptRemoteNormalizedValues -Value $portFilter.RemotePort)
@@ -356,15 +617,23 @@ function Get-GptRemoteFirewallSnapshot {
         service = [string]$serviceFilter.Service
         interfaceType = [string]$interfaceTypeFilter.InterfaceType
         interfaceAliases = @(ConvertTo-GptRemoteNormalizedValues -Value $interfaceFilter.InterfaceAlias)
+        policyStoreSource = [string]$rule.PolicyStoreSource
+        policyStoreSourceType = [string]$rule.PolicyStoreSourceType
         error = $null
       }
     } catch {
       [pscustomobject]@{
+        name = [string]$rule.Name
         displayName = [string]$rule.DisplayName
         enabled = [string]$rule.Enabled
         direction = [string]$rule.Direction
         action = [string]$rule.Action
         profiles = @(ConvertTo-GptRemoteNormalizedValues -Value ([string]$rule.Profile))
+        profilesNumeric = [int]$rule.Profiles
+        edgeTraversalPolicy = [string]$rule.EdgeTraversalPolicy
+        overrideBlockRules = $null
+        looseSourceMapping = [string]$rule.LooseSourceMapping
+        localOnlyMapping = [string]$rule.LocalOnlyMapping
         protocol = $null
         localPorts = @()
         remotePorts = @()
@@ -374,18 +643,89 @@ function Get-GptRemoteFirewallSnapshot {
         service = $null
         interfaceType = $null
         interfaceAliases = @()
+        policyStoreSource = [string]$rule.PolicyStoreSource
+        policyStoreSourceType = [string]$rule.PolicyStoreSourceType
         error = Get-GptRemoteConciseError -ErrorRecord $_
       }
     }
   })
 
+  $activePolicyError = $null
+  $activeInboundAllowRules = @()
+  $activeAllowRules = @($activeRules | Where-Object {
+    [string]$_.Enabled -eq "True" -and
+    [string]$_.Direction -eq "Inbound" -and
+    [string]$_.Action -eq "Allow"
+  })
+
+  if ($activeAllowRules.Count -gt 0) {
+    try {
+      $portFilters = @(Get-NetFirewallPortFilter -PolicyStore ActiveStore -ErrorAction Stop)
+      $addressFilters = @(Get-NetFirewallAddressFilter -PolicyStore ActiveStore -ErrorAction Stop)
+      $securityFilters = @(Get-NetFirewallSecurityFilter -PolicyStore ActiveStore -All -ErrorAction Stop)
+
+      $portFilterByInstance = @{}
+      foreach ($filter in $portFilters) {
+        $instanceId = [string]$filter.InstanceID
+        if ($instanceId) {
+          $portFilterByInstance[$instanceId] = $filter
+        }
+      }
+
+      $addressFilterByInstance = @{}
+      foreach ($filter in $addressFilters) {
+        $instanceId = [string]$filter.InstanceID
+        if ($instanceId) {
+          $addressFilterByInstance[$instanceId] = $filter
+        }
+      }
+
+      $securityFilterByInstance = @{}
+      foreach ($filter in $securityFilters) {
+        $instanceId = [string]$filter.InstanceID
+        if ($instanceId) {
+          $securityFilterByInstance[$instanceId] = $filter
+        }
+      }
+
+      $activeInboundAllowRules = @($activeAllowRules | ForEach-Object {
+        $rule = $_
+        $instanceId = [string]$rule.InstanceID
+        $portFilter = $portFilterByInstance[$instanceId]
+        $addressFilter = $addressFilterByInstance[$instanceId]
+        $securityFilter = $securityFilterByInstance[$instanceId]
+        [pscustomobject]@{
+          name = [string]$rule.Name
+          displayName = [string]$rule.DisplayName
+          enabled = [string]$rule.Enabled
+          direction = [string]$rule.Direction
+          action = [string]$rule.Action
+          profiles = @(ConvertTo-GptRemoteNormalizedValues -Value ([string]$rule.Profile))
+          profilesNumeric = [int]$rule.Profiles
+          edgeTraversalPolicy = [string]$rule.EdgeTraversalPolicy
+          overrideBlockRules = if ($securityFilter) { [string]$securityFilter.OverrideBlockRules } else { $null }
+          looseSourceMapping = [string]$rule.LooseSourceMapping
+          protocol = if ($portFilter) { [string]$portFilter.Protocol } else { $null }
+          localPorts = if ($portFilter) { @(ConvertTo-GptRemoteNormalizedValues -Value $portFilter.LocalPort) } else { @() }
+          localAddresses = if ($addressFilter) { @(ConvertTo-GptRemoteNormalizedValues -Value $addressFilter.LocalAddress) } else { @() }
+          policyStoreSource = [string]$rule.PolicyStoreSource
+          policyStoreSourceType = [string]$rule.PolicyStoreSourceType
+          error = if ($portFilter -and $addressFilter -and $securityFilter) { $null } else { "active-store filter metadata is missing" }
+        }
+      })
+    } catch {
+      $activePolicyError = Get-GptRemoteConciseError -ErrorRecord $_
+    }
+  }
+
   return [pscustomobject]@{
     ruleName = $ruleName
     queryError = $null
+    activePolicyError = $activePolicyError
     rules = @($rules)
+    activeInboundAllowRules = @($activeInboundAllowRules)
   }
 }
-
 function Get-GptRemoteLanReadinessFacts {
   param(
     [string]$LanAddress,
@@ -411,10 +751,12 @@ function Get-GptRemoteLanReadinessFacts {
 }
 
 Export-ModuleMember -Function @(
+  "Get-GptRemoteFirewallRepairDecision",
   "Get-GptRemoteFirewallRuleName",
   "Get-GptRemoteFirewallSnapshot",
   "Get-GptRemoteLanReadinessFacts",
   "Test-GptRemoteFirewallRuleFacts",
   "Test-GptRemoteGatewayHealthFacts",
+  "Test-GptRemotePublicExposureRule",
   "Test-GptRemoteRfc1918IPv4"
 )

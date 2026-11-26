@@ -8,6 +8,7 @@ import test from "node:test";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const preflightPath = path.join(repoRoot, "scripts", "Test-LanReadiness.ps1");
+const configurePath = path.join(repoRoot, "scripts", "configure-firewall.ps1");
 const powershell =
   process.env.GPT_REMOTE_LAN_PREFLIGHT_ENGINE ?? "powershell.exe";
 
@@ -50,13 +51,20 @@ function healthyFacts() {
     firewall: {
       ruleName: "GPT Remote Gateway (TCP 8787)",
       queryError: null,
+      activePolicyError: null,
       rules: [
         {
           displayName: "GPT Remote Gateway (TCP 8787)",
+          name: "GPT Remote Gateway (TCP 8787)",
           enabled: "True",
           direction: "Inbound",
           action: "Allow",
           profiles: ["Private"],
+          profilesNumeric: 2,
+          edgeTraversalPolicy: "Block",
+          overrideBlockRules: "False",
+          looseSourceMapping: "False",
+          localOnlyMapping: "False",
           protocol: "TCP",
           localPorts: ["8787"],
           remotePorts: ["Any"],
@@ -69,7 +77,30 @@ function healthyFacts() {
           error: null,
         },
       ],
+      activeInboundAllowRules: [],
     },
+  };
+}
+
+function activePublicRule(overrides = {}) {
+  return {
+    name: "Corp Public Gateway 8787",
+    displayName: "Corp Public Gateway 8787",
+    enabled: "True",
+    direction: "Inbound",
+    action: "Allow",
+    profiles: ["Public"],
+    profilesNumeric: 4,
+    edgeTraversalPolicy: "Block",
+    overrideBlockRules: "False",
+    looseSourceMapping: "False",
+    protocol: "TCP",
+    localPorts: ["8787"],
+    localAddresses: ["Any"],
+    policyStoreSource: "Corp Firewall GPO",
+    policyStoreSourceType: "GroupPolicy",
+    error: null,
+    ...overrides,
   };
 }
 
@@ -98,6 +129,40 @@ function runPreflight({
         lanAddress,
         "-Port",
         String(port),
+        "-FactsPath",
+        factsPath,
+      ],
+      {
+        cwd: repoRoot,
+        encoding: "utf8",
+        windowsHide: true,
+      }
+    );
+  } finally {
+    rmSync(fixtureRoot, { recursive: true, force: true });
+  }
+}
+
+function runConfigurePlan(facts = healthyFacts()) {
+  const fixtureRoot = mkdtempSync(
+    path.join(tmpdir(), "gpt-remote-configure-plan-")
+  );
+  const factsPath = path.join(fixtureRoot, "facts.json");
+  writeFileSync(factsPath, JSON.stringify(facts));
+
+  try {
+    return spawnSync(
+      powershell,
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        configurePath,
+        "-Port",
+        "8787",
+        "-PlanOnly",
         "-FactsPath",
         factsPath,
       ],
@@ -267,6 +332,7 @@ test("fails unless every firewall allow dimension is exact", () => {
       /direction=Outbound/,
     ],
     ["action", (rule) => (rule.action = "Block"), /action=Block/],
+    ["profile mask", (rule) => (rule.profilesNumeric = 0), /profilesNumeric=0/],
     ["protocol", (rule) => (rule.protocol = "UDP"), /protocol=UDP/],
     ["port", (rule) => (rule.localPorts = ["8788"]), /localPorts=8788/],
     [
@@ -317,6 +383,232 @@ test("fails unless every firewall allow dimension is exact", () => {
     assert.match(result.stdout, detail);
     assert.match(result.stdout, /pnpm firewall:lan/);
   }
+});
+
+test("fails when the managed rule permits edge traversal or overrides block rules", () => {
+  const unsafeCases = [
+    [
+      "edge traversal",
+      (rule) => (rule.edgeTraversalPolicy = "Allow"),
+      /edgeTraversalPolicy=Allow/,
+    ],
+    [
+      "override block rules",
+      (rule) => (rule.overrideBlockRules = "True"),
+      /overrideBlockRules=True/,
+    ],
+    [
+      "loose source mapping",
+      (rule) => (rule.looseSourceMapping = "True"),
+      /looseSourceMapping=True/,
+    ],
+    [
+      "local-only mapping",
+      (rule) => (rule.localOnlyMapping = "True"),
+      /localOnlyMapping=True/,
+    ],
+  ];
+
+  for (const [label, mutate, detail] of unsafeCases) {
+    const facts = healthyFacts();
+    mutate(facts.firewall.rules[0]);
+
+    const result = runPreflight({ facts });
+
+    assert.equal(
+      result.status,
+      1,
+      `${label}: ${result.stderr || result.stdout}`
+    );
+    assert.match(result.stdout, /FAIL firewall rule/);
+    assert.match(result.stdout, detail);
+    assert.match(result.stdout, /pnpm firewall:lan/);
+  }
+});
+
+test("fails when an active Public-profile allow exposes the Gateway port", () => {
+  const facts = healthyFacts();
+  facts.firewall.activeInboundAllowRules = [activePublicRule()];
+
+  const result = runPreflight({ facts });
+
+  assert.equal(result.status, 1, result.stderr || result.stdout);
+  assert.match(result.stdout, /FAIL public exposure/);
+  assert.match(result.stdout, /Corp Public Gateway 8787/);
+  assert.match(result.stdout, /profiles=Public/);
+  assert.match(result.stdout, /GroupPolicy/);
+  assert.match(result.stdout, /LAN readiness: NOT READY/);
+});
+
+test("fails when an active all-profile allow exposes the Gateway port", () => {
+  const facts = healthyFacts();
+  facts.firewall.activeInboundAllowRules = [
+    activePublicRule({
+      name: "Unmanaged Any Profile 8787",
+      displayName: "Unmanaged Any Profile 8787",
+      profiles: ["Any"],
+      profilesNumeric: 0,
+    }),
+  ];
+
+  const result = runPreflight({ facts });
+
+  assert.equal(result.status, 1, result.stderr || result.stdout);
+  assert.match(result.stdout, /FAIL public exposure/);
+  assert.match(result.stdout, /Unmanaged Any Profile 8787/);
+  assert.match(result.stdout, /profiles=Any/);
+  assert.match(result.stdout, /LAN readiness: NOT READY/);
+});
+
+test("fails for active public rules whose port range and protocol cover the Gateway", () => {
+  const facts = healthyFacts();
+  facts.firewall.activeInboundAllowRules = [
+    activePublicRule({
+      name: "Corp Wide Range 8700-8800",
+      displayName: "Corp Wide Range 8700-8800",
+      profiles: ["Domain", "Private", "Public"],
+      profilesNumeric: 7,
+      protocol: "Any",
+      localPorts: ["8700-8800"],
+      localAddresses: ["192.168.110.0-192.168.110.255"],
+    }),
+  ];
+
+  const result = runPreflight({ facts });
+
+  assert.equal(result.status, 1, result.stderr || result.stdout);
+  assert.match(result.stdout, /FAIL public exposure/);
+  assert.match(result.stdout, /Corp Wide Range 8700-8800/);
+  assert.match(result.stdout, /profiles=Domain,Private,Public/);
+  assert.match(result.stdout, /localPorts=8700-8800/);
+});
+
+test("fails when an active matching rule enables edge traversal or block overrides", () => {
+  const unsafeCases = [
+    [
+      "edge traversal",
+      (rule) => (rule.edgeTraversalPolicy = "Allow"),
+      /edgeTraversalPolicy=Allow/,
+    ],
+    [
+      "block override",
+      (rule) => (rule.overrideBlockRules = "True"),
+      /overrideBlockRules=True/,
+    ],
+    [
+      "loose source mapping",
+      (rule) => (rule.looseSourceMapping = "True"),
+      /looseSourceMapping=True/,
+    ],
+  ];
+
+  for (const [label, mutate, detail] of unsafeCases) {
+    const rule = activePublicRule({
+      name: `Unmanaged ${label}`,
+      displayName: `Unmanaged ${label}`,
+      profiles: ["Private"],
+      profilesNumeric: 2,
+    });
+    mutate(rule);
+
+    const facts = healthyFacts();
+    facts.firewall.activeInboundAllowRules = [rule];
+    const result = runPreflight({ facts });
+
+    assert.equal(
+      result.status,
+      1,
+      `${label}: ${result.stderr || result.stdout}`
+    );
+    assert.match(result.stdout, /FAIL public exposure/);
+    assert.match(result.stdout, detail);
+  }
+});
+
+test("fails when the effective active firewall policy cannot be inspected", () => {
+  const facts = healthyFacts();
+  facts.firewall.activePolicyError = "Access is denied";
+
+  const result = runPreflight({ facts });
+
+  assert.equal(result.status, 1, result.stderr || result.stdout);
+  assert.match(result.stdout, /FAIL public exposure: could not inspect/);
+  assert.match(result.stdout, /Access is denied/);
+  assert.match(result.stdout, /LAN readiness: NOT READY/);
+});
+
+test("fails closed when an active public rule lacks usable filters", () => {
+  const facts = healthyFacts();
+  facts.firewall.activeInboundAllowRules = [
+    activePublicRule({
+      protocol: null,
+      localPorts: [],
+      localAddresses: [],
+      error: "port and address filters unavailable",
+    }),
+  ];
+
+  const result = runPreflight({ facts });
+
+  assert.equal(result.status, 1, result.stderr || result.stdout);
+  assert.match(result.stdout, /FAIL public exposure/);
+  assert.match(result.stdout, /Corp Public Gateway 8787/);
+});
+
+test("does not flag active public rules that cannot reach TCP/8787 on the target", () => {
+  const unrelatedRules = [
+    activePublicRule({
+      name: "Wrong port",
+      displayName: "Wrong port",
+      localPorts: ["8788"],
+    }),
+    activePublicRule({
+      name: "UDP only",
+      displayName: "UDP only",
+      protocol: "UDP",
+    }),
+    activePublicRule({
+      name: "Other local address",
+      displayName: "Other local address",
+      localAddresses: ["10.20.30.40"],
+    }),
+  ];
+
+  for (const rule of unrelatedRules) {
+    const facts = healthyFacts();
+    facts.firewall.activeInboundAllowRules = [rule];
+
+    const result = runPreflight({ facts });
+
+    assert.equal(
+      result.status,
+      0,
+      `${rule.name}: ${result.stderr || result.stdout}`
+    );
+    assert.match(result.stdout, /PASS public exposure/);
+    assert.match(result.stdout, /LAN readiness: READY/);
+  }
+});
+
+test("configure plan keeps safe rules and repairs unsafe edge/override rules", () => {
+  const safeResult = runConfigurePlan();
+
+  assert.equal(safeResult.status, 0, safeResult.stderr || safeResult.stdout);
+  assert.match(safeResult.stdout, /KEEP firewall rule/);
+
+  const unsafeFacts = healthyFacts();
+  unsafeFacts.firewall.rules[0].edgeTraversalPolicy = "Allow";
+  unsafeFacts.firewall.rules[0].overrideBlockRules = "True";
+  const unsafeResult = runConfigurePlan(unsafeFacts);
+
+  assert.equal(
+    unsafeResult.status,
+    0,
+    unsafeResult.stderr || unsafeResult.stdout
+  );
+  assert.match(unsafeResult.stdout, /REPAIR firewall rule/);
+  assert.match(unsafeResult.stdout, /edgeTraversalPolicy=Allow/);
+  assert.match(unsafeResult.stdout, /overrideBlockRules=True/);
 });
 
 test("fails when duplicate firewall rules share the managed name", () => {

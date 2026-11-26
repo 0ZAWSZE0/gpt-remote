@@ -10,7 +10,7 @@
 - 01: The local tracker is durable under `docs/features/<feature>/`; `.scratch/` remains ignored runtime scratch, and `pnpm check:tracker` verifies the boundary. See `issues/01-make-local-tracker-durable.md`.
 - 02: `pnpm verify` is the authoritative non-mutating full gate across TypeScript, Rust, PowerShell, and tracker checks; `pnpm verify:precommit` is the fast Husky subset. Failures are reported by layer and return non-zero. See `issues/02-add-unified-verification-gate.md`.
 - 03: Owner session lifecycle and Host capability trust boundaries have hermetic regression coverage. `host.hello` is challenge-only; routing and capability/status changes commit after signature verification, so spoofed downgrades cannot evict an active Host. See `issues/03-harden-session-and-host-regressions.md`.
-- 06: LAN readiness uses an explicit RFC1918 address and a read-only process-level preflight. Deterministic facts drive command-boundary tests; the firewall setup script shares the same exact-rule validator and repairs invalid rules only when explicitly invoked. See `issues/06-add-lan-readiness-preflight.md`.
+- 06: LAN readiness uses an explicit RFC1918 address and a read-only process-level preflight. Deterministic facts drive command-boundary tests; the exact managed rule requires blocked edge traversal, disabled block-rule overrides/source mapping, and a Private-only profile mask. The preflight audits the effective active policy store for Public/Any or unsafe edge/override TCP conflicts, including GPO rules, and fails closed. The firewall setup script shares the same repair decision and only mutates when explicitly invoked. See `issues/06-add-lan-readiness-preflight.md`.
 
 ## Fog
 

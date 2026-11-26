@@ -87,6 +87,8 @@ Get-NetConnectionProfile |
 - TCP 监听端口是否覆盖目标地址或 `0.0.0.0`。
 - 本机 `127.0.0.1` 和目标 LAN 地址的 `/api/health` 是否都返回 GPT Remote Gateway 健康响应。
 - 是否只有一条启用、入站、允许、TCP/指定端口、仅 `Private` 配置文件的 `GPT Remote Gateway (TCP <port>)` 规则，并且本地/远程地址、远程端口、程序、服务、接口类型和接口别名过滤均为 `Any`。
+- 该受管规则是否禁用 NAT 边缘穿越和阻止规则覆盖：`EdgeTraversalPolicy=Block`、`OverrideBlockRules=False`、`LocalOnlyMapping=False`、`LooseSourceMapping=False`。
+- 有效 `ActiveStore` 规则中是否存在其他启用、入站、允许、TCP/指定端口且能作用于目标地址的规则，其配置文件包含 Public/`Any`，或启用了不安全的边缘穿越、阻止规则覆盖、松散源映射；这也包括不同名称的规则和 GPO 来源规则。
 
 退出码为 `0` 表示全部通过，`1` 表示 LAN 就绪检查失败，`2` 表示参数或事实输入无效。失败时最后几行会列出最小修复命令；管理员权限、Gateway 启动和防火墙问题会分别报告。
 
@@ -94,6 +96,12 @@ Get-NetConnectionProfile |
 
 ```powershell
 pnpm firewall:lan
+```
+
+如需只查看修复决定而不修改防火墙，可运行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\configure-firewall.ps1 -PlanOnly
 ```
 
 该规则只允许 `Private` 配置文件的 TCP 8787 入站流量：

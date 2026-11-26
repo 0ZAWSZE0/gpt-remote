@@ -67,7 +67,7 @@ if ($facts.health) {
 }
 
 if ($facts.firewall) {
-  foreach ($property in @("ruleName", "queryError", "rules")) {
+  foreach ($property in @("ruleName", "queryError", "activePolicyError", "rules", "activeInboundAllowRules")) {
     if ($facts.firewall.PSObject.Properties.Name -notcontains $property) {
       $nestedMissing.Add("firewall.$property")
     }
@@ -88,6 +88,7 @@ $allPassed = $true
 $remediation = New-Object System.Collections.Generic.List[string]
 $startRemediation = "Start the Gateway: pnpm start"
 $firewallRemediation = "From an elevated PowerShell, repair the Private-profile firewall rule: pnpm firewall:lan"
+$activePolicyRemediation = "Disable or remove the conflicting active rule/GPO from an elevated PowerShell, then rerun: Get-NetFirewallRule -PolicyStore ActiveStore"
 
 Write-Host "PASS target: $LanAddress is an RFC1918 private IPv4 address"
 
@@ -173,6 +174,27 @@ if ($facts.firewall.queryError) {
     Write-Host "FAIL firewall rule: $($firewallRules[0].displayName) is incorrect ($($firewallCheck.Detail))"
     $remediation.Add($firewallRemediation)
     $allPassed = $false
+  }
+}
+
+if ($facts.firewall.activePolicyError) {
+  Write-Host "FAIL public exposure: could not inspect the effective ActiveStore policy ($($facts.firewall.activePolicyError))"
+  $remediation.Add($activePolicyRemediation)
+  $allPassed = $false
+} else {
+  $activeConflicts = @($facts.firewall.activeInboundAllowRules | Where-Object {
+    Test-GptRemotePublicExposureRule -Rule $_ -ExpectedPort $Port -LanAddress $LanAddress
+  })
+
+  if ($activeConflicts.Count -gt 0) {
+    $conflict = $activeConflicts[0]
+    $profileText = @($conflict.profiles) -join ","
+    $portText = @($conflict.localPorts) -join ","
+    Write-Host "FAIL public exposure: $($conflict.displayName) creates an unsafe active allow path for TCP/$Port (name=$($conflict.name); profiles=$profileText; edgeTraversalPolicy=$($conflict.edgeTraversalPolicy); overrideBlockRules=$($conflict.overrideBlockRules); looseSourceMapping=$($conflict.looseSourceMapping); protocol=$($conflict.protocol); localPorts=$portText; source=$($conflict.policyStoreSourceType); conflicts=$($activeConflicts.Count))"
+    $remediation.Add($activePolicyRemediation)
+    $allPassed = $false
+  } else {
+    Write-Host "PASS public exposure: no unsafe active Public/Any or edge/override TCP/$Port allow path was found"
   }
 }
 
