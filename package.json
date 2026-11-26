@@ -24,7 +24,9 @@
     "reset-password": "pnpm --dir apps/gateway reset-password",
     "firewall:lan": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/configure-firewall.ps1",
     "firewall:lan:remove": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/configure-firewall.ps1 -Remove",
-    "prepare": "husky"
+    "prepare": "husky",
+    "test:live-smoke:harness": "pnpm --dir apps/web test:live-smoke:harness",
+    "live:smoke": "pnpm --dir apps/web live:smoke"
   },
   "devDependencies": {
     "husky": "^9.1.7",

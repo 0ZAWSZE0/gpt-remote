@@ -12,7 +12,9 @@
     "lint": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.e2e.json",
     "test:e2e": "pnpm typecheck:e2e && playwright test --update-snapshots=none",
     "test:e2e:update": "pnpm typecheck:e2e && playwright test --update-snapshots=all",
-    "typecheck:e2e": "pnpm --dir ../.. prepare:protocol && tsc --noEmit -p tsconfig.e2e.json"
+    "typecheck:e2e": "pnpm --dir ../.. prepare:protocol && tsc --noEmit -p tsconfig.e2e.json",
+    "test:live-smoke:harness": "node --test e2e-live/live-smoke.test.mjs",
+    "live:smoke": "node e2e-live/run-live-smoke.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",
@@ -24,7 +26,8 @@
     "jsdom": "^31.0.1",
     "typescript": "^7.0.2",
     "vite": "^8.3.8",
-    "vitest": "^5.1.1"
+    "vitest": "^5.1.1",
+    "ws": "^8.23.0"
   },
   "dependencies": {
     "@gpt-remote/protocol": "workspace:*",

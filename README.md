@@ -176,7 +176,32 @@ pnpm --dir apps/web test:e2e
 pnpm --dir apps/web test:e2e:update
 ```
 
-Golden 位于 `apps/web/e2e/__screenshots__/`。真实 Codex Host 的 live smoke 不在本门禁内，后续由独立命令承载。
+Golden 位于 `apps/web/e2e/__screenshots__/`。真实 Codex Host 的 live smoke 不在本门禁内，也不是 `pnpm verify` 的一部分。
+
+### Live Codex smoke
+
+`pnpm live:smoke` 是显式选择加入的 live 验收命令，目标是真实 Gateway、在线 Host Agent 和 Host 上的官方 `codex app-server`。它先通过真实 Gateway 读取并确认预加载 Thread 可用，再通过 Web Control Plane 新建一个带唯一标记的 Thread，要求浏览器在 Turn 完成前观察到 `item/agentMessage/delta`，并最终看到完成通知。
+
+运行前必须具备：
+
+- 运行中的真实 Gateway。
+- 一个处于 `online` 状态的已入网 Codex Host，且官方 app-server 可用。
+- 该 Host 上一个已存在的 Thread ID。
+- 仅通过环境变量提供的 Owner 密码。
+
+```powershell
+$env:GPT_REMOTE_LIVE_SMOKE = "1"
+$env:GPT_REMOTE_LIVE_GATEWAY_URL = "http://127.0.0.1:8787"
+$env:GPT_REMOTE_LIVE_THREAD_ID = "<preloaded-thread-id>"
+# 从密码管理器注入 GPT_REMOTE_LIVE_OWNER_PASSWORD，不要把密码写在命令行或仓库中。
+pnpm live:smoke
+```
+
+如果有多个在线 Host，另外设置 `GPT_REMOTE_LIVE_HOST_ID`。live smoke 不生成截图或 trace，并且输出会移除密码、会话、Thread ID 和唯一提示标记。退出状态明确区分：
+
+- `0`：`LIVE SMOKE: PASS`。
+- `1`：`LIVE SMOKE: FAIL`。
+- `2`：`LIVE SMOKE: NOT RUN`，缺少或不可用的前置条件绝不会被报告为 PASS。
 
 ## 数据与恢复
 
