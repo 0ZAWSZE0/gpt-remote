@@ -505,6 +505,138 @@
         },
         "x-websocket-schema": "websocket.schema.json"
       }
+    },
+    "/v1/health": {
+      "get": {
+        "operationId": "getHostAgentHealth",
+        "summary": "Read Host Agent management health and independent Gateway Connectivity",
+        "tags": ["Host Agent management"],
+        "parameters": [
+          {
+            "name": "X-Operations-Protocol-Major",
+            "in": "header",
+            "required": true,
+            "description": "Major version implemented by the Service Supervisor.",
+            "schema": {
+              "type": "integer",
+              "const": 1
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authenticated Host Agent management response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostAgentHealth"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid Host Agent management token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Browser Origin request rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Unsupported operations protocol major",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/app-server": {
+      "get": {
+        "operationId": "getNestedAppServer",
+        "summary": "Read nested Codex app-server lifecycle and initialization evidence",
+        "tags": ["Host Agent management"],
+        "parameters": [
+          {
+            "name": "X-Operations-Protocol-Major",
+            "in": "header",
+            "required": true,
+            "description": "Major version implemented by the Service Supervisor.",
+            "schema": {
+              "type": "integer",
+              "const": 1
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authenticated Host Agent management response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppServerObservation"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid Host Agent management token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Browser Origin request rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Unsupported operations protocol major",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -684,6 +816,7 @@
         "enum": [
           "gateway_unreachable",
           "gateway_invalid_response",
+          "host_agent_invalid_response",
           "host_agent_unreachable",
           "host_agent_gateway_disconnected",
           "codex_cli_missing",
@@ -758,6 +891,7 @@
           "desiredState",
           "gatewayConnectivity",
           "failureCategory",
+          "initializationState",
           "instanceKind",
           "restartPolicy",
           "lastTransitionAt",
@@ -849,6 +983,16 @@
               }
             ],
             "description": "Opaque per-spawn identity. PIDs are diagnostic only; this value is not an ownership credential."
+          },
+          "initializationState": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AppServerInitializationState"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -1113,6 +1257,119 @@
           "message": {
             "type": "string",
             "minLength": 1
+          }
+        }
+      },
+      "AppServerInitializationState": {
+        "type": "string",
+        "enum": ["not-started", "initializing", "initialized", "failed"]
+      },
+      "HostAgentHealth": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocolVersion",
+          "protocolMajor",
+          "service",
+          "instanceId",
+          "agentVersion",
+          "gatewayConnectivity",
+          "checkedAt"
+        ],
+        "properties": {
+          "protocolVersion": {
+            "type": "string",
+            "const": "1.0.0"
+          },
+          "protocolMajor": {
+            "type": "integer",
+            "const": 1
+          },
+          "service": {
+            "type": "string",
+            "const": "gpt-remote-host-agent"
+          },
+          "instanceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "agentVersion": {
+            "type": "string",
+            "minLength": 1
+          },
+          "gatewayConnectivity": {
+            "$ref": "#/components/schemas/GatewayConnectivity"
+          },
+          "checkedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AppServerObservation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocolVersion",
+          "protocolMajor",
+          "initializationState",
+          "lifecycleState",
+          "healthState",
+          "failureCategory",
+          "instanceId",
+          "userAgent",
+          "serverCapabilities",
+          "checkedAt"
+        ],
+        "properties": {
+          "protocolVersion": {
+            "type": "string",
+            "const": "1.0.0"
+          },
+          "protocolMajor": {
+            "type": "integer",
+            "const": 1
+          },
+          "initializationState": {
+            "$ref": "#/components/schemas/AppServerInitializationState"
+          },
+          "lifecycleState": {
+            "$ref": "#/components/schemas/LifecycleState"
+          },
+          "healthState": {
+            "$ref": "#/components/schemas/HealthState"
+          },
+          "failureCategory": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FailureCategory"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "instanceId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque Host-Agent-owned generation identity. It is not a control credential."
+          },
+          "userAgent": {
+            "type": ["string", "null"]
+          },
+          "serverCapabilities": {
+            "type": ["object", "null"]
+          },
+          "checkedAt": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       }

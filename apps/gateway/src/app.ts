@@ -255,11 +255,9 @@ export async function buildGateway(
     try {
       return { host: registry.approveEnrollment(parsed.data.code) };
     } catch (error) {
-      return reply
-        .code(400)
-        .send({
-          error: error instanceof Error ? error.message : "Enrollment failed",
-        });
+      return reply.code(400).send({
+        error: error instanceof Error ? error.message : "Enrollment failed",
+      });
     }
   });
 
@@ -313,7 +311,10 @@ export async function buildGateway(
     const isAsset =
       pathname.startsWith("/assets/") || path.extname(pathname) !== "";
     const isProtocolPath =
-      pathname.startsWith("/api/") || pathname.startsWith("/ws/");
+      pathname.startsWith("/api/") ||
+      pathname.startsWith("/ws/") ||
+      pathname === "/v1" ||
+      pathname.startsWith("/v1/");
     if (
       request.method === "GET" &&
       !isProtocolPath &&

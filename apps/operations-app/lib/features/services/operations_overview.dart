@@ -648,6 +648,10 @@ final class _ServiceCard extends StatelessWidget {
       '生命周期状态：${service.lifecycleState.wireValue}',
       '健康状态：${service.healthState.wireValue}',
       '期望状态：${service.desiredState.wireValue}',
+      if (service.gatewayConnectivity != null)
+        'Gateway 连接：${service.gatewayConnectivity!.wireValue}',
+      if (service.initializationState != null)
+        '初始化状态：${service.initializationState!.wireValue}',
       if (service.failureCategory != null)
         '失败分类：${service.failureCategory!.wireValue}',
       if (service.instanceKind != null) '实例：${service.instanceKind!.wireValue}',
@@ -748,6 +752,20 @@ final class _ServiceCard extends StatelessWidget {
                     label: '期望状态',
                     value: service.desiredState.wireValue,
                   ),
+                  if (service.gatewayConnectivity != null)
+                    _StateTile(
+                      label: 'Gateway 连接',
+                      value: service.gatewayConnectivity!.wireValue,
+                      accent: _connectivityColor(
+                        Theme.of(context),
+                        service.gatewayConnectivity!,
+                      ),
+                    ),
+                  if (service.initializationState != null)
+                    _StateTile(
+                      label: '初始化状态',
+                      value: service.initializationState!.wireValue,
+                    ),
                   _StateTile(
                     label: '实例',
                     value: service.instanceKind?.wireValue ?? 'none',
@@ -938,6 +956,14 @@ enum _ServicePresentation {
     _ServicePresentation.unhealthy => const Color(0xFFB3261E),
     _ServicePresentation.stopped => const Color(0xFF5F6368),
     _ServicePresentation.unknown => const Color(0xFF9A6700),
+  };
+}
+
+Color _connectivityColor(ThemeData theme, GatewayConnectivity connectivity) {
+  return switch (connectivity) {
+    GatewayConnectivity.connected => const Color(0xFF16784A),
+    GatewayConnectivity.disconnected => theme.colorScheme.error,
+    GatewayConnectivity.unknown => const Color(0xFF9A6700),
   };
 }
 

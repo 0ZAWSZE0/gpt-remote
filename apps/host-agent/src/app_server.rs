@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
-use tokio::time::{Duration, timeout};
+use tokio::time::{Duration, sleep, timeout};
 use tracing::{debug, error, info, warn};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,13 +42,20 @@ pub struct AppServer {
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<PendingResult>>>>,
     server_request_ids: Arc<Mutex<HashMap<String, Value>>>,
     next_id: AtomicU64,
-    event_tx: broadcast::Sender<AppEvent>,
+    user_agent: Arc<Mutex<Option<String>>>,
+    server_capabilities: Arc<Mutex<Option<Value>>>,
     _child: Arc<Mutex<Child>>,
+    _job: AppServerJob,
 }
 
 impl AppServer {
-    pub async fn start(codex_command: &str) -> Result<Arc<Self>> {
+    pub async fn start(codex_command: &str) -> Result<(Arc<Self>, broadcast::Receiver<AppEvent>)> {
         let mut command = build_command(codex_command, "app-server");
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+            command.creation_flags(CREATE_SUSPENDED);
+        }
         command
             .arg("--listen")
             .arg("stdio://")
@@ -57,6 +64,7 @@ impl AppServer {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         let mut child = command.spawn().context("spawn codex app-server")?;
+        let job = AppServerJob::create_and_assign(&child)?;
         let stdin = child.stdin.take().context("app-server stdin unavailable")?;
         let stdout = child
             .stdout
@@ -72,7 +80,7 @@ impl AppServer {
             HashMap::<u64, oneshot::Sender<PendingResult>>::new(),
         ));
         let server_request_ids = Arc::new(Mutex::new(HashMap::<String, Value>::new()));
-        let (event_tx, _) = broadcast::channel::<AppEvent>(4096);
+        let (event_tx, event_rx) = broadcast::channel::<AppEvent>(4096);
 
         tokio::spawn(async move {
             let mut stdin = stdin;
@@ -160,9 +168,7 @@ impl AppServer {
                     }
                 }
             }
-            let _ = events_for_reader.send(AppEvent::Exited {
-                status: "app-server stdout closed".to_string(),
-            });
+            pending_for_reader.lock().await.clear();
         });
 
         tokio::spawn(async move {
@@ -172,13 +178,40 @@ impl AppServer {
             }
         });
 
+        let child = Arc::new(Mutex::new(child));
+        let child_for_exit = Arc::clone(&child);
+        let events_for_exit = event_tx.clone();
+        tokio::spawn(async move {
+            loop {
+                let status = {
+                    let mut child = child_for_exit.lock().await;
+                    match child.try_wait() {
+                        Ok(status) => status,
+                        Err(error) => {
+                            error!(%error, "failed to inspect app-server process");
+                            None
+                        }
+                    }
+                };
+                if let Some(status) = status {
+                    let _ = events_for_exit.send(AppEvent::Exited {
+                        status: status.to_string(),
+                    });
+                    break;
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+        });
+
         let server = Arc::new(Self {
             writer_tx,
             pending,
             server_request_ids,
             next_id: AtomicU64::new(1),
-            event_tx,
-            _child: Arc::new(Mutex::new(child)),
+            user_agent: Arc::new(Mutex::new(None)),
+            server_capabilities: Arc::new(Mutex::new(None)),
+            _child: child,
+            _job: job,
         });
 
         let initialize = server
@@ -203,13 +236,30 @@ impl AppServer {
         let user_agent = initialize
             .get("userAgent")
             .and_then(Value::as_str)
-            .unwrap_or("unknown");
-        info!(user_agent, "app-server initialized");
-        Ok(server)
+            .map(ToString::to_string);
+        let server_capabilities = initialize.get("capabilities").cloned();
+        *server.user_agent.lock().await = user_agent;
+        *server.server_capabilities.lock().await = server_capabilities;
+        let user_agent = server.user_agent();
+        info!(
+            user_agent = user_agent.as_deref().unwrap_or("unknown"),
+            "app-server initialized"
+        );
+        Ok((server, event_rx))
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<AppEvent> {
-        self.event_tx.subscribe()
+    pub fn user_agent(&self) -> Option<String> {
+        self.user_agent
+            .try_lock()
+            .expect("app-server user agent lock poisoned")
+            .clone()
+    }
+
+    pub fn server_capabilities(&self) -> Option<Value> {
+        self.server_capabilities
+            .try_lock()
+            .expect("app-server capabilities lock poisoned")
+            .clone()
     }
 
     pub async fn request(&self, method: &str, params: Value, wait: Duration) -> Result<Value> {
@@ -307,9 +357,142 @@ fn parse_rpc_error(value: &Value) -> RpcError {
     }
 }
 
+#[cfg(windows)]
+struct AppServerJob {
+    handle: usize,
+}
+
+#[cfg(windows)]
+impl AppServerJob {
+    fn create_and_assign(child: &Child) -> Result<Self> {
+        use std::ffi::c_void;
+        use std::mem::{size_of, zeroed};
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
+        };
+
+        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if job.is_null() {
+            return Err(std::io::Error::last_os_error())
+                .context("create app-server Windows Job Object");
+        }
+        let mut information: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
+        information.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let configured = unsafe {
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &information as *const _ as *const c_void,
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if configured == 0 {
+            unsafe { CloseHandle(job) };
+            return Err(std::io::Error::last_os_error())
+                .context("configure app-server Windows Job Object");
+        }
+
+        let process = child
+            .raw_handle()
+            .ok_or_else(|| anyhow!("app-server process handle is unavailable"))?
+            as HANDLE;
+        if unsafe { AssignProcessToJobObject(job, process) } == 0 {
+            unsafe { CloseHandle(job) };
+            return Err(std::io::Error::last_os_error())
+                .context("assign app-server to its Host Agent Job Object");
+        }
+        let mut in_job = 0;
+        if unsafe { IsProcessInJob(process, job, &mut in_job) } == 0 || in_job == 0 {
+            unsafe { CloseHandle(job) };
+            return Err(anyhow!("app-server did not join its Host Agent Job Object"));
+        }
+        let process_id = child
+            .id()
+            .ok_or_else(|| anyhow!("app-server process ID is unavailable"))?;
+        if let Err(error) = resume_process_threads(process_id) {
+            unsafe { CloseHandle(job) };
+            return Err(error).context("resume app-server after Job Object assignment");
+        }
+        Ok(Self {
+            handle: job as usize,
+        })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for AppServerJob {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(
+                self.handle as windows_sys::Win32::Foundation::HANDLE,
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+fn resume_process_threads(process_id: u32) -> Result<()> {
+    use std::mem::{size_of, zeroed};
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::last_os_error())
+            .context("snapshot app-server threads before resume");
+    }
+
+    let result = (|| {
+        let mut entry: THREADENTRY32 = unsafe { zeroed() };
+        entry.dwSize = size_of::<THREADENTRY32>() as u32;
+        let mut has_entry = unsafe { Thread32First(snapshot, &mut entry) };
+        let mut resumed = false;
+        while has_entry != 0 {
+            if entry.th32OwnerProcessID == process_id {
+                let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+                if thread.is_null() {
+                    return Err(std::io::Error::last_os_error())
+                        .context("open suspended app-server thread");
+                }
+                let resume_result = unsafe { ResumeThread(thread) };
+                let resume_error = std::io::Error::last_os_error();
+                unsafe { CloseHandle(thread) };
+                if resume_result == u32::MAX {
+                    return Err(resume_error).context("resume suspended app-server thread");
+                }
+                resumed = true;
+            }
+            has_entry = unsafe { Thread32Next(snapshot, &mut entry) };
+        }
+        if !resumed {
+            return Err(anyhow!("suspended app-server has no resumable thread"));
+        }
+        Ok(())
+    })();
+
+    unsafe { CloseHandle(snapshot) };
+    result
+}
+
+#[cfg(not(windows))]
+struct AppServerJob;
+
+#[cfg(not(windows))]
+impl AppServerJob {
+    fn create_and_assign(_child: &Child) -> Result<Self> {
+        Ok(Self)
+    }
+}
+
 fn build_command(codex_command: &str, subcommand: &str) -> Command {
     #[cfg(windows)]
-    {
+    let mut command = {
         if codex_command.to_ascii_lowercase().ends_with(".exe") {
             let mut command = Command::new(codex_command);
             command.arg(subcommand);
@@ -319,11 +502,19 @@ fn build_command(codex_command: &str, subcommand: &str) -> Command {
             command.args(["/C", codex_command, subcommand]);
             command
         }
-    }
+    };
     #[cfg(not(windows))]
-    {
+    let mut command = {
         let mut command = Command::new(codex_command);
         command.arg(subcommand);
         command
-    }
+    };
+
+    // Nested Codex must inherit the Owner profile, not the Host Agent control capability.
+    command
+        .env_remove("GPT_REMOTE_MANAGEMENT_PORT")
+        .env_remove("GPT_REMOTE_MANAGEMENT_TOKEN")
+        .env_remove("GPT_REMOTE_SUPERVISED")
+        .env_remove("GPT_REMOTE_INSTANCE_ID");
+    command
 }

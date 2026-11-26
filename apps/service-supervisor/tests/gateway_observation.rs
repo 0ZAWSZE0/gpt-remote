@@ -26,6 +26,7 @@ struct RunningSupervisor {
 
 struct SupervisorOptions {
     fixture_mode: &'static str,
+    host_fixture_mode: &'static str,
     health_timeout_ms: u64,
     health_stale_ms: u64,
 }
@@ -34,6 +35,7 @@ impl Default for SupervisorOptions {
     fn default() -> Self {
         Self {
             fixture_mode: "healthy",
+            host_fixture_mode: "connected-healthy",
             health_timeout_ms: 100,
             health_stale_ms: 250,
         }
@@ -50,11 +52,15 @@ impl RunningSupervisor {
         let runtime_path = runtime.path().to_path_buf();
         let gateway_data_dir = runtime_path.join("gateway-data");
         let control_file = runtime_path.join("gateway-fixture-control.txt");
+        let host_control_file = runtime_path.join("host-agent-fixture-control.txt");
+        let host_launch_file = runtime_path.join("host-agent-fixture-launch.json");
         let gateway_port = free_port();
-        let entrypoint = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let host_management_port = free_port();
+        let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests")
-            .join("fixtures")
-            .join("gateway-fixture.mjs");
+            .join("fixtures");
+        let entrypoint = fixture_dir.join("gateway-fixture.mjs");
+        let host_entrypoint = fixture_dir.join("host-agent-fixture.mjs");
         let child = Command::new(env!("CARGO_BIN_EXE_gpt-remote-service-supervisor"))
             .env("GPT_REMOTE_OPERATIONS_RUNTIME_DIR", &runtime_path)
             .env("GPT_REMOTE_OPERATIONS_GATEWAY_ENTRYPOINT", &entrypoint)
@@ -68,6 +74,23 @@ impl RunningSupervisor {
                 gateway_port.to_string(),
             )
             .env("GPT_REMOTE_OPERATIONS_NODE", "node")
+            .env("GPT_REMOTE_OPERATIONS_HOST_AGENT_PROGRAM", "node")
+            .env(
+                "GPT_REMOTE_OPERATIONS_HOST_AGENT_ENTRYPOINT",
+                &host_entrypoint,
+            )
+            .env(
+                "GPT_REMOTE_OPERATIONS_HOST_AGENT_DATA_DIR",
+                runtime_path.join("host-agent-data"),
+            )
+            .env("GPT_REMOTE_OPERATIONS_CODEX_PATH", "codex")
+            .env(
+                "GPT_REMOTE_OPERATIONS_HOST_AGENT_MANAGEMENT_PORT",
+                host_management_port.to_string(),
+            )
+            .env("GPT_REMOTE_FIXTURE_HOST_MODE", options.host_fixture_mode)
+            .env("GPT_REMOTE_FIXTURE_HOST_CONTROL_FILE", &host_control_file)
+            .env("GPT_REMOTE_FIXTURE_HOST_LAUNCH_FILE", &host_launch_file)
             .env("GPT_REMOTE_OPERATIONS_HEALTH_INTERVAL_MS", "40")
             .env(
                 "GPT_REMOTE_OPERATIONS_HEALTH_TIMEOUT_MS",
@@ -98,7 +121,7 @@ impl RunningSupervisor {
     }
 
     fn set_fixture_mode(&self, mode: &str) {
-        fs::write(&self.control_file, mode).expect("write fixture control mode");
+        fs::write(&self.control_file, mode).expect("write gateway fixture control mode");
     }
 
     fn port(&self) -> u16 {
@@ -198,6 +221,7 @@ async fn gateway_process_fixture_streams_snapshot_and_ordered_health_observation
             saw_service_event = true;
         }
         if envelope["type"] == "service.observation"
+            && envelope["payload"]["serviceId"] == "gateway"
             && envelope["payload"]["healthState"] == "healthy"
             && envelope["payload"]["healthEvidence"]["consecutiveSuccesses"]
                 .as_u64()
@@ -313,12 +337,15 @@ async fn three_failures_are_required_before_gateway_becomes_unhealthy() {
     for _ in 0..120 {
         let envelope = next_json(&mut websocket).await;
         if envelope["type"] == "service.event"
+            && envelope["payload"]["serviceId"] == "gateway"
             && envelope["payload"]["kind"] == "health"
             && envelope["payload"]["healthState"] == "unhealthy"
         {
             health_events += 1;
         }
-        if envelope["type"] != "service.observation" {
+        if envelope["type"] != "service.observation"
+            || envelope["payload"]["serviceId"] != "gateway"
+        {
             continue;
         }
         let failure_count = envelope["payload"]["healthEvidence"]["consecutiveFailures"]
@@ -368,6 +395,7 @@ async fn unhealthy_gateway_tracks_the_latest_failure_category() {
         fixture_mode: "invalid-identity",
         health_timeout_ms: 100,
         health_stale_ms: 2_000,
+        ..SupervisorOptions::default()
     });
     let port = supervisor.port();
     let token = supervisor.token();
@@ -411,6 +439,7 @@ async fn stale_health_evidence_becomes_unknown_without_hiding_the_running_proces
         assert!(sequence > last_sequence);
         last_sequence = sequence;
         if envelope["type"] == "service.event"
+            && envelope["payload"]["serviceId"] == "gateway"
             && envelope["payload"]["kind"] == "health"
             && envelope["payload"]["healthState"] == "unknown"
             && envelope["payload"]["message"]
@@ -478,6 +507,7 @@ async fn unexpected_gateway_exit_emits_an_ordered_process_event_and_clears_manag
         assert!(sequence > last_sequence);
         last_sequence = sequence;
         if envelope["type"] == "service.event"
+            && envelope["payload"]["serviceId"] == "gateway"
             && envelope["payload"]["kind"] == "process"
             && envelope["payload"]["lifecycleState"] == "failed"
         {

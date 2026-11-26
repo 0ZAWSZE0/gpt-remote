@@ -10,6 +10,9 @@ pub const SERVICES_PATH: &str = "/v1/services";
 pub const SERVICE_PATH_PREFIX: &str = "/v1/services/";
 pub const OPERATION_PATH_PREFIX: &str = "/v1/operations/";
 pub const EVENTS_PATH: &str = "/v1/events";
+pub const HOST_AGENT_HEALTH_PATH: &str = "/v1/health";
+pub const HOST_AGENT_APP_SERVER_PATH: &str = "/v1/app-server";
+pub const HOST_AGENT_SERVICE_IDENTITY: &str = "gpt-remote-host-agent";
 pub const ERROR_CODES: &[&str] = &[
     "confirmation_required",
     "force_stop_required",
@@ -83,6 +86,18 @@ pub enum GatewayConnectivity {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum AppServerInitializationState {
+    #[serde(rename = "not-started")]
+    NotStarted,
+    #[serde(rename = "initializing")]
+    Initializing,
+    #[serde(rename = "initialized")]
+    Initialized,
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum StackSummary {
     #[serde(rename = "healthy")]
     Healthy,
@@ -102,6 +117,8 @@ pub enum FailureCategory {
     GatewayUnreachable,
     #[serde(rename = "gateway_invalid_response")]
     GatewayInvalidResponse,
+    #[serde(rename = "host_agent_invalid_response")]
+    HostAgentInvalidResponse,
     #[serde(rename = "host_agent_unreachable")]
     HostAgentUnreachable,
     #[serde(rename = "host_agent_gateway_disconnected")]
@@ -316,6 +333,33 @@ pub struct HealthEvidence {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostAgentHealth {
+    pub protocol_version: String,
+    pub protocol_major: u16,
+    pub service: String,
+    pub instance_id: String,
+    pub agent_version: String,
+    pub gateway_connectivity: GatewayConnectivity,
+    pub checked_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AppServerObservation {
+    pub protocol_version: String,
+    pub protocol_major: u16,
+    pub initialization_state: AppServerInitializationState,
+    pub lifecycle_state: LifecycleState,
+    pub health_state: HealthState,
+    pub failure_category: Option<FailureCategory>,
+    pub instance_id: Option<String>,
+    pub user_agent: Option<String>,
+    pub server_capabilities: Option<serde_json::Value>,
+    pub checked_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ServiceObservation {
     pub service_id: ServiceId,
     pub parent_service_id: Option<ServiceId>,
@@ -324,6 +368,7 @@ pub struct ServiceObservation {
     pub desired_state: DesiredState,
     pub gateway_connectivity: Option<GatewayConnectivity>,
     pub failure_category: Option<FailureCategory>,
+    pub initialization_state: Option<AppServerInitializationState>,
     pub instance_kind: Option<InstanceKind>,
     pub instance_id: Option<String>,
     pub health_evidence: Option<HealthEvidence>,

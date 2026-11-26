@@ -47,6 +47,8 @@ ServiceObservation testGatewayObservation({
   HealthState healthState = HealthState.healthy,
   DesiredState desiredState = DesiredState.running,
   FailureCategory? failureCategory,
+  AppServerInitializationState? initializationState,
+  GatewayConnectivity? gatewayConnectivity,
   InstanceKind? instanceKind = InstanceKind.managed,
   HealthEvidence? healthEvidence,
 }) {
@@ -56,8 +58,9 @@ ServiceObservation testGatewayObservation({
     lifecycleState: lifecycleState,
     healthState: healthState,
     desiredState: desiredState,
-    gatewayConnectivity: null,
+    gatewayConnectivity: gatewayConnectivity,
     failureCategory: failureCategory,
+    initializationState: initializationState,
     instanceKind: instanceKind,
     instanceId: instanceKind == null ? null : 'instance-1234567890',
     healthEvidence:
@@ -78,33 +81,47 @@ ServiceObservation testGatewayObservation({
 }
 
 ServiceTreeSnapshot testSnapshot(List<ServiceObservation> services) {
-  return ServiceTreeSnapshot(
-    summary: switch (services) {
-      _
-          when services.every(
-            (service) =>
-                service.desiredState == DesiredState.stopped &&
-                service.lifecycleState == LifecycleState.stopped,
-          ) =>
-        StackSummary.stopped,
-      _
-          when services.any(
-            (service) =>
-                service.lifecycleState == LifecycleState.failed ||
-                service.healthState == HealthState.unhealthy,
-          ) =>
-        StackSummary.unhealthy,
-      _
-          when services.every(
-            (service) =>
-                service.lifecycleState == LifecycleState.running &&
-                service.healthState == HealthState.healthy,
-          ) =>
-        StackSummary.healthy,
-      _ => StackSummary.unknown,
-    },
-    services: services,
-  );
+  final roots = services
+      .where((service) => service.parentServiceId == null)
+      .toList(growable: false);
+  final summary = switch (services) {
+    _ when roots.isEmpty => StackSummary.unknown,
+    _
+        when roots.every(
+          (service) =>
+              service.desiredState == DesiredState.stopped &&
+              service.lifecycleState == LifecycleState.stopped,
+        ) =>
+      StackSummary.stopped,
+    _
+        when roots.any(
+          (service) =>
+              service.lifecycleState == LifecycleState.failed ||
+              service.healthState == HealthState.unhealthy,
+        ) =>
+      StackSummary.unhealthy,
+    _
+        when !roots.every(
+          (service) =>
+              service.lifecycleState == LifecycleState.running &&
+              service.healthState == HealthState.healthy,
+        ) =>
+      StackSummary.unknown,
+    _
+        when services.every(
+              (service) =>
+                  service.lifecycleState == LifecycleState.running &&
+                  service.healthState == HealthState.healthy,
+            ) &&
+            roots.every(
+              (service) =>
+                  service.gatewayConnectivity == null ||
+                  service.gatewayConnectivity == GatewayConnectivity.connected,
+            ) =>
+      StackSummary.healthy,
+    _ => StackSummary.degraded,
+  };
+  return ServiceTreeSnapshot(summary: summary, services: services);
 }
 
 EventEnvelope testEnvelope({

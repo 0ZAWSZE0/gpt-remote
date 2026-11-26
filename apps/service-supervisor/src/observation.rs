@@ -1,10 +1,10 @@
 use crate::definition::ServiceDefinition;
 use crate::operations_contract::{
-    AuditEntry, AuditOutcome, AuditSeverity, DesiredState, EventEnvelope, EventSeverity, EventType,
-    FailureCategory, HealthEvidence, HealthProbeResult, HealthState, InstanceKind, LifecycleState,
-    OperationAction, OperationStatus, PROTOCOL_MAJOR, PROTOCOL_VERSION, RestartPolicy,
-    ServiceEvent, ServiceEventKind, ServiceId, ServiceObservation, ServiceOperation,
-    ServiceTreeSnapshot, StackSummary,
+    AppServerInitializationState, AppServerObservation, AuditEntry, AuditOutcome, AuditSeverity,
+    DesiredState, EventEnvelope, EventSeverity, EventType, FailureCategory, GatewayConnectivity,
+    HealthEvidence, HealthProbeResult, HealthState, InstanceKind, LifecycleState, OperationAction,
+    OperationStatus, PROTOCOL_MAJOR, PROTOCOL_VERSION, ServiceEvent, ServiceEventKind, ServiceId,
+    ServiceObservation, ServiceOperation, ServiceTreeSnapshot, StackSummary,
 };
 use chrono::{SecondsFormat, Utc};
 use serde_json::Value;
@@ -24,319 +24,529 @@ pub struct ObservationStore {
 }
 
 struct ObservationInner {
-    observation: ServiceObservation,
+    services: Vec<ServiceRuntime>,
     sequence: u64,
-    generation: u64,
-    consecutive_successes: u32,
-    consecutive_failures: u32,
-    last_valid_result_at: Instant,
-    // Ticket 09 owns durable stream storage and replay. Ticket 03 keeps the same
-    // operation/audit seam in memory so runtime and API code do not encode storage.
+    // Ticket 09 owns durable stream storage and replay. Ticket 03 keeps the operation/audit
+    // seam in memory so runtime and API code do not encode a storage schema.
     operations: HashMap<String, ServiceOperation>,
     client_operations: HashMap<String, String>,
     audit_entries: Vec<AuditEntry>,
     recent_envelopes: VecDeque<EventEnvelope>,
+    sender: broadcast::Sender<EventEnvelope>,
+}
+
+struct ServiceRuntime {
+    observation: ServiceObservation,
+    generation: u64,
+    consecutive_successes: u32,
+    consecutive_failures: u32,
+    last_valid_result_at: Instant,
 }
 
 impl ObservationStore {
-    pub fn new(definition: ServiceDefinition) -> Self {
+    pub fn new(definitions: Vec<ServiceDefinition>) -> Self {
         let (sender, _) = broadcast::channel(EVENT_BUFFER_CAPACITY);
-        let observation = ServiceObservation {
-            service_id: definition.service_id,
-            parent_service_id: definition.parent_service_id,
-            lifecycle_state: LifecycleState::Stopped,
-            health_state: HealthState::Unknown,
-            desired_state: DesiredState::Running,
-            gateway_connectivity: None,
-            failure_category: None,
-            instance_kind: None,
-            instance_id: None,
-            health_evidence: None,
-            restart_policy: RestartPolicy {
-                automatic: definition.restart_policy.automatic,
-            },
-            last_transition_at: timestamp(),
-            current_operation_id: None,
-        };
-        Self {
-            inner: Arc::new(Mutex::new(ObservationInner {
-                observation,
-                sequence: 0,
+        let services = definitions
+            .into_iter()
+            .map(|definition| ServiceRuntime {
+                observation: initial_observation(&definition),
                 generation: 0,
                 consecutive_successes: 0,
                 consecutive_failures: 0,
                 last_valid_result_at: Instant::now(),
+            })
+            .collect();
+        Self {
+            inner: Arc::new(Mutex::new(ObservationInner {
+                services,
+                sequence: 0,
                 operations: HashMap::new(),
                 client_operations: HashMap::new(),
                 audit_entries: Vec::new(),
                 recent_envelopes: VecDeque::new(),
+                sender: sender.clone(),
             })),
             sender,
         }
     }
 
-    pub fn begin_start(&self) -> u64 {
+    pub fn begin_start(&self, service_id: ServiceId) -> u64 {
         let mut inner = self.inner.lock().expect("observation store poisoned");
-        inner.generation = inner.generation.wrapping_add(1);
-        let generation = inner.generation;
-        inner.observation.lifecycle_state = LifecycleState::Starting;
-        inner.observation.health_state = HealthState::Unknown;
-        inner.observation.failure_category = None;
-        inner.observation.instance_kind = None;
-        inner.observation.instance_id = None;
-        inner.observation.health_evidence = None;
-        inner.consecutive_successes = 0;
-        inner.consecutive_failures = 0;
-        inner.last_valid_result_at = Instant::now();
+        let Some(index) = inner.index(service_id) else {
+            return 0;
+        };
+        let runtime = &mut inner.services[index];
+        runtime.generation = runtime.generation.wrapping_add(1);
+        let generation = runtime.generation;
+        runtime.observation.lifecycle_state = LifecycleState::Starting;
+        runtime.observation.health_state = HealthState::Unknown;
+        runtime.observation.gateway_connectivity = None;
+        runtime.observation.failure_category = None;
+        runtime.observation.initialization_state = None;
+        runtime.observation.instance_kind = None;
+        runtime.observation.instance_id = None;
+        runtime.observation.health_evidence = None;
+        runtime.consecutive_successes = 0;
+        runtime.consecutive_failures = 0;
+        runtime.last_valid_result_at = Instant::now();
         inner.publish_state_change(
-            &self.sender,
+            index,
             ServiceEventKind::Lifecycle,
             EventSeverity::Info,
-            "Gateway Managed Instance is starting.",
+            &format!("{} is starting.", service_label(service_id)),
         );
         generation
     }
 
-    pub fn mark_running(&self, generation: u64, process_id: u32, instance_id: &str) {
+    pub fn mark_running(
+        &self,
+        service_id: ServiceId,
+        generation: u64,
+        process_id: u32,
+        instance_id: &str,
+    ) {
         let mut inner = self.inner.lock().expect("observation store poisoned");
-        if inner.generation != generation {
+        let Some(index) = inner.current_generation(service_id, generation) else {
             return;
-        }
-        inner.observation.lifecycle_state = LifecycleState::Running;
-        inner.observation.health_state = HealthState::Unknown;
-        inner.observation.failure_category = None;
-        inner.observation.instance_kind = Some(InstanceKind::Managed);
-        inner.observation.instance_id = Some(instance_id.to_string());
-        inner.last_valid_result_at = Instant::now();
+        };
+        let runtime = &mut inner.services[index];
+        runtime.observation.lifecycle_state = LifecycleState::Running;
+        runtime.observation.health_state = HealthState::Unknown;
+        runtime.observation.failure_category = None;
+        runtime.observation.instance_kind = Some(InstanceKind::Managed);
+        runtime.observation.instance_id = Some(instance_id.to_string());
+        runtime.last_valid_result_at = Instant::now();
         inner.publish_state_change(
-            &self.sender,
+            index,
             ServiceEventKind::Lifecycle,
             EventSeverity::Info,
-            &format!("Gateway process {process_id} is running as a Managed Instance."),
+            &format!(
+                "{} process {process_id} is running as a Managed Instance.",
+                service_label(service_id)
+            ),
         );
     }
 
-    pub fn mark_start_succeeded(&self, generation: u64) {
+    pub fn mark_start_succeeded(&self, service_id: ServiceId, generation: u64) {
         let mut inner = self.inner.lock().expect("observation store poisoned");
-        if inner.generation != generation {
+        let Some(index) = inner.current_generation(service_id, generation) else {
             return;
-        }
-        inner.observation.desired_state = DesiredState::Running;
+        };
+        inner.services[index].observation.desired_state = DesiredState::Running;
         inner.publish_state_change(
-            &self.sender,
+            index,
             ServiceEventKind::Lifecycle,
             EventSeverity::Info,
-            "Gateway start succeeded after reaching healthy state.",
+            &format!(
+                "{} start succeeded after reaching healthy state.",
+                service_label(service_id)
+            ),
         );
     }
 
-    pub fn mark_stopping(&self, generation: u64, desired_state: DesiredState) {
+    pub fn mark_stopping(
+        &self,
+        service_id: ServiceId,
+        generation: u64,
+        desired_state: DesiredState,
+    ) {
         let mut inner = self.inner.lock().expect("observation store poisoned");
-        if inner.generation != generation {
+        let Some(index) = inner.current_generation(service_id, generation) else {
             return;
-        }
-        inner.observation.lifecycle_state = LifecycleState::Stopping;
-        inner.observation.health_state = HealthState::Unknown;
-        inner.observation.desired_state = desired_state;
-        inner.observation.failure_category = None;
+        };
+        let runtime = &mut inner.services[index];
+        runtime.observation.lifecycle_state = LifecycleState::Stopping;
+        runtime.observation.health_state = HealthState::Unknown;
+        runtime.observation.desired_state = desired_state;
+        runtime.observation.failure_category = None;
         inner.publish_state_change(
-            &self.sender,
+            index,
             ServiceEventKind::Lifecycle,
             EventSeverity::Info,
-            "Gateway is stopping after graceful shutdown was requested.",
+            &format!(
+                "{} is stopping after graceful shutdown was requested.",
+                service_label(service_id)
+            ),
         );
     }
 
-    pub fn mark_stopped(&self, generation: u64, desired_state: DesiredState, message: &str) {
+    pub fn mark_stopped(
+        &self,
+        service_id: ServiceId,
+        generation: u64,
+        desired_state: DesiredState,
+        message: &str,
+    ) {
         let mut inner = self.inner.lock().expect("observation store poisoned");
-        if inner.generation != generation {
+        let Some(index) = inner.current_generation(service_id, generation) else {
             return;
-        }
-        inner.observation.lifecycle_state = LifecycleState::Stopped;
-        inner.observation.health_state = HealthState::Unknown;
-        inner.observation.desired_state = desired_state;
-        inner.observation.failure_category = None;
-        inner.observation.instance_kind = None;
-        inner.observation.instance_id = None;
-        inner.observation.health_evidence = None;
-        inner.consecutive_successes = 0;
-        inner.consecutive_failures = 0;
+        };
+        let runtime = &mut inner.services[index];
+        runtime.observation.lifecycle_state = LifecycleState::Stopped;
+        runtime.observation.health_state = HealthState::Unknown;
+        runtime.observation.desired_state = desired_state;
+        runtime.observation.failure_category = None;
+        runtime.observation.initialization_state = None;
+        runtime.observation.instance_kind = None;
+        runtime.observation.instance_id = None;
+        runtime.observation.health_evidence = None;
+        runtime.consecutive_successes = 0;
+        runtime.consecutive_failures = 0;
         inner.publish_state_change(
-            &self.sender,
+            index,
             ServiceEventKind::Lifecycle,
             EventSeverity::Info,
             message,
         );
     }
 
-    pub fn mark_stop_timed_out(&self, generation: u64, desired_state: DesiredState) {
+    pub fn mark_stop_timed_out(
+        &self,
+        service_id: ServiceId,
+        generation: u64,
+        desired_state: DesiredState,
+    ) {
         let mut inner = self.inner.lock().expect("observation store poisoned");
-        if inner.generation != generation {
+        let Some(index) = inner.current_generation(service_id, generation) else {
             return;
-        }
-        inner.observation.lifecycle_state = LifecycleState::StopTimedOut;
-        inner.observation.health_state = HealthState::Unknown;
-        inner.observation.desired_state = desired_state;
-        inner.observation.failure_category = Some(FailureCategory::GatewayUnreachable);
+        };
+        let runtime = &mut inner.services[index];
+        runtime.observation.lifecycle_state = LifecycleState::StopTimedOut;
+        runtime.observation.health_state = HealthState::Unknown;
+        runtime.observation.desired_state = desired_state;
+        runtime.observation.failure_category = Some(FailureCategory::GatewayUnreachable);
         inner.publish_state_change(
-            &self.sender,
+            index,
             ServiceEventKind::Lifecycle,
             EventSeverity::Warning,
-            "Gateway did not stop within the graceful shutdown window. Force Stop is required.",
+            &format!(
+                "{} did not stop within the graceful shutdown window. Force Stop is required.",
+                service_label(service_id)
+            ),
         );
     }
 
-    pub fn mark_spawn_failed(&self, generation: u64, message: &str) {
+    pub fn mark_spawn_failed(
+        &self,
+        service_id: ServiceId,
+        generation: u64,
+        message: &str,
+        failure_category: FailureCategory,
+    ) {
         let mut inner = self.inner.lock().expect("observation store poisoned");
-        if inner.generation != generation {
+        let Some(index) = inner.current_generation(service_id, generation) else {
             return;
-        }
-        inner.observation.lifecycle_state = LifecycleState::Failed;
-        inner.observation.health_state = HealthState::Unknown;
-        inner.observation.failure_category = Some(FailureCategory::GatewayUnreachable);
-        inner.observation.instance_kind = None;
-        inner.observation.instance_id = None;
+        };
+        let runtime = &mut inner.services[index];
+        runtime.observation.lifecycle_state = LifecycleState::Failed;
+        runtime.observation.health_state = HealthState::Unknown;
+        runtime.observation.failure_category = Some(failure_category);
+        runtime.observation.instance_kind = None;
+        runtime.observation.instance_id = None;
         inner.publish_state_change(
-            &self.sender,
+            index,
             ServiceEventKind::Process,
             EventSeverity::Error,
             message,
         );
     }
 
-    pub fn process_exited(&self, generation: u64, status: &str) {
+    pub fn process_exited(
+        &self,
+        service_id: ServiceId,
+        generation: u64,
+        status: &str,
+        failure_category: FailureCategory,
+    ) {
         let mut inner = self.inner.lock().expect("observation store poisoned");
-        if inner.generation != generation
-            || inner.observation.lifecycle_state == LifecycleState::Stopped
-        {
+        let Some(index) = inner.current_generation(service_id, generation) else {
+            return;
+        };
+        if inner.services[index].observation.lifecycle_state == LifecycleState::Stopped {
             return;
         }
-        if inner.observation.desired_state == DesiredState::Stopped
+        let runtime = &mut inner.services[index];
+        if runtime.observation.desired_state == DesiredState::Stopped
             && matches!(
-                inner.observation.lifecycle_state,
+                runtime.observation.lifecycle_state,
                 LifecycleState::Stopping | LifecycleState::StopTimedOut
             )
         {
-            inner.observation.lifecycle_state = LifecycleState::Stopped;
-            inner.observation.health_state = HealthState::Unknown;
-            inner.observation.failure_category = None;
-            inner.observation.instance_kind = None;
-            inner.observation.instance_id = None;
+            runtime.observation.lifecycle_state = LifecycleState::Stopped;
+            runtime.observation.health_state = HealthState::Unknown;
+            runtime.observation.failure_category = None;
+            runtime.observation.initialization_state = None;
+            runtime.observation.instance_kind = None;
+            runtime.observation.instance_id = None;
+            runtime.observation.health_evidence = None;
+            runtime.consecutive_successes = 0;
+            runtime.consecutive_failures = 0;
             inner.publish_state_change(
-                &self.sender,
+                index,
                 ServiceEventKind::Process,
                 EventSeverity::Info,
-                &format!("Gateway stopped after the graceful timeout ({status})."),
+                &format!(
+                    "{} stopped after the graceful timeout ({status}).",
+                    service_label(service_id)
+                ),
             );
             return;
         }
-        inner.observation.lifecycle_state = LifecycleState::Failed;
-        inner.observation.health_state = HealthState::Unknown;
-        inner.observation.failure_category = Some(FailureCategory::GatewayUnreachable);
-        inner.observation.instance_kind = None;
-        inner.observation.instance_id = None;
+        runtime.observation.lifecycle_state = LifecycleState::Failed;
+        runtime.observation.health_state = HealthState::Unknown;
+        runtime.observation.failure_category = Some(failure_category);
+        runtime.observation.initialization_state = None;
+        runtime.observation.instance_kind = None;
+        runtime.observation.instance_id = None;
+        runtime.observation.health_evidence = None;
+        runtime.consecutive_successes = 0;
+        runtime.consecutive_failures = 0;
         inner.publish_state_change(
-            &self.sender,
+            index,
             ServiceEventKind::Process,
             EventSeverity::Error,
-            &format!("Gateway process exited unexpectedly ({status})."),
+            &format!(
+                "{} process exited unexpectedly ({status}).",
+                service_label(service_id)
+            ),
         );
     }
 
     pub fn record_probe(
         &self,
+        service_id: ServiceId,
         generation: u64,
         result: HealthProbeResult,
         failure_category: Option<FailureCategory>,
         checked_at: String,
     ) {
         let mut inner = self.inner.lock().expect("observation store poisoned");
-        if inner.generation != generation
-            || inner.observation.lifecycle_state != LifecycleState::Running
-        {
+        let Some(index) = inner.current_generation(service_id, generation) else {
+            return;
+        };
+        if inner.services[index].observation.lifecycle_state != LifecycleState::Running {
             return;
         }
 
-        inner.last_valid_result_at = Instant::now();
+        let runtime = &mut inner.services[index];
+        runtime.last_valid_result_at = Instant::now();
         match result {
             HealthProbeResult::Healthy => {
-                inner.consecutive_successes = inner.consecutive_successes.saturating_add(1);
-                inner.consecutive_failures = 0;
+                runtime.consecutive_successes = runtime.consecutive_successes.saturating_add(1);
+                runtime.consecutive_failures = 0;
             }
             HealthProbeResult::Unhealthy => {
-                inner.consecutive_failures = inner.consecutive_failures.saturating_add(1);
-                inner.consecutive_successes = 0;
-                if inner.observation.health_state == HealthState::Unhealthy
+                runtime.consecutive_failures = runtime.consecutive_failures.saturating_add(1);
+                runtime.consecutive_successes = 0;
+                if runtime.observation.health_state == HealthState::Unhealthy
                     && let Some(category) = failure_category
                 {
-                    inner.observation.failure_category = Some(category);
+                    runtime.observation.failure_category = Some(category);
                 }
             }
         }
-        inner.observation.health_evidence = Some(HealthEvidence {
+        runtime.observation.health_evidence = Some(HealthEvidence {
             result,
             checked_at,
-            consecutive_successes: inner.consecutive_successes,
-            consecutive_failures: inner.consecutive_failures,
+            consecutive_successes: runtime.consecutive_successes,
+            consecutive_failures: runtime.consecutive_failures,
             failure_category,
         });
 
         match result {
             HealthProbeResult::Healthy
-                if inner.consecutive_successes >= 3
-                    && inner.observation.health_state != HealthState::Healthy =>
+                if runtime.consecutive_successes >= 3
+                    && runtime.observation.health_state != HealthState::Healthy =>
             {
-                inner.observation.health_state = HealthState::Healthy;
-                inner.observation.failure_category = None;
+                runtime.observation.health_state = HealthState::Healthy;
+                runtime.observation.failure_category = None;
                 inner.publish_state_change(
-                    &self.sender,
+                    index,
                     ServiceEventKind::Health,
                     EventSeverity::Info,
-                    "Gateway health became healthy after three consecutive successful probes.",
+                    &format!(
+                        "{} health became healthy after three consecutive successful probes.",
+                        service_label(service_id)
+                    ),
                 );
                 return;
             }
             HealthProbeResult::Unhealthy
-                if inner.consecutive_failures >= 3
-                    && inner.observation.health_state != HealthState::Unhealthy =>
+                if runtime.consecutive_failures >= 3
+                    && runtime.observation.health_state != HealthState::Unhealthy =>
             {
-                inner.observation.health_state = HealthState::Unhealthy;
-                inner.observation.failure_category = failure_category;
+                runtime.observation.health_state = HealthState::Unhealthy;
+                runtime.observation.failure_category = failure_category;
                 inner.publish_state_change(
-                    &self.sender,
+                    index,
                     ServiceEventKind::Health,
                     EventSeverity::Warning,
-                    "Gateway health became unhealthy after three consecutive failed probes.",
+                    &format!(
+                        "{} health became unhealthy after three consecutive failed probes.",
+                        service_label(service_id)
+                    ),
                 );
                 return;
             }
             _ => {}
         }
 
-        inner.publish_observation(&self.sender);
+        inner.publish_observation(index);
     }
 
-    pub fn mark_stale(&self, generation: u64, stale_after: std::time::Duration) -> bool {
+    pub fn mark_stale(
+        &self,
+        service_id: ServiceId,
+        generation: u64,
+        stale_after: std::time::Duration,
+    ) -> bool {
         let mut inner = self.inner.lock().expect("observation store poisoned");
-        if inner.generation != generation
-            || inner.observation.lifecycle_state != LifecycleState::Running
-            || inner.observation.health_state == HealthState::Unknown
-            || inner.last_valid_result_at.elapsed() < stale_after
+        let Some(index) = inner.current_generation(service_id, generation) else {
+            return false;
+        };
+        let runtime = &mut inner.services[index];
+        if runtime.observation.lifecycle_state != LifecycleState::Running
+            || runtime.observation.health_state == HealthState::Unknown
+            || runtime.last_valid_result_at.elapsed() < stale_after
         {
             return false;
         }
 
-        inner.observation.health_state = HealthState::Unknown;
-        inner.observation.failure_category = None;
-        inner.consecutive_successes = 0;
-        inner.consecutive_failures = 0;
+        runtime.observation.health_state = HealthState::Unknown;
+        runtime.observation.failure_category = None;
+        runtime.consecutive_successes = 0;
+        runtime.consecutive_failures = 0;
         inner.publish_state_change(
-            &self.sender,
+            index,
             ServiceEventKind::Health,
             EventSeverity::Warning,
-            "Gateway health evidence is stale; health is unknown.",
+            &format!(
+                "{} health evidence is stale; health is unknown.",
+                service_label(service_id)
+            ),
         );
         true
+    }
+
+    pub fn set_gateway_connectivity(
+        &self,
+        service_id: ServiceId,
+        connectivity: GatewayConnectivity,
+    ) {
+        let mut inner = self.inner.lock().expect("observation store poisoned");
+        let Some(index) = inner.index(service_id) else {
+            return;
+        };
+        let runtime = &mut inner.services[index];
+        if runtime.observation.gateway_connectivity == Some(connectivity) {
+            return;
+        }
+        runtime.observation.gateway_connectivity = Some(connectivity);
+        inner.publish_state_change(
+            index,
+            ServiceEventKind::Process,
+            EventSeverity::Info,
+            &format!(
+                "{} Gateway Connectivity changed to {}.",
+                service_label(service_id),
+                connectivity_name(connectivity)
+            ),
+        );
+    }
+
+    pub fn update_app_server(&self, app_server: &AppServerObservation) {
+        let mut inner = self.inner.lock().expect("observation store poisoned");
+        let Some(index) = inner.index(ServiceId::CodexAppServer) else {
+            return;
+        };
+        let runtime = &mut inner.services[index];
+        let (lifecycle_state, health_state) = match app_server.initialization_state {
+            AppServerInitializationState::NotStarted => {
+                (LifecycleState::Stopped, HealthState::Unknown)
+            }
+            AppServerInitializationState::Initializing => {
+                (LifecycleState::Starting, HealthState::Unknown)
+            }
+            AppServerInitializationState::Initialized => {
+                (LifecycleState::Running, HealthState::Healthy)
+            }
+            AppServerInitializationState::Failed => {
+                (LifecycleState::Failed, HealthState::Unhealthy)
+            }
+        };
+        let changed = runtime.observation.lifecycle_state != lifecycle_state
+            || runtime.observation.health_state != health_state
+            || runtime.observation.failure_category != app_server.failure_category
+            || runtime.observation.initialization_state != Some(app_server.initialization_state)
+            || runtime.observation.instance_id != app_server.instance_id;
+        runtime.observation.lifecycle_state = lifecycle_state;
+        runtime.observation.health_state = health_state;
+        runtime.observation.failure_category = app_server.failure_category;
+        runtime.observation.initialization_state = Some(app_server.initialization_state);
+        runtime.observation.instance_kind = (app_server.initialization_state
+            == AppServerInitializationState::Initialized)
+            .then_some(InstanceKind::Managed);
+        runtime.observation.instance_id = app_server.instance_id.clone();
+        runtime.observation.health_evidence = match health_state {
+            HealthState::Healthy => Some(HealthEvidence {
+                result: HealthProbeResult::Healthy,
+                checked_at: app_server.checked_at.clone(),
+                consecutive_successes: 1,
+                consecutive_failures: 0,
+                failure_category: None,
+            }),
+            HealthState::Unhealthy => Some(HealthEvidence {
+                result: HealthProbeResult::Unhealthy,
+                checked_at: app_server.checked_at.clone(),
+                consecutive_successes: 0,
+                consecutive_failures: 1,
+                failure_category: app_server.failure_category,
+            }),
+            HealthState::Unknown => None,
+        };
+        if changed {
+            inner.publish_state_change(
+                index,
+                ServiceEventKind::Process,
+                if health_state == HealthState::Unhealthy {
+                    EventSeverity::Error
+                } else {
+                    EventSeverity::Info
+                },
+                &format!(
+                    "Codex app-server initialization is {}.",
+                    initialization_name(app_server.initialization_state)
+                ),
+            );
+        }
+    }
+
+    pub fn mark_app_server_unavailable(&self, failure_category: FailureCategory, message: &str) {
+        let mut inner = self.inner.lock().expect("observation store poisoned");
+        let Some(index) = inner.index(ServiceId::CodexAppServer) else {
+            return;
+        };
+        let runtime = &mut inner.services[index];
+        let changed = runtime.observation.lifecycle_state != LifecycleState::Unknown
+            || runtime.observation.health_state != HealthState::Unknown
+            || runtime.observation.failure_category != Some(failure_category)
+            || runtime.observation.initialization_state.is_some();
+        if !changed {
+            return;
+        }
+        runtime.observation.lifecycle_state = LifecycleState::Unknown;
+        runtime.observation.health_state = HealthState::Unknown;
+        runtime.observation.failure_category = Some(failure_category);
+        runtime.observation.initialization_state = None;
+        runtime.observation.instance_kind = None;
+        runtime.observation.instance_id = None;
+        runtime.observation.health_evidence = None;
+        inner.publish_state_change(
+            index,
+            ServiceEventKind::Process,
+            EventSeverity::Warning,
+            message,
+        );
     }
 
     pub fn operation_for_client(&self, client_operation_id: &str) -> Option<ServiceOperation> {
@@ -383,12 +593,16 @@ impl ObservationStore {
         inner
             .operations
             .insert(operation.id.clone(), operation.clone());
-        if action != OperationAction::Inspect {
-            inner.observation.current_operation_id = Some(operation.id.clone());
+        if let Some(index) = inner.index(service_id)
+            && action != OperationAction::Inspect
+        {
+            inner.services[index].observation.current_operation_id = Some(operation.id.clone());
         }
-        inner.publish_operation(&self.sender, &operation);
-        if action != OperationAction::Inspect {
-            inner.publish_observation(&self.sender);
+        inner.publish_operation(&operation);
+        if let Some(index) = inner.index(service_id)
+            && action != OperationAction::Inspect
+        {
+            inner.publish_observation(index);
         }
         operation
     }
@@ -401,21 +615,33 @@ impl ObservationStore {
         message: impl Into<String>,
     ) -> Option<ServiceOperation> {
         let mut inner = self.inner.lock().expect("observation store poisoned");
-        let operation = inner.operations.get_mut(operation_id)?;
-        if operation.status.is_terminal() {
-            return Some(operation.clone());
-        }
-        operation.status = status;
-        operation.progress = progress.clamp(0.0, 1.0);
-        operation.message = Some(message.into());
-        operation.updated_at = timestamp();
-        let updated = operation.clone();
-        inner.publish_operation(&self.sender, &updated);
-        if status.is_terminal()
-            && inner.observation.current_operation_id.as_deref() == Some(operation_id)
+        let (updated, service_id, terminal) = {
+            let operation = inner.operations.get_mut(operation_id)?;
+            if operation.status.is_terminal() {
+                return Some(operation.clone());
+            }
+            operation.status = status;
+            operation.progress = progress.clamp(0.0, 1.0);
+            operation.message = Some(message.into());
+            operation.updated_at = timestamp();
+            (
+                operation.clone(),
+                operation.service_id,
+                status.is_terminal(),
+            )
+        };
+        inner.publish_operation(&updated);
+        if terminal
+            && let Some(service_id) = service_id
+            && let Some(index) = inner.index(service_id)
+            && inner.services[index]
+                .observation
+                .current_operation_id
+                .as_deref()
+                == Some(operation_id)
         {
-            inner.observation.current_operation_id = None;
-            inner.publish_observation(&self.sender);
+            inner.services[index].observation.current_operation_id = None;
+            inner.publish_observation(index);
         }
         Some(updated)
     }
@@ -441,7 +667,6 @@ impl ObservationStore {
         };
         inner.audit_entries.push(entry.clone());
         inner.publish(
-            &self.sender,
             EventType::AuditEntry,
             serde_json::to_value(&entry).expect("serialize Audit Entry"),
         );
@@ -455,7 +680,9 @@ impl ObservationStore {
 
     pub fn service(&self, service_id: ServiceId) -> Option<ServiceObservation> {
         let inner = self.inner.lock().expect("observation store poisoned");
-        (inner.observation.service_id == service_id).then(|| inner.observation.clone())
+        inner
+            .index(service_id)
+            .map(|index| inner.services[index].observation.clone())
     }
 
     pub fn subscribe(
@@ -482,85 +709,95 @@ impl ObservationStore {
         (inner.snapshot(), inner.sequence, replay, receiver)
     }
 
-    pub fn is_healthy(&self, generation: u64) -> bool {
+    pub fn is_healthy(&self, service_id: ServiceId, generation: u64) -> bool {
         let inner = self.inner.lock().expect("observation store poisoned");
-        inner.generation == generation && inner.observation.health_state == HealthState::Healthy
+        inner
+            .current_generation(service_id, generation)
+            .is_some_and(|index| {
+                inner.services[index].observation.health_state == HealthState::Healthy
+            })
     }
 
-    pub fn lifecycle_state(&self, generation: u64) -> Option<LifecycleState> {
+    pub fn lifecycle_state(
+        &self,
+        service_id: ServiceId,
+        generation: u64,
+    ) -> Option<LifecycleState> {
         let inner = self.inner.lock().expect("observation store poisoned");
-        (inner.generation == generation).then_some(inner.observation.lifecycle_state)
-    }
-
-    pub fn generation(&self) -> u64 {
-        let inner = self.inner.lock().expect("observation store poisoned");
-        inner.generation
+        inner
+            .current_generation(service_id, generation)
+            .map(|index| inner.services[index].observation.lifecycle_state)
     }
 }
 
 impl ObservationInner {
+    fn index(&self, service_id: ServiceId) -> Option<usize> {
+        self.services
+            .iter()
+            .position(|runtime| runtime.observation.service_id == service_id)
+    }
+
+    fn current_generation(&self, service_id: ServiceId, generation: u64) -> Option<usize> {
+        self.index(service_id)
+            .filter(|index| self.services[*index].generation == generation)
+    }
+
     fn snapshot(&self) -> ServiceTreeSnapshot {
+        let observations = self
+            .services
+            .iter()
+            .map(|runtime| runtime.observation.clone())
+            .collect::<Vec<_>>();
         ServiceTreeSnapshot {
-            summary: stack_summary(&self.observation),
-            services: vec![self.observation.clone()],
+            summary: stack_summary(&observations),
+            services: observations,
         }
     }
 
     fn publish_state_change(
         &mut self,
-        sender: &broadcast::Sender<EventEnvelope>,
+        index: usize,
         kind: ServiceEventKind,
         severity: EventSeverity,
         message: &str,
     ) {
-        self.observation.last_transition_at = timestamp();
-        let event_id = self.sequence + 1;
+        let occurred_at = timestamp();
+        self.services[index].observation.last_transition_at = occurred_at.clone();
         let event = ServiceEvent {
-            event_id,
-            service_id: self.observation.service_id,
+            event_id: self.sequence + 1,
+            service_id: self.services[index].observation.service_id,
             kind,
             severity,
-            occurred_at: self.observation.last_transition_at.clone(),
-            lifecycle_state: self.observation.lifecycle_state,
-            health_state: self.observation.health_state,
-            desired_state: self.observation.desired_state,
-            failure_category: self.observation.failure_category,
+            occurred_at,
+            lifecycle_state: self.services[index].observation.lifecycle_state,
+            health_state: self.services[index].observation.health_state,
+            desired_state: self.services[index].observation.desired_state,
+            failure_category: self.services[index].observation.failure_category,
             message: message.to_string(),
         };
         self.publish(
-            sender,
             EventType::ServiceEvent,
             serde_json::to_value(event).expect("serialize Service Event"),
         );
-        self.publish_observation(sender);
+        self.publish_observation(index);
     }
 
-    fn publish_observation(&mut self, sender: &broadcast::Sender<EventEnvelope>) {
+    fn publish_observation(&mut self, index: usize) {
         self.publish(
-            sender,
             EventType::ServiceObservation,
-            serde_json::to_value(&self.observation).expect("serialize Service Observation"),
+            serde_json::to_value(&self.services[index].observation)
+                .expect("serialize Service Observation"),
         );
     }
 
-    fn publish_operation(
-        &mut self,
-        sender: &broadcast::Sender<EventEnvelope>,
-        operation: &ServiceOperation,
-    ) {
+    fn publish_operation(&mut self, operation: &ServiceOperation) {
         self.publish(
-            sender,
             EventType::Operation,
             serde_json::to_value(operation).expect("serialize Service Operation"),
         );
     }
 
-    fn publish(
-        &mut self,
-        sender: &broadcast::Sender<EventEnvelope>,
-        event_type: EventType,
-        payload: Value,
-    ) {
+    fn publish(&mut self, event_type: EventType, payload: Value) {
         self.sequence = self.sequence.wrapping_add(1);
         let envelope = EventEnvelope {
             protocol_version: PROTOCOL_VERSION.to_string(),
@@ -573,7 +810,7 @@ impl ObservationInner {
         while self.recent_envelopes.len() > RECENT_ENVELOPE_CAPACITY {
             self.recent_envelopes.pop_front();
         }
-        let _ = sender.send(envelope);
+        let _ = self.sender.send(envelope);
     }
 }
 
@@ -586,24 +823,95 @@ impl OperationStatus {
     }
 }
 
-fn stack_summary(observation: &ServiceObservation) -> StackSummary {
-    if observation.desired_state == DesiredState::Stopped
-        && observation.lifecycle_state == LifecycleState::Stopped
-    {
+fn initial_observation(definition: &ServiceDefinition) -> ServiceObservation {
+    ServiceObservation {
+        service_id: definition.service_id,
+        parent_service_id: definition.parent_service_id,
+        lifecycle_state: LifecycleState::Stopped,
+        health_state: HealthState::Unknown,
+        desired_state: DesiredState::Running,
+        gateway_connectivity: None,
+        failure_category: None,
+        initialization_state: None,
+        instance_kind: None,
+        instance_id: None,
+        health_evidence: None,
+        restart_policy: definition.restart_policy.clone(),
+        last_transition_at: timestamp(),
+        current_operation_id: None,
+    }
+}
+
+fn stack_summary(observations: &[ServiceObservation]) -> StackSummary {
+    let roots = observations
+        .iter()
+        .filter(|service| service.parent_service_id.is_none())
+        .collect::<Vec<_>>();
+    if roots.is_empty() {
+        return StackSummary::Unknown;
+    }
+    if roots.iter().all(|service| {
+        service.desired_state == DesiredState::Stopped
+            && service.lifecycle_state == LifecycleState::Stopped
+    }) {
         return StackSummary::Stopped;
     }
-    if observation.lifecycle_state == LifecycleState::Failed
-        || observation.lifecycle_state == LifecycleState::StopTimedOut
-        || observation.health_state == HealthState::Unhealthy
-    {
+    if roots.iter().any(|service| {
+        service.lifecycle_state == LifecycleState::Failed
+            || service.health_state == HealthState::Unhealthy
+    }) {
         return StackSummary::Unhealthy;
     }
-    if observation.lifecycle_state == LifecycleState::Running
-        && observation.health_state == HealthState::Healthy
-    {
+
+    let roots_healthy = roots.iter().all(|service| {
+        service.lifecycle_state == LifecycleState::Running
+            && service.health_state == HealthState::Healthy
+    });
+    if !roots_healthy {
+        return StackSummary::Unknown;
+    }
+
+    let all_services_healthy = observations.iter().all(|service| {
+        service.lifecycle_state == LifecycleState::Running
+            && service.health_state == HealthState::Healthy
+    });
+    let connectivity_healthy = roots.iter().all(|service| {
+        matches!(
+            service.gateway_connectivity,
+            None | Some(GatewayConnectivity::Connected)
+        )
+    });
+    if all_services_healthy && connectivity_healthy {
         return StackSummary::Healthy;
     }
-    StackSummary::Unknown
+
+    // Healthy root processes with an impaired nested service or dependency are degraded.
+    StackSummary::Degraded
+}
+
+fn service_label(service_id: ServiceId) -> &'static str {
+    match service_id {
+        ServiceId::Gateway => "Gateway",
+        ServiceId::HostAgent => "Host Agent",
+        ServiceId::CodexAppServer => "Codex app-server",
+    }
+}
+
+fn connectivity_name(connectivity: GatewayConnectivity) -> &'static str {
+    match connectivity {
+        GatewayConnectivity::Connected => "connected",
+        GatewayConnectivity::Disconnected => "disconnected",
+        GatewayConnectivity::Unknown => "unknown",
+    }
+}
+
+fn initialization_name(state: AppServerInitializationState) -> &'static str {
+    match state {
+        AppServerInitializationState::NotStarted => "not-started",
+        AppServerInitializationState::Initializing => "initializing",
+        AppServerInitializationState::Initialized => "initialized",
+        AppServerInitializationState::Failed => "failed",
+    }
 }
 
 fn timestamp() -> String {

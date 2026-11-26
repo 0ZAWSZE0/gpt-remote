@@ -1,9 +1,18 @@
 mod app_server;
+mod app_server_manager;
 mod config;
+mod connectivity;
 mod gateway;
+mod management;
 mod state;
 
+#[allow(dead_code)]
+#[path = "../../../packages/operations-protocol/generated/rust/operations_contract.rs"]
+mod operations_contract;
+
 use anyhow::Result;
+use app_server_manager::AppServerManager;
+use connectivity::GatewayConnectivityState;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use tracing::{error, info};
@@ -34,10 +43,36 @@ async fn main() -> Result<()> {
         "starting GPT Remote Host Agent"
     );
 
-    let app_server = app_server::AppServer::start(&config.codex_command).await?;
-    if let Err(error) = gateway::run(config, identity, app_server).await {
-        error!(%error, "Host Agent stopped");
-        return Err(error);
+    let connectivity = GatewayConnectivityState::default();
+    let app_server = AppServerManager::start(config.codex_command.clone());
+    let gateway_config = config.clone();
+    let gateway_identity = Arc::clone(&identity);
+    let gateway_app_server = Arc::clone(&app_server);
+    let gateway_connectivity = connectivity.clone();
+    let gateway_task = tokio::spawn(async move {
+        if let Err(error) = gateway::run(
+            gateway_config,
+            gateway_identity,
+            gateway_app_server,
+            gateway_connectivity,
+        )
+        .await
+        {
+            error!(%error, "Gateway connection loop stopped");
+        }
+    });
+
+    if let Some(management) = config.management.clone() {
+        let state = management::ManagementState::new(
+            config.instance_id.clone(),
+            env!("CARGO_PKG_VERSION").to_string(),
+            connectivity,
+            app_server,
+        );
+        management::run(management, state).await?;
+    } else {
+        let _ = gateway_task.await;
     }
+
     Ok(())
 }
