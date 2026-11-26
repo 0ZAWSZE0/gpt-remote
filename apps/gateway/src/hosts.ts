@@ -533,6 +533,7 @@ export class HostRegistry {
           capabilitiesJson: JSON.stringify(message.capabilities),
           lastSeenAt: now(),
         }).where(eq(hosts.id, message.hostId)).run();
+        this.invalidateActiveHostForIncompatibility(message.hostId, socket);
         send(socket, { type: "error", code: "incompatible", message: `Host is missing required capabilities: ${missing.join(", ")}` });
         socket.close(1008, "incompatible host");
         this.broadcastHosts();
@@ -850,11 +851,19 @@ export class HostRegistry {
     }
   }
 
-  private markHostOffline(hostId: string): void {
+  private invalidateActiveHostForIncompatibility(hostId: string, rejectingSocket: WebSocket): void {
+    const active = this.hostConnections.get(hostId);
+    if (!active) return;
+    active.authenticated = false;
+    this.markHostOffline(hostId, "incompatible");
+    if (active.socket !== rejectingSocket) active.socket.close(1008, "incompatible host");
+  }
+
+  private markHostOffline(hostId: string, status: "offline" | "incompatible" = "offline"): void {
     const connection = this.hostConnections.get(hostId);
     if (!connection) return;
     this.hostConnections.delete(hostId);
-    this.db.update(hosts).set({ status: "offline", lastSeenAt: now() }).where(eq(hosts.id, hostId)).run();
+    this.db.update(hosts).set({ status, lastSeenAt: now() }).where(eq(hosts.id, hostId)).run();
     for (const pending of connection.pendingRpc.values()) {
       const browser = this.getBrowser(pending.browserConnectionId);
       if (browser) {

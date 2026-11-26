@@ -55,6 +55,68 @@ async function waitFor(
   throw new Error(`Timed out waiting for socket message. Received: ${JSON.stringify(socket.sent)}`);
 }
 
+interface HostIdentity {
+  secretKey: Uint8Array;
+  publicKey: string;
+}
+
+function createHostIdentity(seed: number): HostIdentity {
+  const secretKey = new Uint8Array(Array.from({ length: 32 }, (_, index) => seed + index));
+  return { secretKey, publicKey: Buffer.from(ed.getPublicKey(secretKey)).toString("base64url") };
+}
+
+async function enrollAndAuthenticateHost(
+  socket: FakeSocket,
+  options: { hostId: string; code: string; identity: HostIdentity; capabilities?: string[] },
+): Promise<void> {
+  sendJson(socket, {
+    type: "enroll.begin",
+    hostId: options.hostId,
+    name: "Test Host",
+    codeHash: enrollmentCodeHash(options.code),
+    publicKey: options.identity.publicKey,
+    agentVersion: "0.1.0-test",
+    platform: "windows",
+    capabilities: options.capabilities ?? [...REQUIRED_HOST_CAPABILITIES],
+  });
+  await waitFor(socket, (message) => message.type === "enroll.pending");
+  registry.approveEnrollment(options.code);
+  const challenge = await waitFor(
+    socket,
+    (message) => message.type === "challenge" && message.purpose === "enrollment",
+  );
+  const signature = await ed.signAsync(
+    new TextEncoder().encode(String(challenge.nonce)),
+    options.identity.secretKey,
+  );
+  sendJson(socket, { type: "auth.signature", signature: Buffer.from(signature).toString("base64url") });
+  await waitFor(socket, (message) => message.type === "auth.ok");
+}
+
+async function authenticateEnrolledHost(
+  socket: FakeSocket,
+  options: { hostId: string; identity: HostIdentity; capabilities?: string[] },
+): Promise<void> {
+  sendJson(socket, {
+    type: "host.hello",
+    hostId: options.hostId,
+    publicKey: options.identity.publicKey,
+    agentVersion: "0.1.0-test",
+    platform: "windows",
+    capabilities: options.capabilities ?? [...REQUIRED_HOST_CAPABILITIES],
+  });
+  const challenge = await waitFor(
+    socket,
+    (message) => message.type === "challenge" && message.purpose === "session",
+  );
+  const signature = await ed.signAsync(
+    new TextEncoder().encode(String(challenge.nonce)),
+    options.identity.secretKey,
+  );
+  sendJson(socket, { type: "auth.signature", signature: Buffer.from(signature).toString("base64url") });
+  await waitFor(socket, (message) => message.type === "auth.ok");
+}
+
 let directory: string;
 let database: DatabaseContext;
 let registry: HostRegistry;
@@ -87,6 +149,124 @@ describe("Host capability gate", () => {
 });
 
 describe("HostRegistry relay", () => {
+  it("rejects an incompatible Host enrollment and leaves it ineligible for execution", async () => {
+    const hostId = "host-incompatible";
+    const identity = createHostIdentity(1);
+    const hostSocket = new FakeSocket();
+    registry.acceptHost(asWebSocket(hostSocket));
+    sendJson(hostSocket, {
+      type: "enroll.begin",
+      hostId,
+      name: "Incomplete Host",
+      codeHash: enrollmentCodeHash("INCO-MPAT"),
+      publicKey: identity.publicKey,
+      agentVersion: "0.1.0-test",
+      platform: "windows",
+      capabilities: REQUIRED_HOST_CAPABILITIES.slice(0, -1),
+    });
+
+    const rejection = await waitFor(hostSocket, (message) => message.type === "error");
+    expect(rejection.code).toBe("incompatible");
+    expect(hostSocket.closed?.code).toBe(1008);
+    expect(hostSocket.messages("enroll.pending")).toHaveLength(0);
+    expect(registry.listHostSummaries()).toMatchObject([{ id: hostId, status: "incompatible" }]);
+
+    const browser = new FakeSocket();
+    registry.registerBrowser(asWebSocket(browser), "session-one", "Desktop browser");
+    await waitFor(browser, (message) => message.type === "ready");
+    sendJson(browser, { type: "subscribe", hostId });
+    sendJson(browser, { type: "rpc", id: "rpc-incompatible", hostId, method: "model/list", params: {} });
+    const denied = await waitFor(
+      browser,
+      (message) => message.type === "rpc.response" && message.id === "rpc-incompatible",
+    );
+    expect(denied.error).toMatchObject({ code: -32001 });
+    expect(hostSocket.messages("rpc.request")).toHaveLength(0);
+  });
+
+  it("marks an enrolled Host incompatible and stops execution when a reconnect lacks required capabilities", async () => {
+    const hostId = "host-downgrade";
+    const identity = createHostIdentity(1);
+    const hostSocket = new FakeSocket();
+    registry.acceptHost(asWebSocket(hostSocket));
+    await enrollAndAuthenticateHost(hostSocket, { hostId, code: "DOWN-GRAD", identity });
+
+    const browser = new FakeSocket();
+    registry.registerBrowser(asWebSocket(browser), "session-one", "Desktop browser");
+    await waitFor(browser, (message) => message.type === "ready");
+    sendJson(browser, { type: "subscribe", hostId });
+
+    const downgradedSocket = new FakeSocket();
+    registry.acceptHost(asWebSocket(downgradedSocket));
+    sendJson(downgradedSocket, {
+      type: "host.hello",
+      hostId,
+      publicKey: identity.publicKey,
+      agentVersion: "0.1.0-test",
+      platform: "windows",
+      capabilities: REQUIRED_HOST_CAPABILITIES.slice(0, -1),
+    });
+
+    const rejection = await waitFor(downgradedSocket, (message) => message.type === "error");
+    expect(rejection.code).toBe("incompatible");
+    expect(downgradedSocket.closed?.code).toBe(1008);
+    expect(hostSocket.closed?.code).toBe(1008);
+    expect(registry.listHostSummaries()).toMatchObject([{ id: hostId, status: "incompatible" }]);
+
+    sendJson(browser, { type: "rpc", id: "rpc-after-downgrade", hostId, method: "model/list", params: {} });
+    const denied = await waitFor(
+      browser,
+      (message) => message.type === "rpc.response" && message.id === "rpc-after-downgrade",
+    );
+    expect(denied.error).toMatchObject({ code: -32001 });
+    expect(hostSocket.messages("rpc.request")).toHaveLength(0);
+  });
+
+  it("rejects a replayed enrollment without replacing the enrolled Host public key", async () => {
+    const hostId = "host-replay";
+    const originalIdentity = createHostIdentity(1);
+    const rogueIdentity = createHostIdentity(101);
+    const hostSocket = new FakeSocket();
+    registry.acceptHost(asWebSocket(hostSocket));
+    await enrollAndAuthenticateHost(hostSocket, { hostId, code: "REPL-AY01", identity: originalIdentity });
+    hostSocket.close();
+
+    const replaySocket = new FakeSocket();
+    registry.acceptHost(asWebSocket(replaySocket));
+    sendJson(replaySocket, {
+      type: "enroll.begin",
+      hostId,
+      name: "Replacement Host",
+      codeHash: enrollmentCodeHash("ROGUE-001"),
+      publicKey: rogueIdentity.publicKey,
+      agentVersion: "0.1.0-test",
+      platform: "windows",
+      capabilities: REQUIRED_HOST_CAPABILITIES.slice(0, -1),
+    });
+    const replay = await waitFor(replaySocket, (message) => message.type === "error");
+    expect(replay.code).toBe("already_enrolled");
+    expect(replaySocket.messages("enroll.pending")).toHaveLength(0);
+
+    const reconnectSocket = new FakeSocket();
+    registry.acceptHost(asWebSocket(reconnectSocket));
+    await authenticateEnrolledHost(reconnectSocket, { hostId, identity: originalIdentity });
+    expect(registry.listHostSummaries()).toMatchObject([{ id: hostId, status: "online" }]);
+
+    const rogueSocket = new FakeSocket();
+    registry.acceptHost(asWebSocket(rogueSocket));
+    sendJson(rogueSocket, {
+      type: "host.hello",
+      hostId,
+      publicKey: rogueIdentity.publicKey,
+      agentVersion: "0.1.0-test",
+      platform: "windows",
+      capabilities: [...REQUIRED_HOST_CAPABILITIES],
+    });
+    const unknown = await waitFor(rogueSocket, (message) => message.type === "error");
+    expect(unknown.code).toBe("host_unknown");
+    expect(rogueSocket.messages("challenge")).toHaveLength(0);
+  });
+
   it("enrolls an Ed25519 Host, enforces a single Driver lease, and relays approvals", async () => {
     const hostId = "host-test-1";
     const code = "ABCD-EFGH";
