@@ -1,122 +1,251 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./fixtures";
+import { requireGoldenBaseline } from "./goldens";
 
-const password = process.env.GPT_REMOTE_E2E_PASSWORD;
-const seededThreadId = process.env.GPT_REMOTE_E2E_THREAD_ID;
+test("renders the fixed Owner, Host, and Thread without live credentials", async ({
+  page,
+  hermetic,
+}) => {
+  await page.goto(`/thread/${hermetic.fixture.thread.id}`);
 
-async function signIn(page: Page): Promise<void> {
-  await page.goto("/login");
-  await page.getByRole("textbox", { name: "Password" }).fill(password ?? "");
-  await page.getByRole("button", { name: "Sign in" }).click();
-  await page.waitForURL("/");
-  await expect(page.locator(".connection-pill.connected")).toBeVisible();
-}
+  await expect(page.locator(".thread-title")).toHaveText(
+    "Hermetic release fixture"
+  );
+  await expect(page.locator(".host-picker-copy strong")).toHaveText(
+    "Fixture Codex Host"
+  );
+  const browserNow = await page.evaluate(() => Date.now());
+  expect(browserNow).toBeGreaterThanOrEqual(hermetic.fixture.now);
+  expect(browserNow).toBeLessThan(hermetic.fixture.now + 60_000);
+  await expect(page.locator(".thread-row-time").nth(0)).toHaveText("3m");
+  await expect(page.locator(".thread-row-time").nth(1)).toHaveText("2h");
+  await expect(page.locator(".assistant-message").first()).toContainText(
+    "The Web Control Plane is rendering from a deterministic fixture."
+  );
+  expect(hermetic.controlPlane.connectionCount()).toBe(1);
+});
+test("desktop dark Thread remains visually stable at 1440x900", async ({
+  page,
+  hermetic,
+}) => {
+  const baseline = "thread-desktop-dark-1440x900.png";
+  requireGoldenBaseline(baseline);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/thread/${hermetic.fixture.thread.id}`);
+  await expect(page.locator(".thread-title")).toHaveText(
+    "Hermetic release fixture"
+  );
+  await expect(page.locator(".thread-row-title")).toHaveCount(2);
+  await expect(page.locator(".assistant-message").first()).toContainText(
+    "The Web Control Plane is rendering from a deterministic fixture."
+  );
 
-async function openSeededThread(page: Page): Promise<void> {
-  if (!seededThreadId) throw new Error("GPT_REMOTE_E2E_THREAD_ID is required");
-  await page.goto(`/thread/${encodeURIComponent(seededThreadId)}`);
-  await expect(page.locator(".thread-title")).toBeVisible();
+  await page.getByRole("button", { name: "Toggle activity panel" }).click();
+  await expect(page.getByRole("tab", { name: "Changes" })).toBeVisible();
+  await expect(page.locator(".activity-item").first()).toContainText(
+    "playwright.config.ts"
+  );
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+
+  await expect(page).toHaveScreenshot(baseline, { fullPage: false });
+});
+test("desktop light Thread remains visually stable at 1440x900", async ({
+  page,
+  hermetic,
+}) => {
+  const baseline = "thread-desktop-light-1440x900.png";
+  requireGoldenBaseline(baseline);
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/thread/${hermetic.fixture.thread.id}`);
+  await expect(page.locator(".thread-title")).toHaveText(
+    "Hermetic release fixture"
+  );
+  await expect(page.locator(".thread-row-title")).toHaveCount(2);
+  await expect(page.locator(".assistant-message").first()).toContainText(
+    "The Web Control Plane is rendering from a deterministic fixture."
+  );
+  await expect(
+    page.getByRole("button", { name: "Toggle activity panel" })
+  ).toBeVisible();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+
+  await expect(page).toHaveScreenshot(baseline, { fullPage: false });
+});
+test("phone Thread at 390x844 exercises the drawer, settings, and Activity", async ({
+  page,
+  hermetic,
+}) => {
+  const baseline = "thread-phone-dark-390x844.png";
+  requireGoldenBaseline(baseline);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/thread/${hermetic.fixture.thread.id}`);
+  await expect(page.locator(".thread-title")).toHaveText(
+    "Hermetic release fixture"
+  );
+  await expect(page.locator(".composer")).toBeVisible();
+  await expect(page.locator(".thread-row-title")).toHaveCount(2);
+  await expect(page.locator(".sidebar")).not.toHaveClass(/open/);
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await expect(page).toHaveScreenshot(baseline, { fullPage: false });
+
+  await page
+    .locator(".view-topbar")
+    .getByRole("button", { name: "Open navigation" })
+    .click();
+  await expect(page.locator(".sidebar")).toHaveClass(/open/);
+  await expect(page.getByPlaceholder("Search threads")).toBeVisible();
+  await page.getByPlaceholder("Search threads").fill("Hermetic");
+  await expect(page.locator(".thread-row-title")).toHaveText(
+    "Hermetic release fixture"
+  );
+  await page.getByPlaceholder("Search threads").fill("");
+  await expect(page.locator(".thread-row-title")).toHaveCount(2);
+  await page.getByRole("button", { name: /Navigation fixture/ }).click();
+  await expect(page).toHaveURL(/\/thread\/thread-fixture-navigation$/);
+  await expect(page.locator(".thread-title")).toHaveText("Navigation fixture");
+  await expect(page.locator(".assistant-message").last()).toContainText(
+    "This fixed Thread proves drawer navigation without contacting a Codex Host."
+  );
+  await page
+    .locator(".view-topbar")
+    .getByRole("button", { name: "Open navigation" })
+    .click();
+  await page.getByRole("button", { name: /Hermetic release fixture/ }).click();
+  await expect(page).toHaveURL(/\/thread\/thread-fixture-001$/);
+  await expect(page.locator(".thread-title")).toHaveText(
+    "Hermetic release fixture"
+  );
+  await expect(page.locator(".sidebar")).not.toHaveClass(/open/);
+
+  await page.locator(".model-pill").click();
+  await expect(page.locator(".settings-popover")).toBeVisible();
+  await expect(page.locator(".settings-popover")).toContainText("Run settings");
+  await page.getByRole("button", { name: "Close settings" }).click();
+  await expect(page.locator(".settings-popover")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Toggle activity panel" }).click();
+  await expect(page.locator(".activity-panel")).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Changes" })).toHaveAttribute(
+    "aria-selected",
+    "true"
+  );
+  await expect(page.locator(".activity-panel")).toContainText(
+    "playwright.config.ts"
+  );
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  await expect(page.locator(".activity-panel")).toContainText("pnpm test:e2e");
+  await page.getByRole("tab", { name: "Tests" }).click();
+  await expect(page.locator(".activity-panel")).toContainText("pnpm test:e2e");
+  await page.getByRole("tab", { name: "Artifacts" }).click();
+  await expect(page.locator(".activity-panel")).toContainText(
+    "thread-desktop-dark-1440x900.png"
+  );
+  await page.getByRole("button", { name: "Close activity panel" }).click();
+  await expect(page.locator(".activity-panel")).toHaveCount(0);
+});
+test("streamed output and the completion notification are rendered from fixture events", async ({
+  page,
+  hermetic,
+}) => {
+  await page.goto(`/thread/${hermetic.fixture.thread.id}`);
+  const composer = page.getByRole("textbox", { name: "Message Codex" });
+  await composer.fill("Stream the fixture response.");
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(page.locator(".typing-row")).toBeVisible();
+
+  hermetic.controlPlane.emitAgentDelta("Release fixture ");
+  hermetic.controlPlane.emitAgentDelta("streamed deterministically.");
+  await expect(page.locator(".assistant-message").last()).toContainText(
+    "Release fixture streamed deterministically."
+  );
+
+  hermetic.controlPlane.completeTurn();
+  await expect(
+    page.getByText("Codex finished a turn.", { exact: true })
+  ).toBeVisible();
+  await expect(page.locator(".typing-row")).toHaveCount(0);
+});
+test("approval presentation is backed by fixed fixture requests", async ({
+  page,
+  hermetic,
+}) => {
+  await page.goto(`/thread/${hermetic.fixture.thread.id}`);
   await expect(page.locator(".assistant-message").first()).toBeVisible();
-}
+  hermetic.controlPlane.requestApproval();
 
-function collectBrowserErrors(page: Page): string[] {
-  const errors: string[] = [];
-  page.on("console", (message) => {
-    if (message.type() === "error" || message.type() === "warning") {
-      errors.push(`console.${message.type()}: ${message.text()}`);
-    }
+  await expect(
+    page
+      .getByRole("status")
+      .filter({ hasText: "Codex is waiting for your approval." })
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Command approval" })
+  ).toBeVisible();
+  await expect(page.locator(".approval-card")).toContainText("pnpm test:e2e");
+  await expect(page.locator(".approval-card")).toContainText(
+    "Verify the hermetic browser suite."
+  );
+
+  await page.getByRole("button", { name: "Approve once" }).click();
+  await expect
+    .poll(() => hermetic.controlPlane.approvalResponses().length)
+    .toBe(1);
+  expect(hermetic.controlPlane.approvalResponses()[0]).toEqual({
+    id: "approval-fixture-001",
+    result: { decision: "accept" },
   });
-  page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
-  page.on("response", (response) => {
-    if (response.status() >= 400) errors.push(`http.${response.status()}: ${response.url()}`);
+  await expect(page.locator(".approval-card")).toHaveCount(0);
+});
+test("login and setup forms are password-manager compatible without browser warnings", async ({
+  page,
+  hermetic,
+}) => {
+  hermetic.controlPlane.setAuthState({
+    authenticated: false,
+    configured: true,
   });
-  return errors;
-}
+  await page.goto("/login");
+  await expect(
+    page.getByRole("heading", { name: "Welcome back" })
+  ).toBeVisible();
+  const loginForm = page.locator("form");
+  await expect(loginForm.locator('input[name="username"]')).toHaveAttribute(
+    "autocomplete",
+    "username"
+  );
+  const loginPassword = loginForm.locator('input[type="password"]');
+  await expect(loginPassword).toHaveCount(1);
+  await expect(loginPassword).toHaveAttribute(
+    "autocomplete",
+    "current-password"
+  );
+  await expect(page.getByRole("button", { name: "Sign in" })).toBeEnabled();
 
-test.describe("real Web Control Plane", () => {
-  test.skip(!password, "GPT_REMOTE_E2E_PASSWORD is required for real Gateway authentication");
-
-  test("desktop Thread remains visually stable and free of browser errors", async ({ page }) => {
-    const errors = collectBrowserErrors(page);
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await signIn(page);
-    await openSeededThread(page);
-    await expect(page.locator(".thread-row").first()).toBeVisible();
-    await page.getByRole("textbox", { name: "Search threads" }).fill(process.env.GPT_REMOTE_E2E_THREAD_SEARCH ?? "hello from remote");
-    await expect(page.locator(".thread-row-title", { hasText: process.env.GPT_REMOTE_E2E_THREAD_SEARCH ?? "hello from remote" })).toBeVisible();
-    await page.addStyleTag({ content: ".thread-row-time { visibility: hidden; }" });
-    await page.getByRole("button", { name: "Toggle activity panel" }).click();
-    await expect(page.getByRole("tab", { name: "Changes" })).toBeVisible();
-    await expect(page.locator(".activity-panel")).toBeVisible();
-    await page.waitForTimeout(300);
-    await expect(page).toHaveScreenshot("thread-desktop-dark-1440x900.png");
-    expect(errors).toEqual([]);
+  hermetic.controlPlane.setAuthState({
+    authenticated: false,
+    configured: false,
   });
-
-  test("system light theme follows the OS preference", async ({ page }) => {
-    await page.emulateMedia({ colorScheme: "light" });
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await signIn(page);
-    await openSeededThread(page);
-    await expect(page.locator(".thread-row").first()).toBeVisible();
-    const search = process.env.GPT_REMOTE_E2E_THREAD_SEARCH ?? "hello from remote";
-    await page.getByRole("textbox", { name: "Search threads" }).fill(search);
-    await expect(page.locator(".thread-row-title", { hasText: search })).toBeVisible();
-    await page.addStyleTag({ content: ".thread-row-time { visibility: hidden; }" });
-    await expect(page.getByRole("button", { name: "Toggle activity panel" })).toBeVisible();
-    await page.waitForTimeout(300);
-    await expect(page).toHaveScreenshot("thread-desktop-light-1440x900.png");
-  });
-  test("phone Thread uses the single-column layout, drawer, and bottom sheets", async ({ page }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
-    await signIn(page);
-    await openSeededThread(page);
-    await expect(page.locator(".sidebar")).not.toHaveClass(/open/);
-    await expect(page.locator(".composer")).toBeVisible();
-    await page.waitForTimeout(300);
-    await expect(page).toHaveScreenshot("thread-phone-dark-390x844.png");
-
-    await page.locator(".view-topbar").getByRole("button", { name: "Open navigation" }).click();
-    await expect(page.locator(".sidebar")).toBeVisible();
-    await page.getByRole("button", { name: "Close navigation" }).click();
-    await expect(page.locator(".sidebar")).not.toHaveClass(/open/);
-
-    await page.getByRole("button", { name: /deepseek-flash|Model/i }).click();
-    await expect(page.locator(".settings-popover")).toBeVisible();
-    await page.getByRole("button", { name: "Close settings" }).click();
-    await expect(page.locator(".settings-popover")).not.toBeVisible();
-
-    await page.addStyleTag({ content: ".thread-row-time { visibility: hidden; }" });
-    await page.getByRole("button", { name: "Toggle activity panel" }).click();
-    await expect(page.getByRole("tab", { name: "Changes" })).toBeVisible();
-    await page.getByRole("button", { name: "Close activity panel" }).click();
-    await expect(page.locator(".activity-panel")).not.toBeVisible();
-  });
-
-  test("login page has no failed requests or form warnings", async ({ page }) => {
-    const errors = collectBrowserErrors(page);
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto("/login");
-    await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
-    const rootResponse = await page.request.get("/");
-    expect(rootResponse.status()).toBe(200);
-    expect(await rootResponse.text()).toContain("GPT Remote");
-    await page.waitForTimeout(300);
-    expect(errors).toEqual([]);
-  });
-
-  test("a prompt reaches a real Codex Host and streams a response", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await signIn(page);
-    const projectSelect = page.getByRole("combobox").first();
-    await expect(projectSelect).toBeVisible();
-    await projectSelect.selectOption({ label: "gpt-remote" });
-    const marker = `remote-e2e-${Date.now()}`;
-    await page.getByRole("textbox", { name: "Message Codex" }).fill(`Reply with exactly: ${marker}`);
-    await page.getByRole("button", { name: "Send message" }).click();
-    await page.waitForURL(/\/thread\//, { timeout: 120_000 });
-    await expect(page.locator(".user-message").last()).toContainText(marker);
-    const completionToast = page.getByText("Codex finished a turn.").waitFor({ state: "visible", timeout: 120_000 });
-    await expect(page.locator(".assistant-message").last()).toContainText(marker, { timeout: 120_000 });
-    await completionToast;
-  });
+  await page.goto("/setup?token=fixture-token");
+  await expect(
+    page.getByRole("heading", { name: "Set the owner password" })
+  ).toBeVisible();
+  const setupForm = page.locator("form");
+  await expect(setupForm.locator('input[name="username"]')).toHaveAttribute(
+    "autocomplete",
+    "username"
+  );
+  const setupPasswords = setupForm.locator('input[type="password"]');
+  await expect(setupPasswords).toHaveCount(2);
+  await expect(setupPasswords.nth(0)).toHaveAttribute(
+    "autocomplete",
+    "new-password"
+  );
+  await expect(setupPasswords.nth(1)).toHaveAttribute(
+    "autocomplete",
+    "new-password"
+  );
+  await expect(
+    page.getByRole("button", { name: "Create Gateway" })
+  ).toBeEnabled();
 });

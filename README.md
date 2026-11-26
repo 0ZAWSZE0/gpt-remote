@@ -124,17 +124,17 @@ pnpm reset-password
 
 ## 配置
 
-| 变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `GPT_REMOTE_HOST` | `0.0.0.0` | Gateway 监听地址 |
-| `GPT_REMOTE_PORT` | `8787` | Gateway 端口 |
-| `GPT_REMOTE_DATA_DIR` | `apps/gateway/data` | Gateway SQLite 与会话数据目录 |
-| `GPT_REMOTE_WEB_DIST` | `apps/web/dist` | 已构建 Web 资源目录 |
-| `GPT_REMOTE_SESSION_DAYS` | `30` | 滑动会话有效期 |
-| `GPT_REMOTE_GATEWAY_URL` | `ws://127.0.0.1:8787/ws/host` | Host Agent 连接的 Gateway WebSocket |
-| `GPT_REMOTE_AGENT_DATA_DIR` | 系统本地应用数据目录 | Host 身份、密钥和入网状态 |
-| `GPT_REMOTE_HOST_NAME` | 系统主机名 | Web 中显示的 Host 名称 |
-| `GPT_REMOTE_CODEX_PATH` | `codex` | Codex CLI 可执行文件路径 |
+| 变量                        | 默认值                        | 说明                                |
+| --------------------------- | ----------------------------- | ----------------------------------- |
+| `GPT_REMOTE_HOST`           | `0.0.0.0`                     | Gateway 监听地址                    |
+| `GPT_REMOTE_PORT`           | `8787`                        | Gateway 端口                        |
+| `GPT_REMOTE_DATA_DIR`       | `apps/gateway/data`           | Gateway SQLite 与会话数据目录       |
+| `GPT_REMOTE_WEB_DIST`       | `apps/web/dist`               | 已构建 Web 资源目录                 |
+| `GPT_REMOTE_SESSION_DAYS`   | `30`                          | 滑动会话有效期                      |
+| `GPT_REMOTE_GATEWAY_URL`    | `ws://127.0.0.1:8787/ws/host` | Host Agent 连接的 Gateway WebSocket |
+| `GPT_REMOTE_AGENT_DATA_DIR` | 系统本地应用数据目录          | Host 身份、密钥和入网状态           |
+| `GPT_REMOTE_HOST_NAME`      | 系统主机名                    | Web 中显示的 Host 名称              |
+| `GPT_REMOTE_CODEX_PATH`     | `codex`                       | Codex CLI 可执行文件路径            |
 
 Host 身份文件包含 Ed25519 私钥。迁移或备份 Host 时必须保护 `GPT_REMOTE_AGENT_DATA_DIR`。
 
@@ -155,30 +155,28 @@ pnpm test
 - 审批请求转发和 Web 审批结果映射。
 - Timeline 增量合并与 Composer 行为。
 
-真实 Chromium E2E 需要运行中的 Gateway、在线 Host 和一个已加载内容的 Thread：
+Hermetic Chromium E2E 会先构建 Web Control Plane，再由测试 fixture 提供固定的 Owner、Host、Thread、事件和交互；它不需要 Owner 密码、运行中的 Gateway 或真实 Codex Host：
 
 ```powershell
-$env:GPT_REMOTE_E2E_PASSWORD = "your-owner-password"
-$env:GPT_REMOTE_E2E_THREAD_ID = "01a..."
-$env:GPT_REMOTE_E2E_THREAD_SEARCH = "用于筛选快照 Thread 的文本"
 pnpm --dir apps/web test:e2e
 ```
 
 门禁包括：
 
-- `1440x900` 桌面 Thread + Activity 面板。
-- `390x844` 手机单列布局、抽屉、设置底部面板、Activity 底部面板。
-- 登录页无失败资源、控制台 error/warning 或表单告警。
-- 真实发送 prompt 到 Codex Host 并等待真实回复。
-- 已提交 Golden screenshots，普通测试只比较，不自动更新。
+- `1440x900` 桌面 dark/light Thread 和 Activity 面板。
+- `390x844` 手机单列布局、Thread 导航、抽屉、设置底部面板、Activity 底部面板。
+- 固定 fixture 的 streaming、approval presentation 和 completion notification。
+- 登录与首次设置表单的 password-manager 语义检查。
+- 每个测试都拒绝 console error/warning、page error、失败资源、HTTP 4xx/5xx 和 request failure。
+- 缺失 fixture 或已提交 Golden 时直接失败；普通测试只比较，不自动更新。
 
-只有明确需要更新基线时才执行：
+只有明确需要更新 Golden 时才执行：
 
 ```powershell
 pnpm --dir apps/web test:e2e:update
 ```
 
-Golden 位于 `apps/web/e2e/__screenshots__/`。
+Golden 位于 `apps/web/e2e/__screenshots__/`。真实 Codex Host 的 live smoke 不在本门禁内，后续由独立命令承载。
 
 ## 数据与恢复
 
