@@ -363,6 +363,31 @@ async fn three_failures_are_required_before_gateway_becomes_unhealthy() {
 }
 
 #[tokio::test]
+async fn unhealthy_gateway_tracks_the_latest_failure_category() {
+    let supervisor = RunningSupervisor::start_with(SupervisorOptions {
+        fixture_mode: "invalid-identity",
+        health_timeout_ms: 100,
+        health_stale_ms: 2_000,
+    });
+    let port = supervisor.port();
+    let token = supervisor.token();
+    let client = reqwest::Client::new();
+    wait_for_gateway_health(&client, port, &token, "unhealthy").await;
+
+    supervisor.set_fixture_mode("hang");
+    for _ in 0..120 {
+        let observation = get_gateway(&client, port, &token).await;
+        if observation["healthEvidence"]["failureCategory"] == "gateway_unreachable" {
+            assert_eq!(observation["healthState"], "unhealthy");
+            assert_eq!(observation["failureCategory"], "gateway_unreachable");
+            return;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    panic!("Gateway unhealthy failure category did not track unreachable probes");
+}
+
+#[tokio::test]
 async fn stale_health_evidence_becomes_unknown_without_hiding_the_running_process() {
     let supervisor = RunningSupervisor::start_with(SupervisorOptions {
         health_timeout_ms: 1_000,

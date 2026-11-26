@@ -167,6 +167,11 @@ impl ObservationStore {
             HealthProbeResult::Unhealthy => {
                 inner.consecutive_failures = inner.consecutive_failures.saturating_add(1);
                 inner.consecutive_successes = 0;
+                if inner.observation.health_state == HealthState::Unhealthy
+                    && let Some(category) = failure_category
+                {
+                    inner.observation.failure_category = Some(category);
+                }
             }
         }
         inner.observation.health_evidence = Some(HealthEvidence {
