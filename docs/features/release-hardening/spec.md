@@ -96,8 +96,9 @@ The production product behavior remains unchanged. The new fixture is test infra
 - Hermetic visual tests compare dark desktop, light desktop, and phone Golden screenshots at the approved viewport sizes.
 - Hermetic interaction tests cover navigation, settings, Activity, streaming display, approval presentation, and completion notification without requiring a live Codex Host.
 - Browser error checks fail on console errors, warnings, failed requests, and password-form warnings.
-- The live smoke suite is explicitly opt-in and reports NOT RUN when its prerequisites are unavailable.
-- The live smoke suite verifies a real prompt, real streaming, and the completion notification against the official app-server path.
+- The live smoke command is explicitly opt-in, requires a preloaded Thread and an online Host, accepts the Owner password only through the environment, and reports NOT RUN with a distinct non-zero status when any prerequisite is unavailable.
+- The live smoke command first proves the preloaded Thread is readable and driveable through the real Gateway and Host, then creates a new Thread through the Web Control Plane with a uniquely marked prompt.
+- The prompt-created Thread must reach the official app-server path, expose an observable streamed delta before Turn completion, and raise the live completion notification.
 - The verification gate is tested through its process exit behavior. A failing layer must make the gate fail, and a successful run must leave the worktree free of unrelated changes.
 - LAN preflight is tested at the command boundary for success, missing health, missing firewall configuration, insufficient privileges, and failure exit codes.
 - Prior art for HTTP tests is the existing Fastify injection suite; prior art for browser tests is the existing Playwright Golden and real-Turn suites; prior art for Host behavior is the existing fake WebSocket relay suite.
