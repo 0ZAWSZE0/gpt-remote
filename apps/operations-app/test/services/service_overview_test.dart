@@ -1,0 +1,126 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gpt_remote_operations/features/services/operations_overview.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:operations_protocol/operations_protocol.dart';
+
+import '../support/service_fixtures.dart';
+
+void main() {
+  testWidgets(
+    'stopped, unhealthy, and unknown Gateway states have distinct accessible indicators',
+    (tester) async {
+      final stopped = testGatewayObservation(
+        lifecycleState: LifecycleState.stopped,
+        healthState: HealthState.unknown,
+        desiredState: DesiredState.stopped,
+        instanceKind: null,
+      );
+      await _pumpOverview(tester, stopped);
+      expect(find.text('stopped'), findsNWidgets(2));
+      expect(find.text('已停止'), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(
+          'Gateway，生命周期状态：stopped，健康状态：unknown，期望状态：stopped',
+        ),
+        findsOneWidget,
+      );
+      final stoppedIcon = tester.widget<Icon>(
+        find.byKey(const Key('health-indicator-gateway')),
+      );
+      expect(stoppedIcon.icon, Icons.stop_circle_outlined);
+      expect(stoppedIcon.color, const Color(0xFF5F6368));
+
+      final unhealthy = testGatewayObservation(
+        healthState: HealthState.unhealthy,
+        failureCategory: FailureCategory.gatewayInvalidResponse,
+      );
+      await _pumpOverview(tester, unhealthy);
+      expect(find.text('unhealthy'), findsOneWidget);
+      expect(find.text('不健康'), findsOneWidget);
+      expect(find.textContaining('gateway_invalid_response'), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(
+          'Gateway，生命周期状态：running，健康状态：unhealthy，期望状态：running，失败分类：gateway_invalid_response，实例：managed',
+        ),
+        findsOneWidget,
+      );
+      final unhealthyIcon = tester.widget<Icon>(
+        find.byKey(const Key('health-indicator-gateway')),
+      );
+      expect(unhealthyIcon.icon, Icons.error);
+      expect(unhealthyIcon.color, const Color(0xFFB3261E));
+
+      final unknown = testGatewayObservation(healthState: HealthState.unknown);
+      await _pumpOverview(tester, unknown);
+      expect(find.text('unknown'), findsOneWidget);
+      expect(find.text('状态未知'), findsOneWidget);
+      final unknownIcon = tester.widget<Icon>(
+        find.byKey(const Key('health-indicator-gateway')),
+      );
+      expect(unknownIcon.icon, Icons.help_outline);
+      expect(unknownIcon.color, const Color(0xFF9A6700));
+
+      expect(stoppedIcon.color, isNot(unhealthyIcon.color));
+      expect(unhealthyIcon.color, isNot(unknownIcon.color));
+      expect(stoppedIcon.icon, isNot(unknownIcon.icon));
+    },
+  );
+
+  testWidgets(
+    'Service Tree shell supports two roots and nested app-server children',
+    (tester) async {
+      final services = <ServiceObservation>[
+        testGatewayObservation(),
+        testGatewayObservation(
+          serviceId: ServiceId.hostAgent,
+          lifecycleState: LifecycleState.running,
+          healthState: HealthState.unhealthy,
+          failureCategory: FailureCategory.hostAgentUnreachable,
+        ),
+        testGatewayObservation(
+          serviceId: ServiceId.codexAppServer,
+          parentServiceId: ServiceId.hostAgent,
+          lifecycleState: LifecycleState.running,
+          healthState: HealthState.unknown,
+          instanceKind: InstanceKind.unmanaged,
+        ),
+      ];
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(useMaterial3: true),
+          home: Scaffold(
+            body: ServiceOverview(snapshot: testSnapshot(services)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Gateway'), findsOneWidget);
+      expect(find.text('Host Agent'), findsOneWidget);
+      expect(find.text('Codex app-server'), findsOneWidget);
+      expect(find.byIcon(Icons.subdirectory_arrow_right), findsOneWidget);
+      expect(find.text('unmanaged'), findsOneWidget);
+    },
+  );
+}
+
+Future<void> _pumpOverview(
+  WidgetTester tester,
+  ServiceObservation observation,
+) async {
+  tester.view.physicalSize = const Size(1024, 720);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: ThemeData(useMaterial3: true),
+      home: Scaffold(
+        body: ServiceOverview(
+          snapshot: testSnapshot(<ServiceObservation>[observation]),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}

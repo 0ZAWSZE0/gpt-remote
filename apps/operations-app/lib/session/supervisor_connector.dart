@@ -7,13 +7,15 @@ sealed class SupervisorConnectionResult {
 final class ConnectedSupervisorSession extends SupervisorConnectionResult {
   const ConnectedSupervisorSession({
     required this.handshake,
-    required this.port,
+    required this.descriptor,
     required this.descriptorPath,
   });
 
   final SessionHandshake handshake;
-  final int port;
+  final SessionDescriptor descriptor;
   final String descriptorPath;
+
+  int get port => descriptor.port;
 }
 
 final class DisconnectedSupervisorSession extends SupervisorConnectionResult {

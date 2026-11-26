@@ -1,12 +1,19 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../session/supervisor_connector.dart';
+import '../../session/supervisor_observation_client.dart';
+import '../services/operations_overview.dart';
 import 'connection_controller.dart';
 
 final class ConnectionPage extends StatefulWidget {
-  const ConnectionPage({super.key, required this.connector});
+  const ConnectionPage({
+    super.key,
+    required this.connector,
+    required this.observationClientFactory,
+  });
 
   final SupervisorConnector connector;
+  final SupervisorObservationClientFactory observationClientFactory;
 
   @override
   State<ConnectionPage> createState() => _ConnectionPageState();
@@ -37,49 +44,57 @@ final class _ConnectionPageState extends State<ConnectionPage> {
 
   @override
   Widget build(BuildContext context) {
+    final connected = _controller.connected;
     return Scaffold(
       appBar: AppBar(
         title: const Text('GPT Remote Operations'),
         centerTitle: false,
       ),
       body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            return SingleChildScrollView(
-              padding: const EdgeInsets.all(32),
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 960),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Text(
-                        '服务监督器连接',
-                        style: Theme.of(context).textTheme.headlineMedium,
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        '检查当前 Windows Owner 会话中的本机 Service Supervisor。',
-                        style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        child: connected != null
+            ? OperationsOverviewPage(
+                session: connected,
+                observationClientFactory: widget.observationClientFactory,
+              )
+            : LayoutBuilder(
+                builder: (context, constraints) {
+                  return SingleChildScrollView(
+                    padding: const EdgeInsets.all(32),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 960),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              '服务监督器连接',
+                              style: Theme.of(context).textTheme.headlineMedium,
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              '检查当前 Windows Owner 会话中的本机 Service Supervisor。',
+                              style: Theme.of(context).textTheme.bodyLarge
+                                  ?.copyWith(
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant,
+                                  ),
+                            ),
+                            const SizedBox(height: 24),
+                            _StatusCard(
+                              phase: _controller.phase,
+                              disconnected: _controller.disconnected,
+                              onRetry: _controller.refresh,
+                            ),
+                            const SizedBox(height: 16),
+                            const _LoopbackNotice(),
+                          ],
                         ),
                       ),
-                      const SizedBox(height: 24),
-                      _StatusCard(
-                        phase: _controller.phase,
-                        connected: _controller.connected,
-                        disconnected: _controller.disconnected,
-                        onRetry: _controller.refresh,
-                      ),
-                      const SizedBox(height: 16),
-                      const _LoopbackNotice(),
-                    ],
-                  ),
-                ),
+                    ),
+                  );
+                },
               ),
-            );
-          },
-        ),
       ),
     );
   }
@@ -88,13 +103,11 @@ final class _ConnectionPageState extends State<ConnectionPage> {
 final class _StatusCard extends StatelessWidget {
   const _StatusCard({
     required this.phase,
-    required this.connected,
     required this.disconnected,
     required this.onRetry,
   });
 
   final SupervisorConnectionPhase phase;
-  final ConnectedSupervisorSession? connected;
   final DisconnectedSupervisorSession? disconnected;
   final Future<void> Function() onRetry;
 
@@ -158,8 +171,6 @@ final class _StatusCard extends StatelessWidget {
             const SizedBox(height: 20),
             if (isConnecting)
               const _ConnectingContent()
-            else if (isConnected && connected != null)
-              _ConnectedContent(session: connected!, onRetry: onRetry)
             else if (disconnected != null)
               _DisconnectedContent(
                 failure: disconnected!.failure,
@@ -185,45 +196,6 @@ final class _ConnectingContent extends StatelessWidget {
         ),
         SizedBox(width: 12),
         Text('正在读取会话文件并完成本机鉴权…'),
-      ],
-    );
-  }
-}
-
-final class _ConnectedContent extends StatelessWidget {
-  const _ConnectedContent({required this.session, required this.onRetry});
-
-  final ConnectedSupervisorSession session;
-  final Future<void> Function() onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text(
-          'Service Supervisor 可用，协议版本兼容。',
-          style: Theme.of(context).textTheme.bodyLarge,
-        ),
-        const SizedBox(height: 20),
-        _DetailRow(label: '本机端点', value: '127.0.0.1:${session.port}'),
-        _DetailRow(
-          label: 'Supervisor 版本',
-          value: session.handshake.supervisorVersion,
-        ),
-        _DetailRow(label: '协议版本', value: session.handshake.protocolVersion),
-        _DetailRow(label: 'Supervisor PID', value: '${session.handshake.pid}'),
-        _DetailRow(label: '会话开始时间', value: session.handshake.startedAt),
-        const SizedBox(height: 20),
-        Align(
-          alignment: Alignment.centerRight,
-          child: FilledButton.icon(
-            key: const Key('retry-connection'),
-            onPressed: onRetry,
-            icon: const Icon(Icons.refresh),
-            label: const Text('重新检查'),
-          ),
-        ),
       ],
     );
   }
@@ -263,40 +235,6 @@ final class _DisconnectedContent extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-final class _DetailRow extends StatelessWidget {
-  const _DetailRow({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 180,
-            child: Text(
-              label,
-              style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ),
-          Expanded(
-            child: SelectableText(
-              value,
-              style: Theme.of(context).textTheme.bodyLarge,
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

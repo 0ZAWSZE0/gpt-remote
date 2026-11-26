@@ -4,8 +4,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gpt_remote_operations/app.dart';
 import 'package:gpt_remote_operations/session/supervisor_connector.dart';
+import 'package:gpt_remote_operations/session/supervisor_observation_client.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:operations_protocol/operations_protocol.dart';
+
+import '../support/service_fixtures.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -26,11 +29,14 @@ void main() {
   });
 
   testWidgets('connected desktop golden at 1440x900 light', (tester) async {
+    final driver = _healthyDriver();
+    addTearDown(driver.dispose);
     await _pumpGolden(
       tester,
       size: const Size(1440, 900),
       brightness: Brightness.light,
-      connector: _FixedConnector(_connected),
+      connector: _FixedConnector(testConnectedSession()),
+      observationFactory: driver.factory,
     );
     await expectLater(
       find.byType(Scaffold),
@@ -39,15 +45,34 @@ void main() {
   });
 
   testWidgets('connected desktop golden at 1440x900 dark', (tester) async {
+    final driver = _healthyDriver();
+    addTearDown(driver.dispose);
     await _pumpGolden(
       tester,
       size: const Size(1440, 900),
       brightness: Brightness.dark,
-      connector: _FixedConnector(_connected),
+      connector: _FixedConnector(testConnectedSession()),
+      observationFactory: driver.factory,
     );
     await expectLater(
       find.byType(Scaffold),
       matchesGoldenFile('goldens/connected-dark-1440x900.png'),
+    );
+  });
+
+  testWidgets('connected desktop golden at 1024x720 light', (tester) async {
+    final driver = _healthyDriver();
+    addTearDown(driver.dispose);
+    await _pumpGolden(
+      tester,
+      size: const Size(1024, 720),
+      brightness: Brightness.light,
+      connector: _FixedConnector(testConnectedSession()),
+      observationFactory: driver.factory,
+    );
+    await expectLater(
+      find.byType(Scaffold),
+      matchesGoldenFile('goldens/connected-light-1024x720.png'),
     );
   });
 
@@ -60,7 +85,7 @@ void main() {
         const DisconnectedSupervisorSession(
           failure: ConnectionFailure(
             kind: ConnectionFailureKind.unavailable,
-            descriptorPath: r'C:\Users\Owner\AppData\Local\GPT Remote Operations\run\supervisor-session.json',
+            descriptorPath: testDescriptorPath,
           ),
         ),
       ),
@@ -72,24 +97,19 @@ void main() {
   });
 }
 
-const _connected = ConnectedSupervisorSession(
-  handshake: SessionHandshake(
-    protocolVersion: '1.0.0',
-    protocolMajor: 1,
-    instanceId: '11111111-2222-3333-8444-555555555555',
-    supervisorVersion: '0.1.0',
-    pid: 4242,
-    startedAt: '2026-11-27T10:20:30.000Z',
-  ),
-  port: 53124,
-  descriptorPath: r'C:\Users\Owner\AppData\Local\GPT Remote Operations\run\supervisor-session.json',
-);
+ObservationStreamDriver _healthyDriver() {
+  final snapshot = testSnapshot([testGatewayObservation()]);
+  return ObservationStreamDriver([
+    testEnvelope(eventType: EventType.snapshot, payload: snapshot.toJson()),
+  ]);
+}
 
 Future<void> _pumpGolden(
   WidgetTester tester, {
   required Size size,
   required Brightness brightness,
   required SupervisorConnector connector,
+  SupervisorObservationClientFactory? observationFactory,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -99,6 +119,8 @@ Future<void> _pumpGolden(
   await tester.pumpWidget(
     OperationsApp(
       connector: connector,
+      observationClientFactory:
+          observationFactory ?? createLoopbackObservationClient,
       themeMode: brightness == Brightness.dark
           ? ThemeMode.dark
           : ThemeMode.light,

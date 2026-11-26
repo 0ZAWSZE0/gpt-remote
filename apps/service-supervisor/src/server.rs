@@ -1,12 +1,16 @@
 use crate::config::SupervisorConfig;
+use crate::definition::ServiceDefinition;
 use crate::descriptor::DescriptorGuard;
 use crate::instance::InstanceGuard;
+use crate::observation::ObservationStore;
 use crate::operations_contract::{
-    ApiError, ErrorEnvelope, PROTOCOL_MAJOR, PROTOCOL_MAJOR_HEADER, PROTOCOL_VERSION,
-    SessionDescriptor, SessionHandshake,
+    ApiError, ErrorEnvelope, EventEnvelope, EventType, PROTOCOL_MAJOR, PROTOCOL_MAJOR_HEADER,
+    PROTOCOL_VERSION, ServiceId, SessionDescriptor, SessionHandshake,
 };
+use crate::runtime::RuntimeTasks;
 use anyhow::{Context, Result};
-use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, ORIGIN};
 use axum::middleware::{self, Next};
@@ -16,8 +20,10 @@ use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{SecondsFormat, Utc};
+use futures_util::{SinkExt, StreamExt};
 use rand::RngCore;
 use rand::rngs::OsRng;
+use serde::Deserialize;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
@@ -29,6 +35,12 @@ use uuid::Uuid;
 struct ApiState {
     token: Arc<str>,
     handshake: SessionHandshake,
+    observations: ObservationStore,
+}
+
+#[derive(Deserialize)]
+struct EventsQuery {
+    after: Option<u64>,
 }
 
 pub async fn run(config: SupervisorConfig) -> Result<()> {
@@ -62,11 +74,14 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
         pid: descriptor.pid,
         started_at: descriptor.started_at.clone(),
     };
+    let observations = ObservationStore::new(ServiceDefinition::gateway(&config));
     let state = ApiState {
         token: Arc::from(token),
         handshake,
+        observations: observations.clone(),
     };
     let router = router(state);
+    let _runtime = RuntimeTasks::start_gateway(&config, observations).await;
 
     info!(
         address = %address,
@@ -85,6 +100,9 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
 fn router(state: ApiState) -> Router {
     Router::new()
         .route("/v1/session", get(get_session))
+        .route("/v1/services", get(get_services))
+        .route("/v1/services/{id}", get(get_service))
+        .route("/v1/events", get(events_socket))
         .fallback(not_found)
         .with_state(state.clone())
         .layer(DefaultBodyLimit::max(16 * 1024))
@@ -138,12 +156,98 @@ async fn authorize(State(state): State<ApiState>, request: Request, next: Next) 
 }
 
 async fn get_session(State(state): State<ApiState>) -> Response {
-    let mut response = Json(state.handshake).into_response();
-    response.headers_mut().insert(
-        CACHE_CONTROL,
-        axum::http::HeaderValue::from_static("no-store"),
-    );
-    response
+    json_no_store(state.handshake)
+}
+
+async fn get_services(State(state): State<ApiState>) -> Response {
+    json_no_store(state.observations.snapshot())
+}
+
+async fn get_service(Path(id): Path<String>, State(state): State<ApiState>) -> Response {
+    let service_id = match id.as_str() {
+        "gateway" => ServiceId::Gateway,
+        "host-agent" => ServiceId::HostAgent,
+        "codex-app-server" => ServiceId::CodexAppServer,
+        _ => {
+            return error_response(
+                StatusCode::NOT_FOUND,
+                "service_not_found",
+                "The requested Managed Service does not exist.",
+                Some("Use a Managed Service ID from GET /v1/services."),
+            );
+        }
+    };
+    match state.observations.service(service_id) {
+        Some(observation) => json_no_store(observation),
+        None => error_response(
+            StatusCode::NOT_FOUND,
+            "service_not_found",
+            "The requested Managed Service is not currently registered.",
+            Some("Refresh the Service Tree and retry."),
+        ),
+    }
+}
+
+async fn events_socket(
+    websocket: WebSocketUpgrade,
+    Query(query): Query<EventsQuery>,
+    State(state): State<ApiState>,
+) -> Response {
+    websocket.on_upgrade(move |socket| stream_events(socket, state, query.after))
+}
+
+async fn stream_events(socket: WebSocket, state: ApiState, after: Option<u64>) {
+    let (snapshot, sequence, replay, mut receiver) = state.observations.subscribe(after);
+    let snapshot = EventEnvelope {
+        protocol_version: PROTOCOL_VERSION.to_string(),
+        protocol_major: PROTOCOL_MAJOR,
+        sequence: after.unwrap_or(sequence),
+        event_type: EventType::Snapshot,
+        payload: serde_json::to_value(snapshot).expect("serialize Service Tree snapshot"),
+    };
+
+    let (mut sender, mut incoming) = socket.split();
+    if send_envelope(&mut sender, &snapshot).await.is_err() {
+        return;
+    }
+    for envelope in replay {
+        if send_envelope(&mut sender, &envelope).await.is_err() {
+            return;
+        }
+    }
+
+    let outgoing = async move {
+        loop {
+            match receiver.recv().await {
+                Ok(envelope) => {
+                    if send_envelope(&mut sender, &envelope).await.is_err() {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    };
+    let closed = async move {
+        while let Some(Ok(message)) = incoming.next().await {
+            if matches!(message, Message::Close(_)) {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        _ = outgoing => {}
+        _ = closed => {}
+    }
+}
+
+async fn send_envelope(
+    sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    envelope: &EventEnvelope,
+) -> Result<(), axum::Error> {
+    let encoded = serde_json::to_string(envelope).expect("serialize operations event envelope");
+    sender.send(Message::Text(encoded.into())).await
 }
 
 async fn not_found() -> Response {
@@ -153,6 +257,15 @@ async fn not_found() -> Response {
         "The requested operations endpoint does not exist.",
         Some("Install matching Operations App and Service Supervisor versions."),
     )
+}
+
+fn json_no_store<T: serde::Serialize>(body: T) -> Response {
+    let mut response = Json(body).into_response();
+    response.headers_mut().insert(
+        CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
 }
 
 fn error_response(

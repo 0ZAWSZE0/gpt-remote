@@ -1,6 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import Fastify, {
+  type FastifyInstance,
+  type FastifyReply,
+  type FastifyRequest,
+} from "fastify";
 import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
 import websocket from "@fastify/websocket";
@@ -71,14 +75,19 @@ function originAllowed(request: FastifyRequest): boolean {
   try {
     const parsed = new URL(origin);
     if (parsed.host === request.headers.host) return true;
-    if (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") return true;
+    if (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")
+      return true;
     return false;
   } catch {
     return false;
   }
 }
 
-function sessionFromRequest(request: FastifyRequest, config: GatewayConfig, database: DatabaseContext) {
+function sessionFromRequest(
+  request: FastifyRequest,
+  config: GatewayConfig,
+  database: DatabaseContext
+) {
   const token = request.cookies[SESSION_COOKIE];
   return authenticateSession(database.db, config, token);
 }
@@ -87,7 +96,7 @@ function requireSession(
   request: FastifyRequest,
   reply: FastifyReply,
   config: GatewayConfig,
-  database: DatabaseContext,
+  database: DatabaseContext
 ) {
   const session = sessionFromRequest(request, config, database);
   if (!session) return null;
@@ -104,9 +113,12 @@ export interface BuiltGateway {
 export async function buildGateway(
   config: GatewayConfig,
   database: DatabaseContext,
-  options: { logger?: boolean } = {},
+  options: { logger?: boolean } = {}
 ): Promise<BuiltGateway> {
-  const app = Fastify({ logger: options.logger ?? true, bodyLimit: 52 * 1024 * 1024 });
+  const app = Fastify({
+    logger: options.logger ?? true,
+    bodyLimit: 52 * 1024 * 1024,
+  });
   const registry = new HostRegistry(database, {
     isSessionActive: (sessionId) => isSessionActive(database.db, sessionId),
   });
@@ -117,13 +129,22 @@ export async function buildGateway(
   await app.register(websocket);
 
   app.addHook("onRequest", async (request, reply) => {
-    if (request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS") return;
+    if (
+      request.method === "GET" ||
+      request.method === "HEAD" ||
+      request.method === "OPTIONS"
+    )
+      return;
     if (!originAllowed(request)) {
       await reply.code(403).send({ error: "Origin rejected" });
     }
   });
 
-  app.get("/api/health", async () => ({ ok: true, service: "gpt-remote-gateway" }));
+  app.get("/api/health", async () => ({
+    ok: true,
+    service: "gpt-remote-gateway",
+    instanceId: process.env.GPT_REMOTE_INSTANCE_ID ?? null,
+  }));
 
   app.get("/api/setup/status", async () => {
     const token = ensureBootstrapToken(config, database.db);
@@ -145,7 +166,8 @@ export async function buildGateway(
         return reply.code(409).send({ error: "Owner is already configured" });
       }
       const parsed = setupSchema.safeParse(request.body);
-      if (!parsed.success) return reply.code(400).send({ error: "Invalid setup payload" });
+      if (!parsed.success)
+        return reply.code(400).send({ error: "Invalid setup payload" });
       if (!bootstrapTokenMatches(config, parsed.data.token)) {
         return reply.code(403).send({ error: "Bootstrap token is invalid" });
       }
@@ -155,7 +177,7 @@ export async function buildGateway(
       const session = createSession(database.db, config);
       reply.setCookie(SESSION_COOKIE, session.token, cookieConfig);
       return { ok: true, expiresAt: session.identity.expiresAt };
-    },
+    }
   );
 
   app.post(
@@ -170,14 +192,15 @@ export async function buildGateway(
         return reply.code(409).send({ error: "Owner is not configured" });
       }
       const parsed = loginSchema.safeParse(request.body);
-      if (!parsed.success) return reply.code(400).send({ error: "Invalid login payload" });
+      if (!parsed.success)
+        return reply.code(400).send({ error: "Invalid login payload" });
       if (!(await verifyOwnerPassword(database.db, parsed.data.password))) {
         return reply.code(401).send({ error: "Invalid password" });
       }
       const session = createSession(database.db, config);
       reply.setCookie(SESSION_COOKIE, session.token, cookieConfig);
       return { ok: true, expiresAt: session.identity.expiresAt };
-    },
+    }
   );
 
   app.get("/api/me", async (request, reply) => {
@@ -188,7 +211,11 @@ export async function buildGateway(
     // Session expiry is sliding on the server, so refresh the browser cookie too.
     const token = request.cookies[SESSION_COOKIE];
     if (token) reply.setCookie(SESSION_COOKIE, token, cookieConfig);
-    return { authenticated: true, sessionId: session.sessionId, expiresAt: session.expiresAt };
+    return {
+      authenticated: true,
+      sessionId: session.sessionId,
+      expiresAt: session.expiresAt,
+    };
   });
 
   app.post("/api/logout", async (request, reply) => {
@@ -203,7 +230,8 @@ export async function buildGateway(
 
   app.post("/api/logout-all", async (request, reply) => {
     const session = sessionFromRequest(request, config, database);
-    if (!session) return reply.code(401).send({ error: "Authentication required" });
+    if (!session)
+      return reply.code(401).send({ error: "Authentication required" });
     revokeAllSessions(database.db);
     registry.disconnectAllBrowserSessions();
     reply.clearCookie(SESSION_COOKIE, { path: "/" });
@@ -222,20 +250,28 @@ export async function buildGateway(
       return reply.code(401).send({ error: "Authentication required" });
     }
     const parsed = enrollSchema.safeParse(request.body);
-    if (!parsed.success) return reply.code(400).send({ error: "Invalid enrollment code" });
+    if (!parsed.success)
+      return reply.code(400).send({ error: "Invalid enrollment code" });
     try {
       return { host: registry.approveEnrollment(parsed.data.code) };
     } catch (error) {
-      return reply.code(400).send({ error: error instanceof Error ? error.message : "Enrollment failed" });
+      return reply
+        .code(400)
+        .send({
+          error: error instanceof Error ? error.message : "Enrollment failed",
+        });
     }
   });
 
-  app.get<{ Params: { hostId: string } }>("/api/hosts/:hostId/threads", async (request, reply) => {
-    if (!requireSession(request, reply, config, database)) {
-      return reply.code(401).send({ error: "Authentication required" });
+  app.get<{ Params: { hostId: string } }>(
+    "/api/hosts/:hostId/threads",
+    async (request, reply) => {
+      if (!requireSession(request, reply, config, database)) {
+        return reply.code(401).send({ error: "Authentication required" });
+      }
+      return { threads: registry.cachedThreads(request.params.hostId) };
     }
-    return { threads: registry.cachedThreads(request.params.hostId) };
-  });
+  );
 
   app.get("/ws/browser", { websocket: true }, (socket, request) => {
     const session = sessionFromRequest(request, config, database);
@@ -247,7 +283,11 @@ export async function buildGateway(
       socket.close(1008, "Origin rejected");
       return;
     }
-    registry.registerBrowser(socket, session.sessionId, deviceLabel(request.headers["user-agent"]));
+    registry.registerBrowser(
+      socket,
+      session.sessionId,
+      deviceLabel(request.headers["user-agent"])
+    );
   });
 
   app.get("/ws/host", { websocket: true }, (socket) => {
@@ -264,13 +304,22 @@ export async function buildGateway(
   }
 
   if (fs.existsSync(webIndex)) {
-    app.get("/", async (_request, reply) => reply.type("text/html").send(fs.createReadStream(webIndex)));
+    app.get("/", async (_request, reply) =>
+      reply.type("text/html").send(fs.createReadStream(webIndex))
+    );
   }
   app.setNotFoundHandler(async (request, reply) => {
     const pathname = new URL(request.url, "http://gateway.local").pathname;
-    const isAsset = pathname.startsWith("/assets/") || path.extname(pathname) !== "";
-    const isProtocolPath = pathname.startsWith("/api/") || pathname.startsWith("/ws/");
-    if (request.method === "GET" && !isProtocolPath && !isAsset && fs.existsSync(webIndex)) {
+    const isAsset =
+      pathname.startsWith("/assets/") || path.extname(pathname) !== "";
+    const isProtocolPath =
+      pathname.startsWith("/api/") || pathname.startsWith("/ws/");
+    if (
+      request.method === "GET" &&
+      !isProtocolPath &&
+      !isAsset &&
+      fs.existsSync(webIndex)
+    ) {
       return reply.type("text/html").send(fs.createReadStream(webIndex));
     }
     return reply.code(404).send({ error: "Not found" });

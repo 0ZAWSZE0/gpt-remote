@@ -46,6 +46,29 @@ test("contract rejects unknown protocol majors and exposes stable errors", () =>
   );
 });
 
+test("contract exposes the Gateway observation and ordered event stream seams", () => {
+  const openapi = readJson("openapi.json");
+  const schemas = openapi.components.schemas;
+
+  assert.ok(openapi.paths["/v1/services"].get);
+  assert.ok(openapi.paths["/v1/services/{id}"].get);
+  assert.ok(openapi.paths["/v1/events"].get);
+  assert.ok(schemas.ServiceTreeSnapshot);
+  assert.ok(schemas.HealthEvidence);
+  assert.ok(schemas.ServiceEvent);
+  assert.ok(
+    schemas.ServiceObservation.required.includes("healthEvidence"),
+    "Gateway health evidence must be part of every observation"
+  );
+  assert.deepEqual(schemas.ServiceEventKind.enum, [
+    "lifecycle",
+    "health",
+    "process",
+  ]);
+  assert.equal(schemas.HealthEvidence.additionalProperties, false);
+  assert.equal(schemas.ServiceTreeSnapshot.additionalProperties, false);
+  assert.equal(schemas.ServiceEvent.additionalProperties, false);
+});
 test("websocket envelope is versioned and sequence ordered", () => {
   const schema = readJson("websocket.schema.json");
 

@@ -105,7 +105,7 @@ final class LoopbackSupervisorConnector implements SupervisorConnector {
 
       return ConnectedSupervisorSession(
         handshake: handshake,
-        port: descriptor.port,
+        descriptor: descriptor,
         descriptorPath: path,
       );
     } on FormatException {

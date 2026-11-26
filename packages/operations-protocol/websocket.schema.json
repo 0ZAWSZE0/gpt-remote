@@ -36,7 +36,13 @@
       ]
     },
     "payload": {
-      "type": "object"
+      "type": "object",
+      "x-contract-schemas": {
+        "snapshot": "ServiceTreeSnapshot",
+        "service.observation": "ServiceObservation",
+        "service.event": "ServiceEvent"
+      },
+      "description": "Payload matching the OpenAPI schema named by type. Snapshot is always the first application envelope after connection."
     }
   }
 }

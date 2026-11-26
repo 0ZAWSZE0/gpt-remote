@@ -6,6 +6,9 @@ const String operationsProtocolVersion = "1.0.0";
 const int operationsProtocolMajor = 1;
 const String operationsProtocolMajorHeader = "X-Operations-Protocol-Major";
 const String operationsSessionPath = '/v1/session';
+const String operationsServicesPath = '/v1/services';
+const String operationsServicePathPrefix = '/v1/services/';
+const String operationsEventsPath = '/v1/events';
 const List<String> operationsErrorCodes = <String>[
   "confirmation_required",
   "force_stop_required",
@@ -281,6 +284,61 @@ enum EventType {
   }
 }
 
+enum ServiceEventKind {
+  lifecycle("lifecycle"),
+  health("health"),
+  process("process");
+
+  const ServiceEventKind(this.wireValue);
+
+  final String wireValue;
+
+  static ServiceEventKind fromJson(Object? value) {
+    return switch (value) {
+      "lifecycle" => ServiceEventKind.lifecycle,
+      "health" => ServiceEventKind.health,
+      "process" => ServiceEventKind.process,
+      _ => throw FormatException('Invalid ServiceEventKind value.'),
+    };
+  }
+}
+
+enum EventSeverity {
+  info("info"),
+  warning("warning"),
+  error("error");
+
+  const EventSeverity(this.wireValue);
+
+  final String wireValue;
+
+  static EventSeverity fromJson(Object? value) {
+    return switch (value) {
+      "info" => EventSeverity.info,
+      "warning" => EventSeverity.warning,
+      "error" => EventSeverity.error,
+      _ => throw FormatException('Invalid EventSeverity value.'),
+    };
+  }
+}
+
+enum HealthProbeResult {
+  healthy("healthy"),
+  unhealthy("unhealthy");
+
+  const HealthProbeResult(this.wireValue);
+
+  final String wireValue;
+
+  static HealthProbeResult fromJson(Object? value) {
+    return switch (value) {
+      "healthy" => HealthProbeResult.healthy,
+      "unhealthy" => HealthProbeResult.unhealthy,
+      _ => throw FormatException('Invalid HealthProbeResult value.'),
+    };
+  }
+}
+
 enum ErrorCode {
   confirmationRequired("confirmation_required"),
   forceStopRequired("force_stop_required"),
@@ -437,6 +495,51 @@ class RestartPolicy {
   Map<String, dynamic> toJson() => <String, dynamic>{'automatic': automatic};
 }
 
+class HealthEvidence {
+  const HealthEvidence({
+    required this.result,
+    required this.checkedAt,
+    required this.consecutiveSuccesses,
+    required this.consecutiveFailures,
+    required this.failureCategory,
+  });
+
+  factory HealthEvidence.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'result',
+      'checkedAt',
+      'consecutiveSuccesses',
+      'consecutiveFailures',
+      'failureCategory',
+    });
+    return HealthEvidence(
+      result: HealthProbeResult.fromJson(_requiredValue(json, 'result')),
+      checkedAt: _requiredString(json, 'checkedAt'),
+      consecutiveSuccesses: _requiredInt(json, 'consecutiveSuccesses'),
+      consecutiveFailures: _requiredInt(json, 'consecutiveFailures'),
+      failureCategory: _nullableValue(
+        json,
+        'failureCategory',
+        FailureCategory.fromJson,
+      ),
+    );
+  }
+
+  final HealthProbeResult result;
+  final String checkedAt;
+  final int consecutiveSuccesses;
+  final int consecutiveFailures;
+  final FailureCategory? failureCategory;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'result': result.wireValue,
+    'checkedAt': checkedAt,
+    'consecutiveSuccesses': consecutiveSuccesses,
+    'consecutiveFailures': consecutiveFailures,
+    'failureCategory': failureCategory?.wireValue,
+  };
+}
+
 class ServiceObservation {
   const ServiceObservation({
     required this.serviceId,
@@ -447,6 +550,8 @@ class ServiceObservation {
     required this.gatewayConnectivity,
     required this.failureCategory,
     required this.instanceKind,
+    required this.instanceId,
+    required this.healthEvidence,
     required this.restartPolicy,
     required this.lastTransitionAt,
     required this.currentOperationId,
@@ -462,6 +567,8 @@ class ServiceObservation {
       'gatewayConnectivity',
       'failureCategory',
       'instanceKind',
+      'instanceId',
+      'healthEvidence',
       'restartPolicy',
       'lastTransitionAt',
       'currentOperationId',
@@ -493,6 +600,13 @@ class ServiceObservation {
         'instanceKind',
         InstanceKind.fromJson,
       ),
+      instanceId: _nullableString(json, 'instanceId'),
+      healthEvidence: _nullableValue(
+        json,
+        'healthEvidence',
+        (Object? value) =>
+            HealthEvidence.fromJson(value as Map<String, dynamic>),
+      ),
       restartPolicy: RestartPolicy.fromJson(
         _requiredMap(json, 'restartPolicy'),
       ),
@@ -509,6 +623,8 @@ class ServiceObservation {
   final GatewayConnectivity? gatewayConnectivity;
   final FailureCategory? failureCategory;
   final InstanceKind? instanceKind;
+  final String? instanceId;
+  final HealthEvidence? healthEvidence;
   final RestartPolicy restartPolicy;
   final String lastTransitionAt;
   final String? currentOperationId;
@@ -522,9 +638,110 @@ class ServiceObservation {
     'gatewayConnectivity': gatewayConnectivity?.wireValue,
     'failureCategory': failureCategory?.wireValue,
     'instanceKind': instanceKind?.wireValue,
+    'instanceId': instanceId,
+    'healthEvidence': healthEvidence?.toJson(),
     'restartPolicy': restartPolicy.toJson(),
     'lastTransitionAt': lastTransitionAt,
     'currentOperationId': currentOperationId,
+  };
+}
+
+class ServiceTreeSnapshot {
+  const ServiceTreeSnapshot({required this.summary, required this.services});
+
+  factory ServiceTreeSnapshot.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{'summary', 'services'});
+    return ServiceTreeSnapshot(
+      summary: StackSummary.fromJson(_requiredValue(json, 'summary')),
+      services: _requiredList(json, 'services')
+          .map(
+            (Object? value) =>
+                ServiceObservation.fromJson(value as Map<String, dynamic>),
+          )
+          .toList(growable: false),
+    );
+  }
+
+  final StackSummary summary;
+  final List<ServiceObservation> services;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'summary': summary.wireValue,
+    'services': services
+        .map((ServiceObservation service) => service.toJson())
+        .toList(growable: false),
+  };
+}
+
+class ServiceEvent {
+  const ServiceEvent({
+    required this.eventId,
+    required this.serviceId,
+    required this.kind,
+    required this.severity,
+    required this.occurredAt,
+    required this.lifecycleState,
+    required this.healthState,
+    required this.desiredState,
+    required this.failureCategory,
+    required this.message,
+  });
+
+  factory ServiceEvent.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'eventId',
+      'serviceId',
+      'kind',
+      'severity',
+      'occurredAt',
+      'lifecycleState',
+      'healthState',
+      'desiredState',
+      'failureCategory',
+      'message',
+    });
+    return ServiceEvent(
+      eventId: _requiredInt(json, 'eventId'),
+      serviceId: ServiceId.fromJson(_requiredValue(json, 'serviceId')),
+      kind: ServiceEventKind.fromJson(_requiredValue(json, 'kind')),
+      severity: EventSeverity.fromJson(_requiredValue(json, 'severity')),
+      occurredAt: _requiredString(json, 'occurredAt'),
+      lifecycleState: LifecycleState.fromJson(
+        _requiredValue(json, 'lifecycleState'),
+      ),
+      healthState: HealthState.fromJson(_requiredValue(json, 'healthState')),
+      desiredState: DesiredState.fromJson(_requiredValue(json, 'desiredState')),
+      failureCategory: _nullableValue(
+        json,
+        'failureCategory',
+        FailureCategory.fromJson,
+      ),
+      message: _requiredString(json, 'message'),
+    );
+  }
+
+  final int eventId;
+  final ServiceId serviceId;
+  final ServiceEventKind kind;
+  final EventSeverity severity;
+  final String occurredAt;
+  final LifecycleState lifecycleState;
+  final HealthState healthState;
+  final DesiredState desiredState;
+  final FailureCategory? failureCategory;
+  final String message;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'eventId': eventId,
+    'serviceId': serviceId.wireValue,
+    'kind': kind.wireValue,
+    'severity': severity.wireValue,
+    'occurredAt': occurredAt,
+    'lifecycleState': lifecycleState.wireValue,
+    'healthState': healthState.wireValue,
+    'desiredState': desiredState.wireValue,
+    'failureCategory': failureCategory?.wireValue,
+    'message': message,
   };
 }
 
@@ -724,6 +941,14 @@ bool _requiredBool(Map<String, dynamic> json, String key) {
   final Object? value = _requiredValue(json, key);
   if (value is! bool) {
     throw FormatException('Missing or invalid boolean field: ' + key);
+  }
+  return value;
+}
+
+List<dynamic> _requiredList(Map<String, dynamic> json, String key) {
+  final Object? value = _requiredValue(json, key);
+  if (value is! List<dynamic>) {
+    throw FormatException('Missing or invalid list field: ' + key);
   }
   return value;
 }
