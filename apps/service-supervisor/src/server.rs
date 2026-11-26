@@ -5,17 +5,18 @@ use crate::instance::InstanceGuard;
 use crate::observation::ObservationStore;
 use crate::operations_contract::{
     ApiError, ErrorEnvelope, EventEnvelope, EventType, PROTOCOL_MAJOR, PROTOCOL_MAJOR_HEADER,
-    PROTOCOL_VERSION, ServiceId, SessionDescriptor, SessionHandshake,
+    PROTOCOL_VERSION, ServiceId, ServiceOperationRequest, SessionDescriptor, SessionHandshake,
 };
-use crate::runtime::RuntimeTasks;
+use crate::runtime::{GatewayRuntime, OperationRejection, SubmittedOperation};
 use anyhow::{Context, Result};
+use axum::extract::rejection::JsonRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, ORIGIN};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -36,6 +37,7 @@ struct ApiState {
     token: Arc<str>,
     handshake: SessionHandshake,
     observations: ObservationStore,
+    runtime: GatewayRuntime,
 }
 
 #[derive(Deserialize)]
@@ -75,13 +77,14 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
         started_at: descriptor.started_at.clone(),
     };
     let observations = ObservationStore::new(ServiceDefinition::gateway(&config));
+    let runtime = GatewayRuntime::start(&config, observations.clone());
     let state = ApiState {
         token: Arc::from(token),
         handshake,
-        observations: observations.clone(),
+        observations,
+        runtime,
     };
     let router = router(state);
-    let _runtime = RuntimeTasks::start_gateway(&config, observations).await;
 
     info!(
         address = %address,
@@ -102,6 +105,11 @@ fn router(state: ApiState) -> Router {
         .route("/v1/session", get(get_session))
         .route("/v1/services", get(get_services))
         .route("/v1/services/{id}", get(get_service))
+        .route(
+            "/v1/services/{id}/operations",
+            post(submit_service_operation),
+        )
+        .route("/v1/operations/{id}", get(get_operation))
         .route("/v1/events", get(events_socket))
         .fallback(not_found)
         .with_state(state.clone())
@@ -164,11 +172,9 @@ async fn get_services(State(state): State<ApiState>) -> Response {
 }
 
 async fn get_service(Path(id): Path<String>, State(state): State<ApiState>) -> Response {
-    let service_id = match id.as_str() {
-        "gateway" => ServiceId::Gateway,
-        "host-agent" => ServiceId::HostAgent,
-        "codex-app-server" => ServiceId::CodexAppServer,
-        _ => {
+    let service_id = match parse_service_id(&id) {
+        Some(service_id) => service_id,
+        None => {
             return error_response(
                 StatusCode::NOT_FOUND,
                 "service_not_found",
@@ -184,6 +190,66 @@ async fn get_service(Path(id): Path<String>, State(state): State<ApiState>) -> R
             "service_not_found",
             "The requested Managed Service is not currently registered.",
             Some("Refresh the Service Tree and retry."),
+        ),
+    }
+}
+
+async fn submit_service_operation(
+    Path(id): Path<String>,
+    State(state): State<ApiState>,
+    request: Result<Json<ServiceOperationRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(_rejection) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_operation",
+                "The Service Operation request body is invalid.",
+                Some("Use the ServiceOperationRequest schema and retry."),
+            );
+        }
+    };
+    let Some(service_id) = parse_service_id(&id) else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "service_not_found",
+            "The requested Managed Service does not exist.",
+            Some("Use a Managed Service ID from GET /v1/services."),
+        );
+    };
+    if !valid_client_operation_id(&request.client_operation_id) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_operation",
+            "clientOperationId must be 1-128 ASCII letters, digits, '.', '_', ':' or '-'.",
+            Some("Generate a new client operation ID and retry."),
+        );
+    }
+    if let Some(response) = validate_confirmation(service_id, &request) {
+        return response;
+    }
+    match state
+        .runtime
+        .submit_operation(service_id, &request.client_operation_id, request.action)
+        .await
+    {
+        Ok(SubmittedOperation::Accepted(operation)) => {
+            json_no_store_status(StatusCode::ACCEPTED, operation)
+        }
+        Ok(SubmittedOperation::Duplicate(operation)) => json_no_store(operation),
+        Err(rejection) => operation_rejection_response(rejection),
+    }
+}
+
+async fn get_operation(Path(id): Path<String>, State(state): State<ApiState>) -> Response {
+    match state.observations.operation(&id) {
+        Some(operation) => json_no_store(operation),
+        None => error_response(
+            StatusCode::NOT_FOUND,
+            "stale_operation",
+            "The requested Service Operation is not available in this Supervisor session.",
+            Some("Refresh the Service Tree and submit a new operation if needed."),
         ),
     }
 }
@@ -260,7 +326,11 @@ async fn not_found() -> Response {
 }
 
 fn json_no_store<T: serde::Serialize>(body: T) -> Response {
-    let mut response = Json(body).into_response();
+    json_no_store_status(StatusCode::OK, body)
+}
+
+fn json_no_store_status<T: serde::Serialize>(status: StatusCode, body: T) -> Response {
+    let mut response = (status, Json(body)).into_response();
     response.headers_mut().insert(
         CACHE_CONTROL,
         axum::http::HeaderValue::from_static("no-store"),
@@ -287,6 +357,70 @@ fn error_response(
         axum::http::HeaderValue::from_static("no-store"),
     );
     response
+}
+
+fn parse_service_id(value: &str) -> Option<ServiceId> {
+    match value {
+        "gateway" => Some(ServiceId::Gateway),
+        "host-agent" => Some(ServiceId::HostAgent),
+        "codex-app-server" => Some(ServiceId::CodexAppServer),
+        _ => None,
+    }
+}
+
+fn valid_client_operation_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
+}
+
+fn validate_confirmation(
+    service_id: ServiceId,
+    request: &ServiceOperationRequest,
+) -> Option<Response> {
+    let service_wire = match service_id {
+        ServiceId::Gateway => "gateway",
+        ServiceId::HostAgent => "host-agent",
+        ServiceId::CodexAppServer => "codex-app-server",
+    };
+    let valid = match request.action {
+        crate::operations_contract::OperationAction::Start
+        | crate::operations_contract::OperationAction::Inspect => request.confirmation.is_none(),
+        crate::operations_contract::OperationAction::Stop
+        | crate::operations_contract::OperationAction::Restart => {
+            request.confirmation.as_deref() == Some(service_wire)
+        }
+        crate::operations_contract::OperationAction::ForceStop => {
+            request.confirmation.as_deref() == Some(&format!("force-stop:{service_wire}"))
+        }
+        crate::operations_contract::OperationAction::StartAll
+        | crate::operations_contract::OperationAction::StopAll => false,
+    };
+    if valid {
+        return None;
+    }
+    Some(error_response(
+        StatusCode::BAD_REQUEST,
+        "confirmation_required",
+        "The Service Operation requires the exact confirmation value for this action and service.",
+        Some("Complete the confirmation in the Operations App and retry."),
+    ))
+}
+
+fn operation_rejection_response(rejection: OperationRejection) -> Response {
+    let status = match rejection.code {
+        "operation_in_progress" => StatusCode::CONFLICT,
+        "service_not_found" => StatusCode::NOT_FOUND,
+        _ => StatusCode::BAD_REQUEST,
+    };
+    error_response(
+        status,
+        rejection.code,
+        &rejection.message,
+        Some(rejection.remediation),
+    )
 }
 
 fn generate_session_token() -> String {

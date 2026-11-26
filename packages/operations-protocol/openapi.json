@@ -232,6 +232,214 @@
         }
       }
     },
+    "/v1/services/{id}/operations": {
+      "post": {
+        "operationId": "submitServiceOperation",
+        "summary": "Submit an idempotent bounded Service Operation",
+        "parameters": [
+          {
+            "name": "X-Operations-Protocol-Major",
+            "in": "header",
+            "required": true,
+            "description": "Major version implemented by the Operations App.",
+            "schema": {
+              "type": "integer",
+              "const": 1
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceOperationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Idempotent duplicate returns the original operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceOperation"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Service Operation accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceOperation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or unconfirmed service operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Untrusted browser Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown Managed Service",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A conflicting operation is already in progress",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Unsupported operations protocol major",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/operations/{id}": {
+      "get": {
+        "operationId": "getServiceOperation",
+        "summary": "Read a Service Operation result and progress",
+        "parameters": [
+          {
+            "name": "X-Operations-Protocol-Major",
+            "in": "header",
+            "required": true,
+            "description": "Major version implemented by the Operations App.",
+            "schema": {
+              "type": "integer",
+              "const": 1
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current Service Operation state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceOperation"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Untrusted browser Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown Service Operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Unsupported operations protocol major",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/events": {
       "get": {
         "operationId": "streamEvents",
@@ -525,7 +733,8 @@
           "service.event",
           "log.excerpt",
           "notification",
-          "network.readiness"
+          "network.readiness",
+          "audit.entry"
         ]
       },
       "RestartPolicy": {
@@ -821,6 +1030,89 @@
             "items": {
               "$ref": "#/components/schemas/ServiceObservation"
             }
+          }
+        }
+      },
+      "ServiceOperationRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["clientOperationId", "action", "confirmation"],
+        "properties": {
+          "clientOperationId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9._:-]+$",
+            "description": "Client-generated idempotency key scoped to this Supervisor session."
+          },
+          "action": {
+            "$ref": "#/components/schemas/OperationAction"
+          },
+          "confirmation": {
+            "type": ["string", "null"],
+            "description": "Null for Start and Inspect; the Service ID for Stop and Restart; force-stop:<service-id> for Force Stop."
+          }
+        }
+      },
+      "AuditSeverity": {
+        "type": "string",
+        "enum": ["high"]
+      },
+      "AuditOutcome": {
+        "type": "string",
+        "enum": ["succeeded", "failed"]
+      },
+      "AuditEntry": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "sequence",
+          "serviceId",
+          "operationId",
+          "clientOperationId",
+          "action",
+          "severity",
+          "outcome",
+          "occurredAt",
+          "message"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sequence": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "serviceId": {
+            "$ref": "#/components/schemas/ServiceId"
+          },
+          "operationId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "clientOperationId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "action": {
+            "$ref": "#/components/schemas/OperationAction"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/AuditSeverity"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/AuditOutcome"
+          },
+          "occurredAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1
           }
         }
       }

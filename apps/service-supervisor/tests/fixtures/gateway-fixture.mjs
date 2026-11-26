@@ -94,3 +94,50 @@ server.listen(port, host, () => {
 const shutdown = () => server.close(() => process.exit(0));
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
+
+let controlBuffer = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  controlBuffer += chunk;
+  while (true) {
+    const newline = controlBuffer.indexOf("\n");
+    if (newline === -1) break;
+    const line = controlBuffer.slice(0, newline).replace(/\r$/, "");
+    controlBuffer = controlBuffer.slice(newline + 1);
+    let command;
+    try {
+      command = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const entries =
+      command && typeof command === "object" ? Object.entries(command) : [];
+    if (
+      entries.length !== 1 ||
+      entries[0][0] !== "type" ||
+      entries[0][1] !== "shutdown"
+    ) {
+      continue;
+    }
+    const acceptedMode = currentMode();
+    fs.writeFileSync(
+      path.join(dataDir, "gateway-fixture-shutdown.json"),
+      JSON.stringify(
+        {
+          command: "shutdown",
+          mode: acceptedMode,
+          accepted: true,
+          exited: acceptedMode !== "ignore-shutdown",
+        },
+        null,
+        2
+      )
+    );
+    if (acceptedMode !== "ignore-shutdown") shutdown();
+  }
+  if (controlBuffer.length > 2048) {
+    controlBuffer = "";
+    process.exit(2);
+  }
+});
+process.stdin.resume();

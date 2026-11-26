@@ -7,6 +7,8 @@ use std::time::Duration;
 const DEFAULT_HEALTH_INTERVAL: Duration = Duration::from_secs(5);
 const DEFAULT_HEALTH_TIMEOUT: Duration = Duration::from_secs(3);
 const DEFAULT_HEALTH_STALE_AFTER: Duration = Duration::from_secs(15);
+const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(60);
+const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug)]
 pub struct SupervisorConfig {
@@ -23,6 +25,8 @@ pub struct GatewayConfig {
     pub web_dist_dir: PathBuf,
     pub host: String,
     pub port: u16,
+    pub start_timeout: Duration,
+    pub stop_timeout: Duration,
 }
 
 #[derive(Clone, Debug)]
@@ -92,6 +96,14 @@ impl SupervisorConfig {
                 web_dist_dir,
                 host: "0.0.0.0".to_string(),
                 port,
+                start_timeout: env_duration(
+                    "GPT_REMOTE_OPERATIONS_START_TIMEOUT_MS",
+                    DEFAULT_START_TIMEOUT,
+                )?,
+                stop_timeout: env_duration(
+                    "GPT_REMOTE_OPERATIONS_STOP_TIMEOUT_MS",
+                    DEFAULT_STOP_TIMEOUT,
+                )?,
             },
             health,
         })

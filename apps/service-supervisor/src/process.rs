@@ -5,6 +5,11 @@ use std::ffi::OsString;
 use std::process::Stdio;
 use uuid::Uuid;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ControlCommand {
+    Shutdown,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProcessIdentity {
     pub instance_id: String,
@@ -18,7 +23,7 @@ pub struct ProcessIdentity {
 pub struct ManagedInstance {
     process: OwnedHandle,
     _job: OwnedHandle,
-    _control_pipe: OwnedHandle,
+    control_pipe: OwnedHandle,
     identity: ProcessIdentity,
 }
 
@@ -138,13 +143,67 @@ impl ManagedInstance {
         Ok(Self {
             process,
             _job: job,
-            _control_pipe: control_write,
+            control_pipe: control_write,
             identity,
         })
     }
 
     pub fn identity(&self) -> &ProcessIdentity {
         &self.identity
+    }
+
+    pub fn request_shutdown(&mut self) -> Result<()> {
+        use windows_sys::Win32::Storage::FileSystem::WriteFile;
+
+        let bytes: &[u8] = match ControlCommand::Shutdown {
+            ControlCommand::Shutdown => b"{\"type\":\"shutdown\"}\n",
+        };
+        let mut written = 0_u32;
+        let result = unsafe {
+            WriteFile(
+                self.control_pipe.raw(),
+                bytes.as_ptr().cast(),
+                bytes.len() as u32,
+                &mut written,
+                std::ptr::null_mut(),
+            )
+        };
+        if result == 0 {
+            return Err(std::io::Error::last_os_error())
+                .context("write Managed Instance shutdown command");
+        }
+        if written as usize != bytes.len() {
+            bail!("Managed Instance accepted only part of the shutdown command");
+        }
+        Ok(())
+    }
+
+    pub fn status(&self) -> Result<Option<String>> {
+        use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+
+        let waited = unsafe { WaitForSingleObject(self.process.raw(), 0) };
+        if waited == WAIT_TIMEOUT {
+            return Ok(None);
+        }
+        if waited != WAIT_OBJECT_0 {
+            bail!("query Managed Instance status failed with status {waited}");
+        }
+        let mut exit_code = 0_u32;
+        if unsafe { GetExitCodeProcess(self.process.raw(), &mut exit_code) } == 0 {
+            return Err(std::io::Error::last_os_error()).context("read Managed Instance exit code");
+        }
+        Ok(Some(format!("exit code {exit_code}")))
+    }
+
+    pub async fn force_terminate(&self) -> Result<()> {
+        use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+
+        if unsafe { TerminateJobObject(self._job.raw(), 1) } == 0 {
+            return Err(std::io::Error::last_os_error())
+                .context("force stop Managed Instance Job Object");
+        }
+        Ok(())
     }
 
     pub async fn wait(&mut self) -> Result<String> {
@@ -384,7 +443,7 @@ impl ManagedInstance {
         command
             .env("GPT_REMOTE_SUPERVISED", "1")
             .env("GPT_REMOTE_INSTANCE_ID", &instance_id)
-            .stdin(Stdio::null());
+            .stdin(Stdio::piped());
         let child = command.spawn().context("create Managed Instance process")?;
         let identity = ProcessIdentity {
             instance_id,
@@ -398,6 +457,38 @@ impl ManagedInstance {
 
     pub fn identity(&self) -> &ProcessIdentity {
         &self.identity
+    }
+
+    pub fn request_shutdown(&mut self) -> Result<()> {
+        use std::io::Write;
+
+        let control = match ControlCommand::Shutdown {
+            ControlCommand::Shutdown => b"{\"type\":\"shutdown\"}\n",
+        };
+        let stdin = self
+            .child
+            .stdin
+            .as_mut()
+            .context("Managed Instance control pipe is unavailable")?;
+        stdin
+            .write_all(control)
+            .and_then(|()| stdin.flush())
+            .context("write Managed Instance shutdown command")
+    }
+
+    pub fn status(&mut self) -> Result<Option<String>> {
+        let status = self
+            .child
+            .try_wait()
+            .context("query Managed Instance status")?;
+        Ok(status.map(|status| status.to_string()))
+    }
+
+    pub async fn force_terminate(&mut self) -> Result<()> {
+        self.child
+            .kill()
+            .await
+            .context("force stop Managed Instance")
     }
 
     pub async fn wait(&mut self) -> Result<String> {

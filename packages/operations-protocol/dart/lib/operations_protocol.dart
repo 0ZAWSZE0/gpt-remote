@@ -8,6 +8,7 @@ const String operationsProtocolMajorHeader = "X-Operations-Protocol-Major";
 const String operationsSessionPath = '/v1/session';
 const String operationsServicesPath = '/v1/services';
 const String operationsServicePathPrefix = '/v1/services/';
+const String operationsOperationPathPrefix = '/v1/operations/';
 const String operationsEventsPath = '/v1/events';
 const List<String> operationsErrorCodes = <String>[
   "confirmation_required",
@@ -257,6 +258,38 @@ enum OperationStatus {
   }
 }
 
+enum AuditSeverity {
+  high("high");
+
+  const AuditSeverity(this.wireValue);
+
+  final String wireValue;
+
+  static AuditSeverity fromJson(Object? value) {
+    return switch (value) {
+      "high" => AuditSeverity.high,
+      _ => throw FormatException('Invalid AuditSeverity value.'),
+    };
+  }
+}
+
+enum AuditOutcome {
+  succeeded("succeeded"),
+  failed("failed");
+
+  const AuditOutcome(this.wireValue);
+
+  final String wireValue;
+
+  static AuditOutcome fromJson(Object? value) {
+    return switch (value) {
+      "succeeded" => AuditOutcome.succeeded,
+      "failed" => AuditOutcome.failed,
+      _ => throw FormatException('Invalid AuditOutcome value.'),
+    };
+  }
+}
+
 enum EventType {
   snapshot("snapshot"),
   serviceObservation("service.observation"),
@@ -264,7 +297,8 @@ enum EventType {
   serviceEvent("service.event"),
   logExcerpt("log.excerpt"),
   notification("notification"),
-  networkReadiness("network.readiness");
+  networkReadiness("network.readiness"),
+  auditEntry("audit.entry");
 
   const EventType(this.wireValue);
 
@@ -279,6 +313,7 @@ enum EventType {
       "log.excerpt" => EventType.logExcerpt,
       "notification" => EventType.notification,
       "network.readiness" => EventType.networkReadiness,
+      "audit.entry" => EventType.auditEntry,
       _ => throw FormatException('Invalid EventType value.'),
     };
   }
@@ -803,6 +838,103 @@ class ServiceOperation {
     'message': message,
     'createdAt': createdAt,
     'updatedAt': updatedAt,
+  };
+}
+
+class ServiceOperationRequest {
+  const ServiceOperationRequest({
+    required this.clientOperationId,
+    required this.action,
+    required this.confirmation,
+  });
+
+  factory ServiceOperationRequest.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'clientOperationId',
+      'action',
+      'confirmation',
+    });
+    return ServiceOperationRequest(
+      clientOperationId: _requiredString(json, 'clientOperationId'),
+      action: OperationAction.fromJson(_requiredValue(json, 'action')),
+      confirmation: _nullableString(json, 'confirmation'),
+    );
+  }
+
+  final String clientOperationId;
+  final OperationAction action;
+  final String? confirmation;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'clientOperationId': clientOperationId,
+    'action': action.wireValue,
+    'confirmation': confirmation,
+  };
+}
+
+class AuditEntry {
+  const AuditEntry({
+    required this.id,
+    required this.sequence,
+    required this.serviceId,
+    required this.operationId,
+    required this.clientOperationId,
+    required this.action,
+    required this.severity,
+    required this.outcome,
+    required this.occurredAt,
+    required this.message,
+  });
+
+  factory AuditEntry.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'id',
+      'sequence',
+      'serviceId',
+      'operationId',
+      'clientOperationId',
+      'action',
+      'severity',
+      'outcome',
+      'occurredAt',
+      'message',
+    });
+    return AuditEntry(
+      id: _requiredString(json, 'id'),
+      sequence: _requiredInt(json, 'sequence'),
+      serviceId: ServiceId.fromJson(_requiredValue(json, 'serviceId')),
+      operationId: _requiredString(json, 'operationId'),
+      clientOperationId: _requiredString(json, 'clientOperationId'),
+      action: OperationAction.fromJson(_requiredValue(json, 'action')),
+      severity: AuditSeverity.fromJson(_requiredValue(json, 'severity')),
+      outcome: AuditOutcome.fromJson(_requiredValue(json, 'outcome')),
+      occurredAt: _requiredString(json, 'occurredAt'),
+      message: _requiredString(json, 'message'),
+    );
+  }
+
+  final String id;
+  final int sequence;
+  final ServiceId serviceId;
+  final String operationId;
+  final String clientOperationId;
+  final OperationAction action;
+  final AuditSeverity severity;
+  final AuditOutcome outcome;
+  final String occurredAt;
+  final String message;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'id': id,
+    'sequence': sequence,
+    'serviceId': serviceId.wireValue,
+    'operationId': operationId,
+    'clientOperationId': clientOperationId,
+    'action': action.wireValue,
+    'severity': severity.wireValue,
+    'outcome': outcome.wireValue,
+    'occurredAt': occurredAt,
+    'message': message,
   };
 }
 

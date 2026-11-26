@@ -3,17 +3,26 @@ import 'package:operations_protocol/operations_protocol.dart';
 
 import '../../session/supervisor_connector.dart';
 import '../../session/supervisor_observation_client.dart';
+import '../../session/supervisor_operation_client.dart';
 import 'service_tree_controller.dart';
+
+typedef ServiceOperationRequest = Future<void> Function(
+  ServiceId serviceId,
+  OperationAction action, {
+  String? confirmation,
+});
 
 final class OperationsOverviewPage extends StatefulWidget {
   const OperationsOverviewPage({
     super.key,
     required this.session,
     required this.observationClientFactory,
+    required this.operationClientFactory,
   });
 
   final ConnectedSupervisorSession session;
   final SupervisorObservationClientFactory observationClientFactory;
+  final SupervisorOperationClientFactory operationClientFactory;
 
   @override
   State<OperationsOverviewPage> createState() => _OperationsOverviewPageState();
@@ -29,6 +38,7 @@ final class _OperationsOverviewPageState extends State<OperationsOverviewPage> {
         ServiceTreeController(
             session: widget.session,
             clientFactory: widget.observationClientFactory,
+            operationClientFactory: widget.operationClientFactory,
           )
           ..addListener(_onChanged)
           ..start();
@@ -72,7 +82,23 @@ final class _OperationsOverviewPageState extends State<OperationsOverviewPage> {
       children: <Widget>[
         if (_controller.phase == ServiceTreePhase.failed)
           _StreamFailureBanner(onRetry: _controller.retry),
-        Expanded(child: ServiceOverview(snapshot: snapshot)),
+        if (_controller.activeOperation case final operation?)
+          _OperationStatusBanner(operation: operation),
+        if (_controller.lastOperation case final operation?)
+          _OperationResultBanner(operation: operation),
+        if (_controller.controlError case final error?)
+          _ControlErrorBanner(
+            message: error,
+            onRetry: _controller.canRetrySubmission
+                ? _controller.retryLastSubmission
+                : null,
+          ),
+        Expanded(
+          child: ServiceOverview(
+            snapshot: snapshot,
+            onOperation: _controller.submitOperation,
+          ),
+        ),
       ],
     );
   }
@@ -151,10 +177,338 @@ final class _StreamFailureBanner extends StatelessWidget {
   }
 }
 
+final class _OperationStatusBanner extends StatelessWidget {
+  const _OperationStatusBanner({required this.operation});
+
+  final ServiceOperation operation;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      width: double.infinity,
+      color: scheme.primaryContainer,
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+      child: Row(
+        children: <Widget>[
+          SizedBox(
+            width: 18,
+            height: 18,
+            child: CircularProgressIndicator(
+              value: operation.progress,
+              strokeWidth: 2,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              '操作 ${operation.status.wireValue} · '
+              '${operation.action.wireValue} · '
+              '${operation.message ?? operation.id}',
+              style: TextStyle(color: scheme.onPrimaryContainer),
+            ),
+          ),
+          Text(
+            '${(operation.progress * 100).round()}%',
+            style: TextStyle(
+              color: scheme.onPrimaryContainer,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+final class _OperationResultBanner extends StatelessWidget {
+  const _OperationResultBanner({required this.operation});
+
+  final ServiceOperation operation;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final failed = operation.status != OperationStatus.succeeded;
+    final background = failed
+        ? scheme.errorContainer
+        : scheme.secondaryContainer;
+    final foreground = failed
+        ? scheme.onErrorContainer
+        : scheme.onSecondaryContainer;
+    return Container(
+      key: const Key('operation-result-banner'),
+      width: double.infinity,
+      color: background,
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Icon(
+            failed ? Icons.error_outline : Icons.check_circle_outline,
+            color: foreground,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              '操作结果：${operation.status.wireValue} · '
+              '${operation.message ?? operation.id}',
+              style: TextStyle(color: foreground),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+final class _ControlErrorBanner extends StatelessWidget {
+  const _ControlErrorBanner({required this.message, required this.onRetry});
+
+  final String message;
+  final Future<void> Function()? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      key: const Key('operation-error-banner'),
+      width: double.infinity,
+      color: scheme.errorContainer,
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+      child: Row(
+        children: <Widget>[
+          Icon(Icons.block, color: scheme.onErrorContainer),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(color: scheme.onErrorContainer),
+            ),
+          ),
+          if (onRetry != null)
+            TextButton(
+              key: const Key('retry-operation'),
+              onPressed: onRetry,
+              child: const Text('按同一操作 ID 重试'),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+final class _GatewayControlActions extends StatelessWidget {
+  const _GatewayControlActions({
+    required this.service,
+    required this.onOperation,
+  });
+
+  final ServiceObservation service;
+  final ServiceOperationRequest onOperation;
+
+  @override
+  Widget build(BuildContext context) {
+    final busy = service.currentOperationId != null;
+    final managed = service.instanceKind == InstanceKind.managed;
+    final stopTimedOut = service.lifecycleState == LifecycleState.stopTimedOut;
+    final canStart =
+        !busy &&
+        (service.lifecycleState == LifecycleState.stopped ||
+            service.lifecycleState == LifecycleState.failed);
+    final canStop = !busy && managed && !stopTimedOut;
+    final canRestart =
+        !busy &&
+        !stopTimedOut &&
+        (managed ||
+            service.lifecycleState == LifecycleState.stopped ||
+            service.lifecycleState == LifecycleState.failed);
+    final canForce = !busy && managed;
+
+    return Wrap(
+      spacing: 10,
+      runSpacing: 10,
+      children: <Widget>[
+        FilledButton.tonalIcon(
+          key: const Key('operation-start-gateway'),
+          onPressed: canStart
+              ? () async {
+                  await onOperation(ServiceId.gateway, OperationAction.start);
+                }
+              : null,
+          icon: const Icon(Icons.play_arrow),
+          label: const Text('启动'),
+        ),
+        OutlinedButton.icon(
+          key: const Key('operation-stop-gateway'),
+          onPressed: canStop
+              ? () async {
+                  await _confirmAndRun(
+                    context,
+                    action: OperationAction.stop,
+                    confirmation: 'gateway',
+                  );
+                }
+              : null,
+          icon: const Icon(Icons.stop_circle_outlined),
+          label: const Text('停止'),
+        ),
+        OutlinedButton.icon(
+          key: const Key('operation-restart-gateway'),
+          onPressed: canRestart
+              ? () async {
+                  await _confirmAndRun(
+                    context,
+                    action: OperationAction.restart,
+                    confirmation: 'gateway',
+                  );
+                }
+              : null,
+          icon: const Icon(Icons.restart_alt),
+          label: const Text('重新启动'),
+        ),
+        FilledButton.icon(
+          key: const Key('operation-force-stop-gateway'),
+          onPressed: canForce
+              ? () async {
+                  final confirmed = await showDialog<bool>(
+                    context: context,
+                    builder: (context) => const _ForceStopDialog(),
+                  );
+                  if (confirmed == true) {
+                    await onOperation(
+                      ServiceId.gateway,
+                      OperationAction.forceStop,
+                      confirmation: 'force-stop:gateway',
+                    );
+                  }
+                }
+              : null,
+          icon: const Icon(Icons.power_settings_new),
+          label: const Text('强制停止'),
+          style: FilledButton.styleFrom(
+            backgroundColor: Theme.of(context).colorScheme.error,
+            foregroundColor: Theme.of(context).colorScheme.onError,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _confirmAndRun(
+    BuildContext context, {
+    required OperationAction action,
+    required String confirmation,
+  }) async {
+    final isRestart = action == OperationAction.restart;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: Text(isRestart ? '重新启动 Gateway？' : '停止 Gateway？'),
+          content: Text(
+            isRestart
+                ? 'Gateway 将先执行优雅停止，再等待新实例健康。'
+                      '此过程中 Host Agent 的 Gateway Connectivity 会中断，'
+                      '并可能中断正在进行的 Codex Turn。'
+                : '停止 Gateway 会立即请求优雅关闭。'
+                      '这会中断 Host Agent 的 Gateway Connectivity，'
+                      '并可能中断正在进行的 Codex Turn。',
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              key: const Key('confirm-operation'),
+              onPressed: () => Navigator.of(context).pop(true),
+              child: Text(isRestart ? '确认重新启动' : '确认停止'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed == true && context.mounted) {
+      await onOperation(ServiceId.gateway, action, confirmation: confirmation);
+    }
+  }
+}
+
+final class _ForceStopDialog extends StatefulWidget {
+  const _ForceStopDialog();
+
+  @override
+  State<_ForceStopDialog> createState() => _ForceStopDialogState();
+}
+
+final class _ForceStopDialogState extends State<_ForceStopDialog> {
+  final TextEditingController _controller = TextEditingController();
+
+  bool get _confirmed => _controller.text == 'force-stop:gateway';
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return AlertDialog(
+      title: const Text('强制停止 Gateway？'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Text(
+              '强制停止不会等待优雅停止，会立即终止 Gateway 及其托管进程树。'
+              'Host Agent 的 Gateway Connectivity 将立即中断，'
+              '正在进行的 Codex Turn 也可能失败。',
+              style: TextStyle(color: scheme.error),
+            ),
+            const SizedBox(height: 16),
+            const Text('请输入 force-stop:gateway 以确认：'),
+            const SizedBox(height: 8),
+            TextField(
+              key: const Key('force-stop-confirmation'),
+              controller: _controller,
+              autofocus: true,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                hintText: 'force-stop:gateway',
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const Key('confirm-force-stop'),
+          onPressed: _confirmed ? () => Navigator.of(context).pop(true) : null,
+          style: FilledButton.styleFrom(
+            backgroundColor: scheme.error,
+            foregroundColor: scheme.onError,
+          ),
+          child: const Text('强制停止'),
+        ),
+      ],
+    );
+  }
+}
+
 final class ServiceOverview extends StatelessWidget {
-  const ServiceOverview({super.key, required this.snapshot});
+  const ServiceOverview({super.key, required this.snapshot, this.onOperation});
 
   final ServiceTreeSnapshot snapshot;
+  final ServiceOperationRequest? onOperation;
 
   @override
   Widget build(BuildContext context) {
@@ -184,7 +538,7 @@ final class ServiceOverview extends StatelessWidget {
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          '独立观察进程生命周期与健康探测证据；只读模式。',
+                          '独立观察进程生命周期与健康探测证据；控制仅作用于已声明服务。',
                           style: Theme.of(context).textTheme.bodyLarge
                               ?.copyWith(
                                 color: Theme.of(context)
@@ -212,6 +566,7 @@ final class ServiceOverview extends StatelessWidget {
                     service: root,
                     allServices: snapshot.services,
                     depth: 0,
+                    onOperation: onOperation,
                   ),
             ],
           ),
@@ -226,11 +581,13 @@ final class _ServiceNode extends StatelessWidget {
     required this.service,
     required this.allServices,
     required this.depth,
+    required this.onOperation,
   });
 
   final ServiceObservation service;
   final List<ServiceObservation> allServices;
   final int depth;
+  final ServiceOperationRequest? onOperation;
 
   @override
   Widget build(BuildContext context) {
@@ -251,6 +608,7 @@ final class _ServiceNode extends StatelessWidget {
             service: service,
             presentation: presentation,
             depth: depth,
+            onOperation: onOperation,
           ),
           for (final child in children)
             Padding(
@@ -259,6 +617,7 @@ final class _ServiceNode extends StatelessWidget {
                 service: child,
                 allServices: allServices,
                 depth: depth + 1,
+                onOperation: onOperation,
               ),
             ),
         ],
@@ -272,11 +631,13 @@ final class _ServiceCard extends StatelessWidget {
     required this.service,
     required this.presentation,
     required this.depth,
+    required this.onOperation,
   });
 
   final ServiceObservation service;
   final _ServicePresentation presentation;
   final int depth;
+  final ServiceOperationRequest? onOperation;
 
   @override
   Widget build(BuildContext context) {
@@ -292,9 +653,11 @@ final class _ServiceCard extends StatelessWidget {
       if (service.instanceKind != null) '实例：${service.instanceKind!.wireValue}',
     ].join('，');
 
+    final interactiveGateway =
+        service.serviceId == ServiceId.gateway && onOperation != null;
     return Semantics(
       container: true,
-      excludeSemantics: true,
+      excludeSemantics: !interactiveGateway,
       label: semantics,
       child: Card(
         elevation: 0,
@@ -354,10 +717,17 @@ final class _ServiceCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                  const Chip(
-                    avatar: Icon(Icons.visibility_outlined, size: 16),
-                    label: Text('只读观察'),
-                  ),
+                  if (service.serviceId == ServiceId.gateway &&
+                      onOperation != null)
+                    const Chip(
+                      avatar: Icon(Icons.tune, size: 16),
+                      label: Text('安全控制'),
+                    )
+                  else
+                    const Chip(
+                      avatar: Icon(Icons.visibility_outlined, size: 16),
+                      label: Text('只读观察'),
+                    ),
                 ],
               ),
               const SizedBox(height: 18),
@@ -386,6 +756,14 @@ final class _ServiceCard extends StatelessWidget {
               ),
               const SizedBox(height: 16),
               _EvidenceRow(service: service),
+              if (service.serviceId == ServiceId.gateway &&
+                  onOperation != null) ...<Widget>[
+                const SizedBox(height: 18),
+                _GatewayControlActions(
+                  service: service,
+                  onOperation: onOperation!,
+                ),
+              ],
             ],
           ),
         ),

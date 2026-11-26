@@ -69,6 +69,43 @@ test("contract exposes the Gateway observation and ordered event stream seams", 
   assert.equal(schemas.ServiceTreeSnapshot.additionalProperties, false);
   assert.equal(schemas.ServiceEvent.additionalProperties, false);
 });
+
+test("contract exposes confirmed, idempotent service operations and audit evidence", () => {
+  const openapi = readJson("openapi.json");
+  const schemas = openapi.components.schemas;
+  const operations = openapi.paths["/v1/services/{id}/operations"];
+
+  assert.ok(operations.post);
+  assert.deepEqual(operations.post.security, [{ bearerAuth: [] }]);
+  assert.equal(
+    operations.post.requestBody.content["application/json"].schema.$ref,
+    "#/components/schemas/ServiceOperationRequest"
+  );
+  assert.equal(
+    operations.post.responses["202"].content["application/json"].schema.$ref,
+    "#/components/schemas/ServiceOperation"
+  );
+  assert.ok(openapi.paths["/v1/operations/{id}"].get);
+  assert.deepEqual(schemas.ServiceOperationRequest.required, [
+    "clientOperationId",
+    "action",
+    "confirmation",
+  ]);
+  assert.equal(schemas.ServiceOperationRequest.additionalProperties, false);
+  assert.equal(schemas.AuditEntry.additionalProperties, false);
+  assert.deepEqual(schemas.AuditSeverity.enum, ["high"]);
+  assert.ok(schemas.EventType.enum.includes("audit.entry"));
+
+  const websocket = readJson("websocket.schema.json");
+  assert.equal(
+    websocket.properties.payload["x-contract-schemas"]["operation"],
+    "ServiceOperation"
+  );
+  assert.equal(
+    websocket.properties.payload["x-contract-schemas"]["audit.entry"],
+    "AuditEntry"
+  );
+});
 test("websocket envelope is versioned and sequence ordered", () => {
   const schema = readJson("websocket.schema.json");
 
@@ -137,6 +174,10 @@ test("generated language artifacts include the frozen service vocabulary", () =>
   assert.match(dart, /class ServiceObservation/);
   assert.match(rust, /pub struct ServiceOperation/);
   assert.match(dart, /class ServiceOperation/);
+  assert.match(rust, /pub struct ServiceOperationRequest/);
+  assert.match(dart, /class ServiceOperationRequest/);
+  assert.match(rust, /pub struct AuditEntry/);
+  assert.match(dart, /class AuditEntry/);
 });
 
 test("generated Rust and Dart DTOs track the contract", () => {
