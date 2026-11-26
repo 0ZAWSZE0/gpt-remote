@@ -88,12 +88,7 @@ final class ServiceTreeController extends ChangeNotifier {
           final observation = ServiceObservation.fromJson(envelope.payload);
           _replaceObservation(observation);
         case EventType.operation:
-          final operation = ServiceOperation.fromJson(envelope.payload);
-          _activeOperation = operation;
-          if (_isTerminal(operation.status)) {
-            _activeOperation = null;
-            _lastOperation = operation;
-          }
+          _applyOperation(ServiceOperation.fromJson(envelope.payload));
         case EventType.serviceEvent:
         case EventType.logExcerpt:
         case EventType.notification:
@@ -134,6 +129,26 @@ final class ServiceTreeController extends ChangeNotifier {
     );
   }
 
+  void _applyOperation(ServiceOperation operation) {
+    final knownOperation = _activeOperation?.id == operation.id
+        ? _activeOperation
+        : _lastOperation?.id == operation.id
+        ? _lastOperation
+        : null;
+    if (knownOperation != null &&
+        _isTerminal(knownOperation.status) &&
+        !_isTerminal(operation.status)) {
+      return;
+    }
+    if (_isTerminal(operation.status)) {
+      _activeOperation = null;
+      _lastOperation = operation;
+      return;
+    }
+    _activeOperation = operation;
+    _lastOperation = null;
+  }
+
   Future<void> submitOperation(
     ServiceId serviceId,
     OperationAction action, {
@@ -170,8 +185,7 @@ final class ServiceTreeController extends ChangeNotifier {
         clientOperationId: pending.clientOperationId,
         confirmation: pending.confirmation,
       );
-      _activeOperation = operation;
-      _lastOperation = null;
+      _applyOperation(operation);
       _pendingSubmission = null;
     } on SupervisorOperationException catch (error) {
       _controlError = error.remediation == null
@@ -241,26 +255,42 @@ final class _PendingSubmission {
 
 StackSummary _deriveSummary(List<ServiceObservation> services) {
   if (services.isEmpty) return StackSummary.unknown;
-  if (services.every(
+  final roots = services
+      .where((service) => service.parentServiceId == null)
+      .toList(growable: false);
+  if (roots.isEmpty) return StackSummary.unknown;
+  if (roots.every(
     (service) =>
         service.desiredState == DesiredState.stopped &&
         service.lifecycleState == LifecycleState.stopped,
   )) {
     return StackSummary.stopped;
   }
-  if (services.any(
+  if (roots.any(
     (service) =>
         service.lifecycleState == LifecycleState.failed ||
         service.healthState == HealthState.unhealthy,
   )) {
     return StackSummary.unhealthy;
   }
-  if (services.every(
+  if (!roots.every(
     (service) =>
         service.lifecycleState == LifecycleState.running &&
         service.healthState == HealthState.healthy,
   )) {
-    return StackSummary.healthy;
+    return StackSummary.unknown;
   }
-  return StackSummary.unknown;
+  final allServicesHealthy = services.every(
+    (service) =>
+        service.lifecycleState == LifecycleState.running &&
+        service.healthState == HealthState.healthy,
+  );
+  final connectivityHealthy = roots.every(
+    (service) =>
+        service.gatewayConnectivity == null ||
+        service.gatewayConnectivity == GatewayConnectivity.connected,
+  );
+  return allServicesHealthy && connectivityHealthy
+      ? StackSummary.healthy
+      : StackSummary.degraded;
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gpt_remote_operations/app.dart';
 import 'package:gpt_remote_operations/session/supervisor_connector.dart';
@@ -148,6 +150,154 @@ void main() {
     expect(find.textContaining('did not become healthy'), findsOneWidget);
   });
 
+  testWidgets(
+    'terminal response to an idempotent retry is shown as the completed result',
+    (tester) async {
+      var attempts = 0;
+      final operationClient = OperationClientDriver(
+        onSubmit:
+            ({
+              required serviceId,
+              required action,
+              required clientOperationId,
+              confirmation,
+            }) async {
+              attempts += 1;
+              if (attempts == 1) {
+                throw const SupervisorOperationException(
+                  code: 'supervisor_unavailable',
+                  message: 'Local Supervisor request timed out.',
+                );
+              }
+              return testOperation(
+                action: OperationAction.start,
+                status: OperationStatus.succeeded,
+                progress: 1,
+                message:
+                    'Gateway start succeeded after reaching healthy state.',
+              );
+            },
+      );
+      await _pumpApp(
+        tester,
+        operationClient,
+        gateway: testGatewayObservation(
+          lifecycleState: LifecycleState.stopped,
+          healthState: HealthState.unknown,
+          desiredState: DesiredState.stopped,
+          instanceKind: null,
+        ),
+      );
+
+      await tester.tap(find.byKey(const Key('operation-start-gateway')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('retry-operation')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('operation-result-banner')), findsOneWidget);
+      expect(find.textContaining('操作结果：succeeded'), findsOneWidget);
+      expect(find.textContaining('操作 running'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'nested app-server failure preserves the degraded stack summary',
+    (tester) async {
+      final operationClient = OperationClientDriver(
+        onSubmit: ({
+          required serviceId,
+          required action,
+          required clientOperationId,
+          confirmation,
+        }) async => throw StateError('not used'),
+      );
+      final services = <ServiceObservation>[
+        testGatewayObservation(),
+        testGatewayObservation(
+          serviceId: ServiceId.hostAgent,
+          gatewayConnectivity: GatewayConnectivity.disconnected,
+        ),
+        testGatewayObservation(
+          serviceId: ServiceId.codexAppServer,
+          parentServiceId: ServiceId.hostAgent,
+          initializationState: AppServerInitializationState.initialized,
+        ),
+      ];
+      final observationDriver = await _pumpApp(
+        tester,
+        operationClient,
+        services: services,
+      );
+
+      expect(find.text('部分降级 · degraded', skipOffstage: false), findsOneWidget);
+      observationDriver.emit(
+        testEnvelope(
+          eventType: EventType.serviceObservation,
+          sequence: 1,
+          payload: testGatewayObservation(
+            serviceId: ServiceId.codexAppServer,
+            parentServiceId: ServiceId.hostAgent,
+            lifecycleState: LifecycleState.failed,
+            healthState: HealthState.unhealthy,
+            failureCategory: FailureCategory.appServerStartFailed,
+            initializationState: AppServerInitializationState.failed,
+          ).toJson(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('部分降级 · degraded', skipOffstage: false), findsOneWidget);
+      expect(find.textContaining('unhealthy · unhealthy'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'late non-terminal response cannot overwrite a terminal operation event',
+    (tester) async {
+      final response = Completer<ServiceOperation>();
+      final operationClient = OperationClientDriver(
+        onSubmit: ({
+          required serviceId,
+          required action,
+          required clientOperationId,
+          confirmation,
+        }) => response.future,
+      );
+      final observationDriver = await _pumpApp(
+        tester,
+        operationClient,
+        gateway: testGatewayObservation(
+          lifecycleState: LifecycleState.stopped,
+          healthState: HealthState.unknown,
+          desiredState: DesiredState.stopped,
+          instanceKind: null,
+        ),
+      );
+
+      await tester.tap(find.byKey(const Key('operation-start-gateway')));
+      await tester.pumpAndSettle();
+      observationDriver.emit(
+        testEnvelope(
+          eventType: EventType.operation,
+          sequence: 1,
+          payload: testOperation(
+            action: OperationAction.start,
+            status: OperationStatus.succeeded,
+            progress: 1,
+            message: 'Gateway start succeeded after reaching healthy state.',
+          ).toJson(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      response.complete(testOperation(action: OperationAction.start));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('operation-result-banner')), findsOneWidget);
+      expect(find.textContaining('操作结果：succeeded'), findsOneWidget);
+      expect(find.textContaining('操作 running'), findsNothing);
+    },
+  );
+
   testWidgets('transport retry reuses the same client operation ID', (
     tester,
   ) async {
@@ -199,14 +349,15 @@ Future<ObservationStreamDriver> _pumpApp(
   WidgetTester tester,
   OperationClientDriver operationClient, {
   ServiceObservation? gateway,
+  List<ServiceObservation>? services,
 }) async {
   tester.view.physicalSize = const Size(1280, 800);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
-  final snapshot = testSnapshot(<ServiceObservation>[
-    gateway ?? testGatewayObservation(),
-  ]);
+  final snapshot = testSnapshot(
+    services ?? <ServiceObservation>[gateway ?? testGatewayObservation()],
+  );
   final observationDriver = ObservationStreamDriver(<EventEnvelope>[
     testEnvelope(eventType: EventType.snapshot, payload: snapshot.toJson()),
   ]);
