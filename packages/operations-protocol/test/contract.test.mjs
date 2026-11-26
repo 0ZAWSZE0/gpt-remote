@@ -1,0 +1,120 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import test from "node:test";
+
+const root = path.resolve(import.meta.dirname, "..");
+const readJson = (relativePath) =>
+  JSON.parse(readFileSync(path.join(root, relativePath), "utf8"));
+const readText = (relativePath) =>
+  readFileSync(path.join(root, relativePath), "utf8");
+
+test("contract defines the authenticated v1 session handshake", () => {
+  const openapi = readJson("openapi.json");
+  const session = openapi.paths["/v1/session"].get;
+
+  assert.match(openapi.openapi, /^3\.1\./);
+  assert.equal(openapi.info.version, "1.0.0");
+  assert.deepEqual(session.security, [{ bearerAuth: [] }]);
+  assert.equal(session.parameters[0].name, "X-Operations-Protocol-Major");
+  assert.equal(session.parameters[0].schema.const, 1);
+  assert.equal(
+    openapi.components.schemas.SessionHandshake.properties.protocolMajor.const,
+    1
+  );
+});
+
+test("contract rejects unknown protocol majors and exposes stable errors", () => {
+  const openapi = readJson("openapi.json");
+  const errors = openapi.components.schemas.ErrorCode.enum;
+
+  assert.ok(errors.includes("not_authorized"));
+  assert.ok(errors.includes("protocol_incompatible"));
+  assert.ok(errors.includes("supervisor_unavailable"));
+  assert.deepEqual(
+    openapi.paths["/v1/session"].get.responses["426"].description,
+    "Unsupported operations protocol major"
+  );
+});
+
+test("websocket envelope is versioned and sequence ordered", () => {
+  const schema = readJson("websocket.schema.json");
+
+  assert.equal(schema.properties.protocolVersion.const, "1.0.0");
+  assert.equal(schema.properties.protocolMajor.const, 1);
+  assert.equal(schema.properties.sequence.minimum, 0);
+  assert.ok(schema.required.includes("sequence"));
+});
+
+test("contract freezes shared service, state, and operation vocabulary", () => {
+  const schemas = readJson("openapi.json").components.schemas;
+
+  assert.deepEqual(schemas.ServiceId.enum, [
+    "gateway",
+    "host-agent",
+    "codex-app-server",
+  ]);
+  assert.deepEqual(schemas.LifecycleState.enum, [
+    "stopped",
+    "starting",
+    "running",
+    "stopping",
+    "stop-timed-out",
+    "failed",
+    "unknown",
+  ]);
+  assert.deepEqual(schemas.HealthState.enum, [
+    "healthy",
+    "unhealthy",
+    "unknown",
+  ]);
+  assert.deepEqual(schemas.DesiredState.enum, ["running", "stopped"]);
+  assert.deepEqual(schemas.GatewayConnectivity.enum, [
+    "connected",
+    "disconnected",
+    "unknown",
+  ]);
+  assert.ok(schemas.FailureCategory.enum.includes("codex_not_authenticated"));
+  assert.ok(schemas.FailureCategory.enum.includes("insufficient_privileges"));
+  assert.ok(schemas.OperationAction.enum.includes("force-stop"));
+  assert.ok(schemas.OperationStatus.enum.includes("waiting-for-user-choice"));
+  assert.ok(schemas.ServiceObservation.required.includes("lifecycleState"));
+  assert.ok(schemas.ServiceObservation.required.includes("healthState"));
+  assert.ok(schemas.ServiceObservation.required.includes("desiredState"));
+});
+
+test("generated language artifacts include the frozen service vocabulary", () => {
+  const rust = readText("generated/rust/operations_contract.rs");
+  const dart = readText("dart/lib/operations_protocol.dart");
+
+  for (const enumName of [
+    "ServiceId",
+    "LifecycleState",
+    "HealthState",
+    "DesiredState",
+    "GatewayConnectivity",
+    "FailureCategory",
+    "OperationAction",
+    "OperationStatus",
+  ]) {
+    assert.match(rust, new RegExp(`pub enum ${enumName}`));
+    assert.match(dart, new RegExp(`enum ${enumName}`));
+  }
+  assert.match(rust, /token", &"<redacted>"/);
+  assert.match(rust, /pub struct ServiceObservation/);
+  assert.match(dart, /class ServiceObservation/);
+  assert.match(rust, /pub struct ServiceOperation/);
+  assert.match(dart, /class ServiceOperation/);
+});
+
+test("generated Rust and Dart DTOs track the contract", () => {
+  const rust = readText("generated/rust/operations_contract.rs");
+  const dart = readText("dart/lib/operations_protocol.dart");
+
+  for (const source of [rust, dart]) {
+    assert.match(source, /1\.0\.0/);
+    assert.match(source, /protocol_?[Mm]ajor/);
+    assert.match(source, /instance_?[Ii]d/);
+    assert.match(source, /started_?[Aa]t/);
+  }
+});

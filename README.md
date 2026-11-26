@@ -31,6 +31,7 @@ Gateway 只转发能力白名单内的 app-server 方法。审批、用户输入
 - Windows 10/11
 - Node.js 22+ 和 pnpm 11+
 - Rust 1.100+
+- Flutter 3.50.0 / Dart 3.14.0（通过 `scripts/flutter.ps1` 使用）
 - Codex CLI 已安装并完成登录，`codex app-server` 可正常启动
 - 已验证版本：Codex `0.172.0`
 
@@ -61,6 +62,10 @@ pnpm host-agent
 4. Agent 首次启动会在日志中打印一次性 Host 入网码，例如 `enrollment_code=ABCD-EFGH`。
 5. 在 Web 左侧 Host 菜单点击 `Add Host`，输入入网码。
 6. Host 完成 Ed25519 challenge 后显示 Online，即可选择项目并发送第一条消息。
+
+## Operations App 开发
+
+Operations App、Service Supervisor 与 operations protocol 的开发说明见 `docs/operations-development.md`。Flutter 必须通过仓库内 wrapper 调用，不得依赖 PATH 中的环境版本。
 
 ## 局域网访问
 

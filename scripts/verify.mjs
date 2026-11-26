@@ -74,6 +74,131 @@ const lanTests = {
   executable: "pnpm",
   args: ["test:lan"],
 };
+const operationsProtocolCheck = {
+  label: "operations protocol check",
+  executable: "pnpm",
+  args: ["--filter", "@gpt-remote/operations-protocol", "check"],
+};
+const operationsProtocolTest = {
+  label: "operations protocol test",
+  executable: "pnpm",
+  args: ["--filter", "@gpt-remote/operations-protocol", "test"],
+};
+const supervisorFormat = {
+  label: "Supervisor format",
+  executable: "cargo",
+  args: [
+    "fmt",
+    "--manifest-path",
+    "apps/service-supervisor/Cargo.toml",
+    "--",
+    "--check",
+  ],
+};
+const supervisorClippy = {
+  label: "Supervisor Clippy",
+  executable: "cargo",
+  args: [
+    "clippy",
+    "--manifest-path",
+    "apps/service-supervisor/Cargo.toml",
+    "--all-targets",
+    "--",
+    "-D",
+    "warnings",
+  ],
+};
+const supervisorTests = {
+  label: "Supervisor tests",
+  executable: "cargo",
+  args: ["test", "--manifest-path", "apps/service-supervisor/Cargo.toml"],
+};
+const flutterPubGet = {
+  label: "Flutter pub get",
+  executable: "powershell",
+  args: [
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-File",
+    "scripts/flutter.ps1",
+    "-Tool",
+    "flutter",
+    "pub",
+    "get",
+    "--enforce-lockfile",
+  ],
+};
+const flutterFormat = {
+  label: "Flutter format",
+  executable: "powershell",
+  args: [
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-File",
+    "scripts/flutter.ps1",
+    "-Tool",
+    "dart",
+    "format",
+    "--output=none",
+    "--set-exit-if-changed",
+    "lib",
+    "test",
+  ],
+};
+const flutterAnalyze = {
+  label: "Flutter analyze",
+  executable: "powershell",
+  args: [
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-File",
+    "scripts/flutter.ps1",
+    "-Tool",
+    "flutter",
+    "analyze",
+    "--no-pub",
+  ],
+};
+const flutterTests = {
+  label: "Flutter tests",
+  executable: "powershell",
+  args: [
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-File",
+    "scripts/flutter.ps1",
+    "-Tool",
+    "flutter",
+    "test",
+    "--no-pub",
+  ],
+};
+const flutterWindowsBuild = {
+  label: "Flutter Windows build",
+  executable: "powershell",
+  args: [
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-File",
+    "scripts/flutter.ps1",
+    "-Tool",
+    "flutter",
+    "build",
+    "windows",
+    "--release",
+    "--no-pub",
+  ],
+};
 const rustFormat = {
   label: "format",
   executable: "cargo",
@@ -131,7 +256,20 @@ const verifierTests = {
   args: ["test:verify"],
 };
 
-const REQUIRED_FULL_COMMANDS = [webE2e, lanTests];
+const REQUIRED_FULL_COMMANDS = [
+  webE2e,
+  lanTests,
+  operationsProtocolCheck,
+  operationsProtocolTest,
+  supervisorFormat,
+  supervisorClippy,
+  supervisorTests,
+  flutterPubGet,
+  flutterFormat,
+  flutterAnalyze,
+  flutterTests,
+  flutterWindowsBuild,
+];
 
 const PROFILES = {
   full: [
@@ -142,6 +280,8 @@ const PROFILES = {
         protocolTypecheck,
         protocolLint,
         protocolTest,
+        operationsProtocolCheck,
+        operationsProtocolTest,
         gatewayBuild,
         gatewayTypecheck,
         gatewayLint,
@@ -154,7 +294,24 @@ const PROFILES = {
     },
     {
       name: "Rust",
-      commands: [rustFormat, rustClippy, rustTests],
+      commands: [
+        rustFormat,
+        rustClippy,
+        rustTests,
+        supervisorFormat,
+        supervisorClippy,
+        supervisorTests,
+      ],
+    },
+    {
+      name: "Flutter",
+      commands: [
+        flutterPubGet,
+        flutterFormat,
+        flutterAnalyze,
+        flutterTests,
+        flutterWindowsBuild,
+      ],
     },
     {
       name: "PowerShell",
@@ -182,13 +339,19 @@ const PROFILES = {
         gatewayTypecheck,
         webTypecheck,
         protocolTest,
+        operationsProtocolCheck,
+        operationsProtocolTest,
         gatewayTest,
         webTest,
       ],
     },
     {
       name: "Rust",
-      commands: [rustFormat],
+      commands: [rustFormat, supervisorFormat],
+    },
+    {
+      name: "Flutter",
+      commands: [flutterPubGet, flutterFormat, flutterAnalyze, flutterTests],
     },
     {
       name: "PowerShell",
@@ -234,11 +397,15 @@ function parseArguments(argv) {
 function validateProfileCoverage(profile) {
   if (profile !== "full") return;
   const labels = new Set(
-    PROFILES.full.flatMap((layer) => layer.commands.map((command) => command.label))
+    PROFILES.full.flatMap((layer) =>
+      layer.commands.map((command) => command.label)
+    )
   );
   for (const command of REQUIRED_FULL_COMMANDS) {
     if (!labels.has(command.label)) {
-      fail(`full profile is missing required full-profile command: ${command.label}`);
+      fail(
+        `full profile is missing required full-profile command: ${command.label}`
+      );
     }
   }
 }

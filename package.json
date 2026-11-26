@@ -28,7 +28,16 @@
     "firewall:lan:remove": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/configure-firewall.ps1 -Remove",
     "prepare": "husky",
     "test:live-smoke:harness": "pnpm --dir apps/web test:live-smoke:harness",
-    "live:smoke": "pnpm --dir apps/web live:smoke"
+    "live:smoke": "pnpm --dir apps/web live:smoke",
+    "operations:protocol:generate": "pnpm --filter @gpt-remote/operations-protocol generate",
+    "operations:protocol:check": "pnpm --filter @gpt-remote/operations-protocol check",
+    "operations:protocol:test": "pnpm --filter @gpt-remote/operations-protocol test",
+    "operations:pub-get": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/flutter.ps1 -Tool flutter pub get --enforce-lockfile",
+    "operations:format": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/flutter.ps1 -Tool dart format --output=none --set-exit-if-changed lib test",
+    "operations:analyze": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/flutter.ps1 -Tool flutter analyze --no-pub",
+    "operations:app:test": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/flutter.ps1 -Tool flutter test --no-pub",
+    "operations:build": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/flutter.ps1 -Tool flutter build windows --release --no-pub",
+    "supervisor:test": "cargo test --manifest-path apps/service-supervisor/Cargo.toml"
   },
   "devDependencies": {
     "husky": "^9.1.7",

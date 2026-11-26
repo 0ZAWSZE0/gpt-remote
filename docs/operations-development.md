@@ -1,0 +1,97 @@
+# Operations Development
+
+Ticket 01 establishes the local Operations runtime contract and toolchain. The Operations App connects only to the current Owner's loopback Service Supervisor; it does not proxy through the Gateway or use the LAN.
+
+## Toolchain
+
+- Flutter `3.50.0`
+- Dart `3.14.0`
+- Rust `1.100+`
+- Windows desktop build support in Visual Studio 2022
+
+Use `scripts/flutter.ps1`, not an ambient Flutter installation. The wrapper resolves `FLUTTER_ROOT` first and otherwise uses `D:\tools\flutter`. It refuses any Flutter/Dart version other than the pinned versions above.
+
+```powershell
+pnpm operations:pub-get
+pnpm operations:format
+pnpm operations:analyze
+pnpm operations:app:test
+pnpm operations:build
+```
+
+The full repository gate runs those checks plus the Supervisor and protocol checks:
+
+```powershell
+pnpm verify
+```
+
+## Protocol
+
+`packages/operations-protocol` is the single source of truth:
+
+- `openapi.json`: OpenAPI 3.1 REST contract.
+- `websocket.schema.json`: ordered WebSocket envelope schema.
+- `generated/rust/operations_contract.rs`: generated Rust DTOs and enums.
+- `dart/lib/operations_protocol.dart`: generated Dart DTOs and enums.
+
+Regenerate after contract changes and commit the generated files:
+
+```powershell
+pnpm operations:protocol:generate
+pnpm operations:protocol:check
+pnpm operations:protocol:test
+```
+
+Unknown protocol majors are rejected. Generated DTOs reject unknown fields.
+
+## Session Descriptor
+
+The Supervisor publishes:
+
+```text
+%LOCALAPPDATA%\GPT Remote Operations\run\supervisor-session.json
+```
+
+The descriptor contains the protocol version, instance ID, PID, random loopback port, per-session bearer token, and start time. Its DACL is protected and grants only the current Owner and `SYSTEM`. The token must never be displayed or logged.
+
+The Operations App validates the descriptor before connecting, uses `127.0.0.1` directly with proxy resolution disabled, requires the bearer token, and verifies that the handshake instance, PID, and start time match the descriptor. A stale descriptor is therefore never followed blindly.
+
+## Windows Plugin Symlinks And Sandbox State
+
+The current Operations App has no native plugins. If a future dependency adds Windows plugin symlinks and `flutter pub get` reports symlink support is unavailable:
+
+1. Enable Windows **Settings > System > For developers > Developer Mode** for the interactive development account.
+2. Run `pnpm operations:pub-get` again from a non-elevated shell.
+3. Do not run the app elevated just to obtain symlink support.
+
+When a disposable sandbox must not read or write the real user profile, redirect both app-data roots before invoking Flutter or tests:
+
+```powershell
+$env:APPDATA = Join-Path $PWD '.scratch\appdata\roaming'
+$env:LOCALAPPDATA = Join-Path $PWD '.scratch\appdata\local'
+New-Item -ItemType Directory -Force $env:APPDATA, $env:LOCALAPPDATA
+pnpm operations:app:test
+```
+
+Do not use redirected `LOCALAPPDATA` when testing against the real Service Supervisor, because that changes where `supervisor-session.json` is discovered.
+
+## Failure-Closed Coverage
+
+The ticket 01 tests cover:
+
+- Single-instance enforcement.
+- Random loopback binding and rejection on non-loopback interface addresses.
+- Missing, invalid, and wrong bearer tokens.
+- Browser `Origin` rejection.
+- Protocol-major mismatch.
+- Protected current-Owner descriptor ACL.
+- Stale descriptor identity and stale-token rejection.
+- Descriptor fields that try to introduce a network host.
+- Connected, disconnected, retry, and remediation UI behavior.
+- Committed light/dark golden images at `1440x900` and `1024x720`.
+
+Goldens compare against committed images. Update them only for an intentional visual change:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/flutter.ps1 -Tool flutter test --no-pub --update-goldens test/golden/connection_page_golden_test.dart
+```

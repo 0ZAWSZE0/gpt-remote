@@ -1,0 +1,44 @@
+import 'package:material_ui/material_ui.dart';
+
+import 'features/connection/connection_page.dart';
+import 'session/supervisor_connector.dart';
+
+final class OperationsApp extends StatelessWidget {
+  const OperationsApp({
+    super.key,
+    required this.connector,
+    this.themeMode = ThemeMode.system,
+  });
+
+  final SupervisorConnector connector;
+  final ThemeMode themeMode;
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'GPT Remote Operations',
+      debugShowCheckedModeBanner: false,
+      themeMode: themeMode,
+      locale: const Locale('zh', 'CN'),
+      supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      theme: _theme(Brightness.light),
+      darkTheme: _theme(Brightness.dark),
+      home: ConnectionPage(connector: connector),
+    );
+  }
+
+  ThemeData _theme(Brightness brightness) {
+    final scheme = ColorScheme.fromSeed(
+      seedColor: const Color(0xFF006A6A),
+      brightness: brightness,
+    );
+    return ThemeData(
+      colorScheme: scheme,
+      useMaterial3: true,
+      visualDensity: VisualDensity.standard,
+      scaffoldBackgroundColor: scheme.surface,
+      fontFamily: 'NotoSansSC',
+    );
+  }
+}

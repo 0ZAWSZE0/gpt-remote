@@ -1,0 +1,662 @@
+#!/usr/bin/env node
+
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import process from "node:process";
+
+const root = path.resolve(import.meta.dirname, "..");
+const openapi = JSON.parse(
+  readFileSync(path.join(root, "openapi.json"), "utf8")
+);
+const websocket = JSON.parse(
+  readFileSync(path.join(root, "websocket.schema.json"), "utf8")
+);
+const schemas = openapi.components.schemas;
+const version = openapi.info.version;
+const protocolMajor = schemas.SessionHandshake.properties.protocolMajor.const;
+const header = openapi.paths["/v1/session"].get.parameters.find(
+  (parameter) => parameter.name === "X-Operations-Protocol-Major"
+);
+const errorCodes = schemas.ErrorCode.enum;
+const enumNames = [
+  "ServiceId",
+  "LifecycleState",
+  "HealthState",
+  "DesiredState",
+  "GatewayConnectivity",
+  "StackSummary",
+  "FailureCategory",
+  "InstanceKind",
+  "OperationAction",
+  "OperationStatus",
+  "EventType",
+  "ErrorCode",
+];
+const check = process.argv.includes("--check");
+
+function pascalCase(value) {
+  return value
+    .split(/[-_.]/)
+    .filter(Boolean)
+    .map((part) => part[0].toUpperCase() + part.slice(1))
+    .join("");
+}
+
+function camelCase(value) {
+  const pascal = pascalCase(value);
+  return pascal[0].toLowerCase() + pascal.slice(1);
+}
+
+function rustEnum(name, values) {
+  return `#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ${name} {
+${values.map((value) => `    #[serde(rename = ${JSON.stringify(value)})]\n    ${pascalCase(value)},`).join("\n")}
+}`;
+}
+
+function dartEnum(name, values) {
+  return `enum ${name} {
+${values.map((value, index) => `  ${camelCase(value)}(${JSON.stringify(value)})${index === values.length - 1 ? ";" : ","}`).join("\n")}
+
+  const ${name}(this.wireValue);
+
+  final String wireValue;
+
+  static ${name} fromJson(Object? value) {
+    return switch (value) {
+${values.map((value) => `      ${JSON.stringify(value)} => ${name}.${camelCase(value)},`).join("\n")}
+      _ => throw FormatException('Invalid ${name} value.'),
+    };
+  }
+}`;
+}
+
+const rustEnums = enumNames
+  .map((name) => rustEnum(name, schemas[name].enum))
+  .join("\n\n");
+const dartEnums = enumNames
+  .map((name) => dartEnum(name, schemas[name].enum))
+  .join("\n\n");
+
+const rustSource = `// Generated from openapi.json and websocket.schema.json.
+// Run: pnpm --filter @gpt-remote/operations-protocol generate
+// Do not edit by hand.
+
+pub const PROTOCOL_VERSION: &str = ${JSON.stringify(version)};
+pub const PROTOCOL_MAJOR: u16 = ${protocolMajor};
+pub const PROTOCOL_MAJOR_HEADER: &str = ${JSON.stringify(header.name.toLowerCase())};
+pub const SESSION_PATH: &str = "/v1/session";
+pub const ERROR_CODES: &[&str] = &[
+${errorCodes.map((code) => `    ${JSON.stringify(code)},`).join("\n")}
+];
+
+${rustEnums}
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionDescriptor {
+    pub protocol_version: String,
+    pub protocol_major: u16,
+    pub instance_id: String,
+    pub pid: u32,
+    pub port: u16,
+    pub token: String,
+    pub started_at: String,
+}
+
+impl std::fmt::Debug for SessionDescriptor {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SessionDescriptor")
+            .field("protocol_version", &self.protocol_version)
+            .field("protocol_major", &self.protocol_major)
+            .field("instance_id", &self.instance_id)
+            .field("pid", &self.pid)
+            .field("port", &self.port)
+            .field("token", &"<redacted>")
+            .field("started_at", &self.started_at)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionHandshake {
+    pub protocol_version: String,
+    pub protocol_major: u16,
+    pub instance_id: String,
+    pub supervisor_version: String,
+    pub pid: u32,
+    pub started_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RestartPolicy {
+    pub automatic: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceObservation {
+    pub service_id: ServiceId,
+    pub parent_service_id: Option<ServiceId>,
+    pub lifecycle_state: LifecycleState,
+    pub health_state: HealthState,
+    pub desired_state: DesiredState,
+    pub gateway_connectivity: Option<GatewayConnectivity>,
+    pub failure_category: Option<FailureCategory>,
+    pub instance_kind: Option<InstanceKind>,
+    pub restart_policy: RestartPolicy,
+    pub last_transition_at: String,
+    pub current_operation_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceOperation {
+    pub id: String,
+    pub client_operation_id: String,
+    pub service_id: Option<ServiceId>,
+    pub action: OperationAction,
+    pub status: OperationStatus,
+    pub progress: f64,
+    pub message: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EventEnvelope {
+    pub protocol_version: String,
+    pub protocol_major: u16,
+    pub sequence: u64,
+    #[serde(rename = "type")]
+    pub event_type: EventType,
+    pub payload: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApiError {
+    pub code: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remediation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ErrorEnvelope {
+    pub error: ApiError,
+}
+`;
+
+const dartSource = `// Generated from openapi.json and websocket.schema.json.
+// Run: pnpm --filter @gpt-remote/operations-protocol generate
+// Do not edit by hand.
+
+const String operationsProtocolVersion = ${JSON.stringify(version)};
+const int operationsProtocolMajor = ${protocolMajor};
+const String operationsProtocolMajorHeader = ${JSON.stringify(header.name)};
+const String operationsSessionPath = '/v1/session';
+const List<String> operationsErrorCodes = <String>[
+${errorCodes.map((code) => `  ${JSON.stringify(code)},`).join("\n")}
+];
+
+${dartEnums}
+
+class SessionDescriptor {
+  const SessionDescriptor({
+    required this.protocolVersion,
+    required this.protocolMajor,
+    required this.instanceId,
+    required this.pid,
+    required this.port,
+    required this.token,
+    required this.startedAt,
+  });
+
+  factory SessionDescriptor.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'protocolVersion',
+      'protocolMajor',
+      'instanceId',
+      'pid',
+      'port',
+      'token',
+      'startedAt',
+    });
+    return SessionDescriptor(
+      protocolVersion: _requiredString(json, 'protocolVersion'),
+      protocolMajor: _requiredInt(json, 'protocolMajor'),
+      instanceId: _requiredString(json, 'instanceId'),
+      pid: _requiredInt(json, 'pid'),
+      port: _requiredInt(json, 'port'),
+      token: _requiredString(json, 'token'),
+      startedAt: _requiredString(json, 'startedAt'),
+    );
+  }
+
+  final String protocolVersion;
+  final int protocolMajor;
+  final String instanceId;
+  final int pid;
+  final int port;
+  final String token;
+  final String startedAt;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'protocolVersion': protocolVersion,
+    'protocolMajor': protocolMajor,
+    'instanceId': instanceId,
+    'pid': pid,
+    'port': port,
+    'token': token,
+    'startedAt': startedAt,
+  };
+
+  @override
+  String toString() {
+    return 'SessionDescriptor(protocolVersion: $protocolVersion, '
+        'protocolMajor: $protocolMajor, instanceId: $instanceId, pid: $pid, '
+        'port: $port, token: <redacted>, startedAt: $startedAt)';
+  }
+}
+
+class SessionHandshake {
+  const SessionHandshake({
+    required this.protocolVersion,
+    required this.protocolMajor,
+    required this.instanceId,
+    required this.supervisorVersion,
+    required this.pid,
+    required this.startedAt,
+  });
+
+  factory SessionHandshake.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'protocolVersion',
+      'protocolMajor',
+      'instanceId',
+      'supervisorVersion',
+      'pid',
+      'startedAt',
+    });
+    return SessionHandshake(
+      protocolVersion: _requiredString(json, 'protocolVersion'),
+      protocolMajor: _requiredInt(json, 'protocolMajor'),
+      instanceId: _requiredString(json, 'instanceId'),
+      supervisorVersion: _requiredString(json, 'supervisorVersion'),
+      pid: _requiredInt(json, 'pid'),
+      startedAt: _requiredString(json, 'startedAt'),
+    );
+  }
+
+  final String protocolVersion;
+  final int protocolMajor;
+  final String instanceId;
+  final String supervisorVersion;
+  final int pid;
+  final String startedAt;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'protocolVersion': protocolVersion,
+    'protocolMajor': protocolMajor,
+    'instanceId': instanceId,
+    'supervisorVersion': supervisorVersion,
+    'pid': pid,
+    'startedAt': startedAt,
+  };
+}
+
+class RestartPolicy {
+  const RestartPolicy({required this.automatic});
+
+  factory RestartPolicy.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{'automatic'});
+    return RestartPolicy(automatic: _requiredBool(json, 'automatic'));
+  }
+
+  final bool automatic;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{'automatic': automatic};
+}
+
+class ServiceObservation {
+  const ServiceObservation({
+    required this.serviceId,
+    required this.parentServiceId,
+    required this.lifecycleState,
+    required this.healthState,
+    required this.desiredState,
+    required this.gatewayConnectivity,
+    required this.failureCategory,
+    required this.instanceKind,
+    required this.restartPolicy,
+    required this.lastTransitionAt,
+    required this.currentOperationId,
+  });
+
+  factory ServiceObservation.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'serviceId',
+      'parentServiceId',
+      'lifecycleState',
+      'healthState',
+      'desiredState',
+      'gatewayConnectivity',
+      'failureCategory',
+      'instanceKind',
+      'restartPolicy',
+      'lastTransitionAt',
+      'currentOperationId',
+    });
+    return ServiceObservation(
+      serviceId: ServiceId.fromJson(_requiredValue(json, 'serviceId')),
+      parentServiceId: _nullableValue(
+        json,
+        'parentServiceId',
+        ServiceId.fromJson,
+      ),
+      lifecycleState: LifecycleState.fromJson(
+        _requiredValue(json, 'lifecycleState'),
+      ),
+      healthState: HealthState.fromJson(_requiredValue(json, 'healthState')),
+      desiredState: DesiredState.fromJson(_requiredValue(json, 'desiredState')),
+      gatewayConnectivity: _nullableValue(
+        json,
+        'gatewayConnectivity',
+        GatewayConnectivity.fromJson,
+      ),
+      failureCategory: _nullableValue(
+        json,
+        'failureCategory',
+        FailureCategory.fromJson,
+      ),
+      instanceKind: _nullableValue(
+        json,
+        'instanceKind',
+        InstanceKind.fromJson,
+      ),
+      restartPolicy: RestartPolicy.fromJson(
+        _requiredMap(json, 'restartPolicy'),
+      ),
+      lastTransitionAt: _requiredString(json, 'lastTransitionAt'),
+      currentOperationId: _nullableString(json, 'currentOperationId'),
+    );
+  }
+
+  final ServiceId serviceId;
+  final ServiceId? parentServiceId;
+  final LifecycleState lifecycleState;
+  final HealthState healthState;
+  final DesiredState desiredState;
+  final GatewayConnectivity? gatewayConnectivity;
+  final FailureCategory? failureCategory;
+  final InstanceKind? instanceKind;
+  final RestartPolicy restartPolicy;
+  final String lastTransitionAt;
+  final String? currentOperationId;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'serviceId': serviceId.wireValue,
+    'parentServiceId': parentServiceId?.wireValue,
+    'lifecycleState': lifecycleState.wireValue,
+    'healthState': healthState.wireValue,
+    'desiredState': desiredState.wireValue,
+    'gatewayConnectivity': gatewayConnectivity?.wireValue,
+    'failureCategory': failureCategory?.wireValue,
+    'instanceKind': instanceKind?.wireValue,
+    'restartPolicy': restartPolicy.toJson(),
+    'lastTransitionAt': lastTransitionAt,
+    'currentOperationId': currentOperationId,
+  };
+}
+
+class ServiceOperation {
+  const ServiceOperation({
+    required this.id,
+    required this.clientOperationId,
+    required this.serviceId,
+    required this.action,
+    required this.status,
+    required this.progress,
+    required this.message,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  factory ServiceOperation.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'id',
+      'clientOperationId',
+      'serviceId',
+      'action',
+      'status',
+      'progress',
+      'message',
+      'createdAt',
+      'updatedAt',
+    });
+    return ServiceOperation(
+      id: _requiredString(json, 'id'),
+      clientOperationId: _requiredString(json, 'clientOperationId'),
+      serviceId: _nullableValue(json, 'serviceId', ServiceId.fromJson),
+      action: OperationAction.fromJson(_requiredValue(json, 'action')),
+      status: OperationStatus.fromJson(_requiredValue(json, 'status')),
+      progress: _requiredDouble(json, 'progress'),
+      message: _nullableString(json, 'message'),
+      createdAt: _requiredString(json, 'createdAt'),
+      updatedAt: _requiredString(json, 'updatedAt'),
+    );
+  }
+
+  final String id;
+  final String clientOperationId;
+  final ServiceId? serviceId;
+  final OperationAction action;
+  final OperationStatus status;
+  final double progress;
+  final String? message;
+  final String createdAt;
+  final String updatedAt;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'id': id,
+    'clientOperationId': clientOperationId,
+    'serviceId': serviceId?.wireValue,
+    'action': action.wireValue,
+    'status': status.wireValue,
+    'progress': progress,
+    'message': message,
+    'createdAt': createdAt,
+    'updatedAt': updatedAt,
+  };
+}
+
+class EventEnvelope {
+  const EventEnvelope({
+    required this.protocolVersion,
+    required this.protocolMajor,
+    required this.sequence,
+    required this.eventType,
+    required this.payload,
+  });
+
+  factory EventEnvelope.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'protocolVersion',
+      'protocolMajor',
+      'sequence',
+      'type',
+      'payload',
+    });
+    return EventEnvelope(
+      protocolVersion: _requiredString(json, 'protocolVersion'),
+      protocolMajor: _requiredInt(json, 'protocolMajor'),
+      sequence: _requiredInt(json, 'sequence'),
+      eventType: EventType.fromJson(_requiredValue(json, 'type')),
+      payload: _requiredMap(json, 'payload'),
+    );
+  }
+
+  final String protocolVersion;
+  final int protocolMajor;
+  final int sequence;
+  final EventType eventType;
+  final Map<String, dynamic> payload;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'protocolVersion': protocolVersion,
+    'protocolMajor': protocolMajor,
+    'sequence': sequence,
+    'type': eventType.wireValue,
+    'payload': payload,
+  };
+}
+
+class ApiError {
+  const ApiError({
+    required this.code,
+    required this.message,
+    this.remediation,
+  });
+
+  factory ApiError.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'code',
+      'message',
+      'remediation',
+    });
+    return ApiError(
+      code: _requiredString(json, 'code'),
+      message: _requiredString(json, 'message'),
+      remediation: _nullableString(json, 'remediation'),
+    );
+  }
+
+  final String code;
+  final String message;
+  final String? remediation;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'code': code,
+    'message': message,
+    if (remediation != null) 'remediation': remediation,
+  };
+}
+
+class ApiErrorEnvelope {
+  const ApiErrorEnvelope({required this.error});
+
+  factory ApiErrorEnvelope.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{'error'});
+    return ApiErrorEnvelope(error: ApiError.fromJson(_requiredMap(json, 'error')));
+  }
+
+  final ApiError error;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{'error': error.toJson()};
+}
+
+void _rejectUnknownFields(Map<String, dynamic> json, Set<String> allowed) {
+  final unknown = json.keys.where((key) => !allowed.contains(key)).toList()
+    ..sort();
+  if (unknown.isNotEmpty) {
+    throw FormatException('Unexpected fields: ' + unknown.join(', '));
+  }
+}
+
+Object? _requiredValue(Map<String, dynamic> json, String key) {
+  if (!json.containsKey(key)) {
+    throw FormatException('Missing field: ' + key);
+  }
+  return json[key];
+}
+
+String _requiredString(Map<String, dynamic> json, String key) {
+  final Object? value = _requiredValue(json, key);
+  if (value is! String || value.isEmpty) {
+    throw FormatException('Missing or invalid string field: ' + key);
+  }
+  return value;
+}
+
+String? _nullableString(Map<String, dynamic> json, String key) {
+  final Object? value = _requiredValue(json, key);
+  if (value == null) return null;
+  if (value is String) return value;
+  throw FormatException('Missing or invalid nullable string field: ' + key);
+}
+
+int _requiredInt(Map<String, dynamic> json, String key) {
+  final Object? value = _requiredValue(json, key);
+  if (value is! int) {
+    throw FormatException('Missing or invalid integer field: ' + key);
+  }
+  return value;
+}
+
+double _requiredDouble(Map<String, dynamic> json, String key) {
+  final Object? value = _requiredValue(json, key);
+  if (value is! num) {
+    throw FormatException('Missing or invalid number field: ' + key);
+  }
+  return value.toDouble();
+}
+
+bool _requiredBool(Map<String, dynamic> json, String key) {
+  final Object? value = _requiredValue(json, key);
+  if (value is! bool) {
+    throw FormatException('Missing or invalid boolean field: ' + key);
+  }
+  return value;
+}
+
+Map<String, dynamic> _requiredMap(Map<String, dynamic> json, String key) {
+  final Object? value = _requiredValue(json, key);
+  if (value is! Map<String, dynamic>) {
+    throw FormatException('Missing or invalid object field: ' + key);
+  }
+  return value;
+}
+
+T? _nullableValue<T>(
+  Map<String, dynamic> json,
+  String key,
+  T Function(Object?) parse,
+) {
+  final Object? value = _requiredValue(json, key);
+  return value == null ? null : parse(value);
+}
+`;
+
+const artifacts = {
+  [path.join(root, "generated/rust/operations_contract.rs")]: rustSource,
+  [path.join(root, "dart/lib/operations_protocol.dart")]: dartSource,
+};
+
+let stale = false;
+for (const [file, expected] of Object.entries(artifacts)) {
+  const actual = existsSync(file) ? readFileSync(file, "utf8") : "";
+  if (actual === expected) continue;
+
+  stale = true;
+  if (!check) {
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, expected, "utf8");
+  }
+}
+
+if (check && stale) {
+  console.error(
+    "Operations protocol generated artifacts are stale; run pnpm --filter @gpt-remote/operations-protocol generate."
+  );
+  process.exit(1);
+}
+
+if (!check) {
+  console.log("Generated Rust and Dart operations protocol artifacts.");
+}

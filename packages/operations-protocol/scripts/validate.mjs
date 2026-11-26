@@ -1,0 +1,178 @@
+#!/usr/bin/env node
+
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+const root = path.resolve(import.meta.dirname, "..");
+const openapi = JSON.parse(
+  readFileSync(path.join(root, "openapi.json"), "utf8")
+);
+const websocket = JSON.parse(
+  readFileSync(path.join(root, "websocket.schema.json"), "utf8")
+);
+
+function fail(message) {
+  throw new Error(message);
+}
+
+function assert(condition, message) {
+  if (!condition) fail(message);
+}
+
+assert(/^3\.1\./.test(openapi.openapi), "OpenAPI document must use 3.1");
+assert(openapi.info?.version === "1.0.0", "Protocol version must be 1.0.0");
+assert(
+  openapi.components?.securitySchemes?.bearerAuth?.scheme === "bearer",
+  "Session API must require bearer authentication"
+);
+
+for (const route of Object.keys(openapi.paths)) {
+  assert(route.startsWith("/v1/"), `route ${route} is outside /v1`);
+}
+
+const session = openapi.paths["/v1/session"]?.get;
+assert(session, "GET /v1/session is required");
+assert(
+  session.security?.some((entry) => Array.isArray(entry.bearerAuth)),
+  "GET /v1/session must require bearerAuth"
+);
+assert(
+  session.parameters?.some(
+    (parameter) =>
+      parameter.name === "X-Operations-Protocol-Major" &&
+      parameter.schema?.const === 1
+  ),
+  "Session handshake must declare protocol major 1"
+);
+assert(
+  session.responses?.["426"]?.description ===
+    "Unsupported operations protocol major",
+  "Protocol mismatch must have a stable 426 response"
+);
+
+for (const name of ["SessionDescriptor", "SessionHandshake", "ErrorEnvelope"]) {
+  const schema = openapi.components?.schemas?.[name];
+  assert(schema?.type === "object", `${name} must be an object schema`);
+  assert(
+    schema.additionalProperties === false,
+    `${name} must reject unknown fields`
+  );
+}
+
+const descriptorRequired =
+  openapi.components.schemas.SessionDescriptor.required ?? [];
+for (const field of [
+  "protocolVersion",
+  "protocolMajor",
+  "instanceId",
+  "pid",
+  "port",
+  "token",
+  "startedAt",
+]) {
+  assert(
+    descriptorRequired.includes(field),
+    `SessionDescriptor missing ${field}`
+  );
+}
+
+const expectedEnums = {
+  ServiceId: ["gateway", "host-agent", "codex-app-server"],
+  LifecycleState: [
+    "stopped",
+    "starting",
+    "running",
+    "stopping",
+    "stop-timed-out",
+    "failed",
+    "unknown",
+  ],
+  HealthState: ["healthy", "unhealthy", "unknown"],
+  DesiredState: ["running", "stopped"],
+  GatewayConnectivity: ["connected", "disconnected", "unknown"],
+  StackSummary: ["healthy", "degraded", "unhealthy", "stopped", "unknown"],
+  FailureCategory: [
+    "gateway_unreachable",
+    "gateway_invalid_response",
+    "host_agent_unreachable",
+    "host_agent_gateway_disconnected",
+    "codex_cli_missing",
+    "codex_not_authenticated",
+    "app_server_start_failed",
+    "app_server_crashed",
+    "app_server_incompatible",
+    "configuration_invalid",
+    "insufficient_privileges",
+    "unknown_failure",
+  ],
+  InstanceKind: ["managed", "unmanaged"],
+  OperationAction: [
+    "inspect",
+    "start",
+    "stop",
+    "restart",
+    "force-stop",
+    "start-all",
+    "stop-all",
+  ],
+  OperationStatus: [
+    "queued",
+    "running",
+    "waiting-for-user-choice",
+    "succeeded",
+    "failed",
+    "cancelled",
+    "stop-timed-out",
+  ],
+};
+for (const [name, expected] of Object.entries(expectedEnums)) {
+  assert(
+    JSON.stringify(openapi.components.schemas[name]?.enum) ===
+      JSON.stringify(expected),
+    `${name} enum does not match the frozen operations vocabulary`
+  );
+}
+
+const observationRequired =
+  openapi.components.schemas.ServiceObservation?.required ?? [];
+for (const field of [
+  "serviceId",
+  "parentServiceId",
+  "lifecycleState",
+  "healthState",
+  "desiredState",
+  "gatewayConnectivity",
+  "failureCategory",
+  "instanceKind",
+  "restartPolicy",
+  "lastTransitionAt",
+  "currentOperationId",
+]) {
+  assert(
+    observationRequired.includes(field),
+    `ServiceObservation missing ${field}`
+  );
+}
+
+assert(
+  JSON.stringify(websocket.properties?.type?.enum) ===
+    JSON.stringify(openapi.components.schemas.EventType.enum),
+  "WebSocket event types must match the OpenAPI EventType enum"
+);
+
+assert(
+  websocket.$schema,
+  "WebSocket envelope must declare a JSON Schema dialect"
+);
+assert(
+  websocket.properties?.protocolVersion?.const === "1.0.0",
+  "WebSocket envelope protocol version mismatch"
+);
+assert(
+  websocket.properties?.sequence?.minimum === 0,
+  "WebSocket envelope sequence must be non-negative"
+);
+
+console.log(
+  "Operations protocol contract valid: OpenAPI 3.1 and WebSocket schema."
+);

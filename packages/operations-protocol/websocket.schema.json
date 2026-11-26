@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gpt-remote.invalid/operations/websocket-envelope.schema.json",
+  "title": "GPT Remote Operations WebSocket Envelope",
+  "description": "Versioned ordered envelope reserved for later operations event streaming.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocolVersion",
+    "protocolMajor",
+    "sequence",
+    "type",
+    "payload"
+  ],
+  "properties": {
+    "protocolVersion": {
+      "const": "1.0.0"
+    },
+    "protocolMajor": {
+      "const": 1
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "snapshot",
+        "service.observation",
+        "operation",
+        "service.event",
+        "log.excerpt",
+        "notification",
+        "network.readiness"
+      ]
+    },
+    "payload": {
+      "type": "object"
+    }
+  }
+}
