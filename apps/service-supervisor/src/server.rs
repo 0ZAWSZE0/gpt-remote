@@ -7,7 +7,10 @@ use crate::operations_contract::{
     ApiError, ErrorEnvelope, EventEnvelope, EventType, PROTOCOL_MAJOR, PROTOCOL_MAJOR_HEADER,
     PROTOCOL_VERSION, ServiceId, ServiceOperationRequest, SessionDescriptor, SessionHandshake,
 };
-use crate::runtime::{GatewayRuntime, OperationRejection, RuntimeTasks, SubmittedOperation};
+use crate::persistence::StateStore;
+use crate::runtime::{
+    GatewayRuntime, OperationRejection, RootServiceRuntime, RuntimeTasks, SubmittedOperation,
+};
 use anyhow::{Context, Result};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -47,6 +50,7 @@ struct EventsQuery {
 
 pub async fn run(config: SupervisorConfig) -> Result<()> {
     let _instance = InstanceGuard::acquire(&config.runtime_dir)?;
+    let state_store = StateStore::open(&config.data_dir)?;
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
@@ -81,24 +85,37 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
         None => free_loopback_port()?,
     };
     let host_management_token = generate_session_token();
-    let observations = ObservationStore::new(vec![
-        ServiceDefinition::gateway(&config),
-        ServiceDefinition::host_agent(&config, host_management_port, &host_management_token),
-        ServiceDefinition::observed_app_server(),
-    ]);
-    let runtime = GatewayRuntime::start(&config, observations.clone());
+    let gateway_definition = ServiceDefinition::gateway(&config);
+    let host_agent_definition =
+        ServiceDefinition::host_agent(&config, host_management_port, &host_management_token);
+    let observations = ObservationStore::with_state(
+        vec![
+            gateway_definition,
+            host_agent_definition.clone(),
+            ServiceDefinition::observed_app_server(),
+        ],
+        state_store.clone(),
+    );
+    let runtime = GatewayRuntime::start(&config, observations.clone(), state_store.clone());
+    let host_agent = RootServiceRuntime::new(
+        host_agent_definition,
+        observations.clone(),
+        state_store.clone(),
+        &config,
+    );
     let state = ApiState {
         token: Arc::from(token),
         handshake,
         observations: observations.clone(),
-        runtime,
+        runtime: runtime.clone(),
     };
     let router = router(state);
     let _runtime_tasks = RuntimeTasks::start(
         &config,
         observations,
-        host_management_port,
-        &host_management_token,
+        state_store,
+        runtime.clone(),
+        host_agent,
     )
     .await;
 

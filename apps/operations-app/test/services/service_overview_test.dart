@@ -149,6 +149,7 @@ void main() {
       expect(find.text('Codex app-server'), findsOneWidget);
       expect(find.byIcon(Icons.subdirectory_arrow_right), findsOneWidget);
       expect(find.text('unmanaged'), findsOneWidget);
+      expect(find.text('外部实例'), findsOneWidget);
     },
   );
 }

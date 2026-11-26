@@ -920,12 +920,16 @@ enum _ServicePresentation {
   healthy,
   unhealthy,
   stopped,
+  unmanaged,
   unknown;
 
   factory _ServicePresentation.forObservation(ServiceObservation service) {
     if (service.lifecycleState == LifecycleState.stopped &&
         service.desiredState == DesiredState.stopped) {
       return _ServicePresentation.stopped;
+    }
+    if (service.instanceKind == InstanceKind.unmanaged) {
+      return _ServicePresentation.unmanaged;
     }
     if (service.lifecycleState == LifecycleState.failed ||
         service.healthState == HealthState.unhealthy) {
@@ -941,6 +945,7 @@ enum _ServicePresentation {
     _ServicePresentation.healthy => '健康',
     _ServicePresentation.unhealthy => '不健康',
     _ServicePresentation.stopped => '已停止',
+    _ServicePresentation.unmanaged => '外部实例',
     _ServicePresentation.unknown => '状态未知',
   };
 
@@ -948,6 +953,7 @@ enum _ServicePresentation {
     _ServicePresentation.healthy => Icons.check_circle_outline,
     _ServicePresentation.unhealthy => Icons.error,
     _ServicePresentation.stopped => Icons.stop_circle_outlined,
+    _ServicePresentation.unmanaged => Icons.link_off,
     _ServicePresentation.unknown => Icons.help_outline,
   };
 
@@ -955,6 +961,7 @@ enum _ServicePresentation {
     _ServicePresentation.healthy => const Color(0xFF16784A),
     _ServicePresentation.unhealthy => const Color(0xFFB3261E),
     _ServicePresentation.stopped => const Color(0xFF5F6368),
+    _ServicePresentation.unmanaged => const Color(0xFF9A6700),
     _ServicePresentation.unknown => const Color(0xFF9A6700),
   };
 }

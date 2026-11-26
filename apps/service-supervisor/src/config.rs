@@ -10,13 +10,24 @@ const DEFAULT_HEALTH_TIMEOUT: Duration = Duration::from_secs(3);
 const DEFAULT_HEALTH_STALE_AFTER: Duration = Duration::from_secs(15);
 const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(15);
+const DEFAULT_RECOVERY_WINDOW: Duration = Duration::from_secs(10 * 60);
+const DEFAULT_RECOVERY_HEALTHY_RESET: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Debug)]
 pub struct SupervisorConfig {
     pub runtime_dir: PathBuf,
+    pub data_dir: PathBuf,
     pub gateway: GatewayConfig,
     pub host_agent: HostAgentConfig,
     pub health: HealthCheckConfig,
+    pub recovery: RecoveryConfig,
+}
+
+#[derive(Clone, Debug)]
+pub struct RecoveryConfig {
+    pub delays: [Duration; 3],
+    pub window: Duration,
+    pub healthy_reset: Duration,
 }
 
 #[derive(Clone, Debug)]
@@ -58,8 +69,17 @@ impl SupervisorConfig {
             })
             .context("could not determine the current user's local application data")?;
         let data_root = local_app_data.join("GPT Remote Operations");
-        let runtime_dir =
-            env_path("GPT_REMOTE_OPERATIONS_RUNTIME_DIR").unwrap_or_else(|| data_root.join("run"));
+        let runtime_override = env_path("GPT_REMOTE_OPERATIONS_RUNTIME_DIR");
+        let runtime_dir = runtime_override
+            .clone()
+            .unwrap_or_else(|| data_root.join("run"));
+        let operations_data_dir = env_path("GPT_REMOTE_OPERATIONS_DATA_DIR").unwrap_or_else(|| {
+            if runtime_override.is_some() {
+                runtime_dir.join("data")
+            } else {
+                data_root.join("data")
+            }
+        });
         let install_root = env_path("GPT_REMOTE_OPERATIONS_INSTALL_ROOT")
             .or_else(|| {
                 env::current_exe()
@@ -114,9 +134,24 @@ impl SupervisorConfig {
         if health.stale_after < health.interval {
             bail!("health stale threshold must not be shorter than the steady probe interval");
         }
+        let recovery = RecoveryConfig {
+            delays: env_recovery_delays("GPT_REMOTE_OPERATIONS_RECOVERY_DELAYS_MS")?,
+            window: env_duration(
+                "GPT_REMOTE_OPERATIONS_RECOVERY_WINDOW_MS",
+                DEFAULT_RECOVERY_WINDOW,
+            )?,
+            healthy_reset: env_duration(
+                "GPT_REMOTE_OPERATIONS_RECOVERY_HEALTHY_RESET_MS",
+                DEFAULT_RECOVERY_HEALTHY_RESET,
+            )?,
+        };
+        if recovery.window < recovery.delays[2] {
+            bail!("recovery window must not be shorter than the third retry delay");
+        }
 
         Ok(Self {
             runtime_dir,
+            data_dir: operations_data_dir,
             gateway: GatewayConfig {
                 node_program,
                 entrypoint,
@@ -142,8 +177,33 @@ impl SupervisorConfig {
                 management_port: host_agent_management_port,
             },
             health,
+            recovery,
         })
     }
+}
+
+fn env_recovery_delays(name: &str) -> Result<[Duration; 3]> {
+    let Some(value) = env::var(name).ok() else {
+        return Ok([
+            Duration::from_secs(5),
+            Duration::from_secs(15),
+            Duration::from_secs(30),
+        ]);
+    };
+    let values = value
+        .split(',')
+        .map(str::trim)
+        .map(|part| part.parse::<u64>())
+        .collect::<Result<Vec<_>, _>>()
+        .with_context(|| format!("{name} must contain three positive millisecond values"))?;
+    if values.len() != 3 || values.contains(&0) {
+        bail!("{name} must contain exactly three positive millisecond values");
+    }
+    Ok([
+        Duration::from_millis(values[0]),
+        Duration::from_millis(values[1]),
+        Duration::from_millis(values[2]),
+    ])
 }
 
 fn env_path(name: &str) -> Option<PathBuf> {
