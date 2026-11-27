@@ -25,6 +25,46 @@ The full repository gate runs those checks plus the Supervisor and protocol chec
 pnpm verify
 ```
 
+## Packaging
+
+The per-user release is built with Inno Setup and the pinned toolchain. Inno Setup is a build-time dependency only; use the user-local compiler if it is not already available:
+
+```powershell
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/package-windows.ps1 -ProvisionInno
+```
+
+The wrapper builds the Gateway and Web Control Plane, the Rust Supervisor and recovery helper, Host Agent, and the Flutter Operations App. It stages the complete immutable payload under `output/windows/stage/versions/<version>/` and bundles the pinned Node `v22.23.5` runtime at `node/node.exe`. The Gateway production tree is deployed with the hoisted node linker so it has no links back to the developer workspace. Codex remains an external Owner-managed executable; it is never copied into the payload.
+
+The installer target is `%LOCALAPPDATA%\Programs\GPT Remote Operations`. It uses only HKCU and writes no Program Files data, requests no elevation, and never changes Windows Firewall rules. The stable identities are:
+
+- Start Menu shortcut and runtime AUMID: `GPTRemote.Operations`.
+- Recovery URI: `gptremote-recovery://start` and `gptremote-recovery://restart`; other URI verbs are rejected.
+- Current-user Task Scheduler tasks: `Service Supervisor` and `Operations App` under `GPT Remote Operations\<SID>`.
+- Single-instance mutex: `Local\GPTRemote.Operations`.
+
+The active version is selected by `active-version.json` at the install root. Mutable data remains under `%LOCALAPPDATA%\GPT Remote Operations`, outside the versioned install payload. The installer registers the login task and both current-user task definitions through the recovery helper, creates the Start Menu shortcuts, and registers the fixed URI handler and AUMID identity. The Operations App is launched by the shortcut; the Supervisor is launched by its current-user task or the recovery `start`/restart verbs.
+
+Useful release commands:
+
+```powershell
+# Build and print the artifact hash
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/package-windows.ps1
+
+# Install a built artifact for the current user
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/install-windows.ps1 -InstallerPath output\installer\GPT-Remote-Operations-0.1.0-x64.exe
+
+# Remove the application while preserving operational data
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/uninstall-windows.ps1
+```
+
+The fresh-install acceptance harness uses a disposable test root and an empty Node/Rust PATH, starts the installed Supervisor with a fixture Codex app-server, approves a real fresh Host enrollment through the Gateway setup APIs, checks the Service Tree and single-instance behavior, captures the Flutter-rendered page, compares firewall snapshots, and removes its tasks, shortcuts, registry identities, and install tree:
+
+```powershell
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/smoke-install-windows.ps1 -KeepArtifacts
+```
+
+The screenshot hook is opt-in through `GPT_REMOTE_OPERATIONS_SMOKE_SCREENSHOT`; normal application launches do not write screenshots.
+
 ## Protocol
 
 `packages/operations-protocol` is the single source of truth:
