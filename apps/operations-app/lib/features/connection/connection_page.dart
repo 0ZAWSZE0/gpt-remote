@@ -1,7 +1,11 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../session/supervisor_configuration_client.dart';
 import '../../session/supervisor_connector.dart';
+import '../../session/recovery_launcher.dart';
+import '../../session/recovery_status_store.dart';
 import '../../session/supervisor_observation_client.dart';
 import '../../session/supervisor_operation_client.dart';
 import '../services/operations_overview.dart';
@@ -13,12 +17,16 @@ final class ConnectionPage extends StatefulWidget {
     required this.connector,
     required this.observationClientFactory,
     required this.operationClientFactory,
+    required this.recoveryLauncher,
+    this.recoveryStatusReader,
     this.configurationClientFactory = createLoopbackConfigurationClient,
   });
 
   final SupervisorConnector connector;
   final SupervisorObservationClientFactory observationClientFactory;
   final SupervisorOperationClientFactory operationClientFactory;
+  final SupervisorRecoveryLauncher recoveryLauncher;
+  final SupervisorRecoveryStatusReader? recoveryStatusReader;
   final SupervisorConfigurationClientFactory configurationClientFactory;
 
   @override
@@ -27,10 +35,16 @@ final class ConnectionPage extends StatefulWidget {
 
 final class _ConnectionPageState extends State<ConnectionPage> {
   late final SupervisorConnectionController _controller;
+  late final SupervisorRecoveryStatusReader? _recoveryStatusReader;
+  bool _recoveryInProgress = false;
+  String? _recoveryMessage;
 
   @override
   void initState() {
     super.initState();
+    _recoveryStatusReader =
+        widget.recoveryStatusReader ??
+        (RecoveryStatusStore.forCurrentUserIfAvailable());
     _controller = SupervisorConnectionController(widget.connector);
     _controller.addListener(_onChanged);
     _controller.start();
@@ -46,6 +60,110 @@ final class _ConnectionPageState extends State<ConnectionPage> {
       ..removeListener(_onChanged)
       ..dispose();
     super.dispose();
+  }
+
+  Future<void> _startSupervisor() async {
+    await _launchRecovery(SupervisorRecoveryAction.start);
+  }
+
+  Future<void> _restartSupervisor() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('重启 Service Supervisor？'),
+        content: const Text(
+          '恢复入口会先请求当前 Supervisor 优雅退出，再通过当前用户登录任务启动新会话。'
+          '正在执行的 Turn 可能中断；无法退出的 Supervisor 不会被隐式强制结束。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const Key('confirm-restart-supervisor'),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('确认重启'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await _launchRecovery(SupervisorRecoveryAction.restart);
+    }
+  }
+
+  Future<void> _launchRecovery(SupervisorRecoveryAction action) async {
+    if (_recoveryInProgress) return;
+    setState(() {
+      _recoveryInProgress = true;
+      _recoveryMessage = action == SupervisorRecoveryAction.start
+          ? '已请求启动 Service Supervisor，正在等待新会话…'
+          : '已请求重启 Service Supervisor，正在等待旧会话退出和新会话就绪…';
+    });
+    final startedAt = DateTime.now();
+    try {
+      await widget.recoveryLauncher.launch(action);
+      for (var attempt = 0; attempt < 8; attempt++) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        if (!mounted) return;
+        final status = await _readFreshStatus(action, startedAt);
+        if (status?.isFailure == true) {
+          setState(() {
+            _recoveryMessage = '恢复失败：${status!.message}';
+          });
+          return;
+        }
+        await _controller.refresh();
+        if (_controller.connected != null) return;
+      }
+      if (mounted) {
+        setState(() {
+          _recoveryMessage = '恢复入口已启动，但 Supervisor 尚未就绪。请检查登录任务和恢复状态后重试。';
+        });
+      }
+    } on SupervisorRecoveryLaunchException catch (error) {
+      if (mounted) {
+        setState(() {
+          _recoveryMessage = '恢复入口不可用：${error.message}';
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _recoveryMessage = '恢复入口启动失败：$error';
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _recoveryInProgress = false);
+      }
+    }
+  }
+
+  Future<SupervisorRecoveryStatus?> _readFreshStatus(
+    SupervisorRecoveryAction action,
+    DateTime startedAt,
+  ) async {
+    final reader = _recoveryStatusReader;
+    if (reader == null) return null;
+    final SupervisorRecoveryStatus? status;
+    try {
+      status = await reader.read().timeout(
+        const Duration(milliseconds: 100),
+        onTimeout: () => null,
+      );
+    } on FileSystemException {
+      return null;
+    }
+    if (status == null ||
+        status.action != action.wireName ||
+        status.updatedAt.isBefore(
+          startedAt.subtract(const Duration(seconds: 1)),
+        )) {
+      return null;
+    }
+    return status;
   }
 
   @override
@@ -93,6 +211,10 @@ final class _ConnectionPageState extends State<ConnectionPage> {
                               phase: _controller.phase,
                               disconnected: _controller.disconnected,
                               onRetry: _controller.refresh,
+                              onStartSupervisor: _startSupervisor,
+                              onRestartSupervisor: _restartSupervisor,
+                              recoveryInProgress: _recoveryInProgress,
+                              recoveryMessage: _recoveryMessage,
                             ),
                             const SizedBox(height: 16),
                             const _LoopbackNotice(),
@@ -113,11 +235,19 @@ final class _StatusCard extends StatelessWidget {
     required this.phase,
     required this.disconnected,
     required this.onRetry,
+    required this.onStartSupervisor,
+    required this.onRestartSupervisor,
+    required this.recoveryInProgress,
+    required this.recoveryMessage,
   });
 
   final SupervisorConnectionPhase phase;
   final DisconnectedSupervisorSession? disconnected;
   final Future<void> Function() onRetry;
+  final Future<void> Function() onStartSupervisor;
+  final Future<void> Function() onRestartSupervisor;
+  final bool recoveryInProgress;
+  final String? recoveryMessage;
 
   @override
   Widget build(BuildContext context) {
@@ -183,6 +313,10 @@ final class _StatusCard extends StatelessWidget {
               _DisconnectedContent(
                 failure: disconnected!.failure,
                 onRetry: onRetry,
+                onStartSupervisor: onStartSupervisor,
+                onRestartSupervisor: onRestartSupervisor,
+                recoveryInProgress: recoveryInProgress,
+                recoveryMessage: recoveryMessage,
               ),
           ],
         ),
@@ -210,10 +344,21 @@ final class _ConnectingContent extends StatelessWidget {
 }
 
 final class _DisconnectedContent extends StatelessWidget {
-  const _DisconnectedContent({required this.failure, required this.onRetry});
+  const _DisconnectedContent({
+    required this.failure,
+    required this.onRetry,
+    required this.onStartSupervisor,
+    required this.onRestartSupervisor,
+    required this.recoveryInProgress,
+    required this.recoveryMessage,
+  });
 
   final ConnectionFailure failure;
   final Future<void> Function() onRetry;
+  final Future<void> Function() onStartSupervisor;
+  final Future<void> Function() onRestartSupervisor;
+  final bool recoveryInProgress;
+  final String? recoveryMessage;
 
   @override
   Widget build(BuildContext context) {
@@ -224,6 +369,13 @@ final class _DisconnectedContent extends StatelessWidget {
         Text(message.title, style: Theme.of(context).textTheme.titleLarge),
         const SizedBox(height: 8),
         Text(message.remediation),
+        if (recoveryMessage != null) ...[
+          const SizedBox(height: 14),
+          _RecoveryMessage(
+            message: recoveryMessage!,
+            inProgress: recoveryInProgress,
+          ),
+        ],
         const SizedBox(height: 20),
         Text('会话文件', style: Theme.of(context).textTheme.labelLarge),
         const SizedBox(height: 6),
@@ -233,16 +385,72 @@ final class _DisconnectedContent extends StatelessWidget {
               ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
         const SizedBox(height: 20),
-        Align(
-          alignment: Alignment.centerRight,
-          child: FilledButton.icon(
-            key: const Key('retry-connection'),
-            onPressed: onRetry,
-            icon: const Icon(Icons.refresh),
-            label: const Text('重试'),
-          ),
+        Wrap(
+          alignment: WrapAlignment.end,
+          spacing: 12,
+          runSpacing: 12,
+          children: [
+            OutlinedButton.icon(
+              key: const Key('restart-supervisor'),
+              onPressed: recoveryInProgress ? null : onRestartSupervisor,
+              icon: const Icon(Icons.restart_alt),
+              label: const Text('重启 Supervisor'),
+            ),
+            if (failure.kind == ConnectionFailureKind.descriptorMissing ||
+                failure.kind == ConnectionFailureKind.unavailable)
+              FilledButton.icon(
+                key: const Key('start-supervisor'),
+                onPressed: recoveryInProgress ? null : onStartSupervisor,
+                icon: const Icon(Icons.play_arrow),
+                label: const Text('启动 Supervisor'),
+              ),
+            TextButton.icon(
+              key: const Key('retry-connection'),
+              onPressed: recoveryInProgress ? null : onRetry,
+              icon: const Icon(Icons.refresh),
+              label: const Text('重试'),
+            ),
+          ],
         ),
       ],
+    );
+  }
+}
+
+final class _RecoveryMessage extends StatelessWidget {
+  const _RecoveryMessage({required this.message, required this.inProgress});
+
+  final String message;
+  final bool inProgress;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      liveRegion: true,
+      label: message,
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.secondaryContainer,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (inProgress) ...[
+              const SizedBox.square(
+                dimension: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              const SizedBox(width: 10),
+            ] else ...[
+              const Icon(Icons.info_outline, size: 20),
+              const SizedBox(width: 10),
+            ],
+            Expanded(child: Text(message)),
+          ],
+        ),
+      ),
     );
   }
 }

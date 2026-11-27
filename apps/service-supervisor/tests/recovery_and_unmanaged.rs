@@ -1,8 +1,18 @@
 use serde_json::{Value, json};
+use service_supervisor::control::{ControlClient, control_pipe_name_for_runtime};
+use service_supervisor::supervisor_recovery::{
+    ControlFuture, ControlPortError, ControlPortErrorKind, RecoveryAction, RecoveryCoordinator,
+    RecoveryOutcome, SupervisorControlPort,
+};
+use service_supervisor::task_scheduler::{TaskSchedulerPort, TaskSnapshot};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener as StdTcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
@@ -176,6 +186,112 @@ impl TestEnvironment {
             .stderr(Stdio::null())
             .spawn()
             .expect("spawn external Gateway fixture")
+    }
+}
+
+struct PipeControl {
+    pipe_name: String,
+}
+
+impl SupervisorControlPort for PipeControl {
+    fn status(&self) -> ControlFuture<'_> {
+        let pipe_name = self.pipe_name.clone();
+        Box::pin(async move {
+            let client = ControlClient::new(pipe_name).map_err(map_pipe_error)?;
+            client.status().await.map_err(map_pipe_error)
+        })
+    }
+
+    fn restart(&self, instance_id: &str) -> ControlFuture<'_> {
+        let pipe_name = self.pipe_name.clone();
+        let instance_id = instance_id.to_string();
+        Box::pin(async move {
+            let client = ControlClient::new(pipe_name).map_err(map_pipe_error)?;
+            client.restart(&instance_id).await.map_err(map_pipe_error)
+        })
+    }
+
+    fn shutdown(&self, instance_id: &str) -> ControlFuture<'_> {
+        let pipe_name = self.pipe_name.clone();
+        let instance_id = instance_id.to_string();
+        Box::pin(async move {
+            let client = ControlClient::new(pipe_name).map_err(map_pipe_error)?;
+            client.shutdown(&instance_id).await.map_err(map_pipe_error)
+        })
+    }
+}
+
+fn map_pipe_error(error: anyhow::Error) -> ControlPortError {
+    let text = format!("{error:#}");
+    ControlPortError::new(
+        if text.to_ascii_lowercase().contains("timeout")
+            || text.to_ascii_lowercase().contains("timed out")
+        {
+            ControlPortErrorKind::Timeout
+        } else {
+            ControlPortErrorKind::Unavailable
+        },
+        text,
+    )
+}
+
+struct SpawnTaskScheduler {
+    environment: Arc<TestEnvironment>,
+    spawned: Mutex<Option<RunningSupervisor>>,
+    runs: AtomicUsize,
+}
+
+impl SpawnTaskScheduler {
+    fn new(environment: Arc<TestEnvironment>) -> Self {
+        Self {
+            environment,
+            spawned: Mutex::new(None),
+            runs: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl TaskSchedulerPort for SpawnTaskScheduler {
+    fn register_or_update(&self) -> anyhow::Result<TaskSnapshot> {
+        Ok(enabled_task_snapshot())
+    }
+
+    fn remove(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn run(&self) -> anyhow::Result<()> {
+        self.runs.fetch_add(1, Ordering::SeqCst);
+        let supervisor = self.environment.start();
+        *self.spawned.lock().unwrap() = Some(supervisor);
+        Ok(())
+    }
+
+    fn query(&self) -> anyhow::Result<Option<TaskSnapshot>> {
+        Ok(Some(enabled_task_snapshot()))
+    }
+}
+
+fn enabled_task_snapshot() -> TaskSnapshot {
+    TaskSnapshot {
+        task_path: "\\GPT Remote Operations\\test\\Service Supervisor".to_string(),
+        user_id: "Owner".to_string(),
+        logon_type: 3,
+        run_level: 0,
+        enabled: true,
+        hidden: true,
+        start_when_available: true,
+        multiple_instances: 2,
+        disallow_start_if_on_batteries: false,
+        stop_if_going_on_batteries: false,
+        execution_time_limit: "PT0S".to_string(),
+        restart_count: 3,
+        restart_interval: "PT1M".to_string(),
+        trigger_type: 9,
+        trigger_delay: "PT10S".to_string(),
+        action_path: "test-supervisor.exe".to_string(),
+        action_arguments: String::new(),
+        action_working_directory: "C:\\test".to_string(),
     }
 }
 impl RunningSupervisor {
@@ -648,4 +764,119 @@ async fn external_host_agent_is_unmanaged_and_never_duplicated() {
     supervisor.stop();
     let _ = external.kill();
     let _ = external.wait();
+}
+
+#[tokio::test]
+async fn controlled_restart_uses_pipe_with_unresponsive_api_and_restores_children() {
+    let environment = Arc::new(TestEnvironment::new("healthy"));
+    let mut first = environment.start();
+    let first_port = first.port();
+    let first_token = first.token();
+    let client = reqwest::Client::new();
+    wait_for_gateway(
+        &client,
+        first_port,
+        &first_token,
+        |gateway| gateway["lifecycleState"] == "running" && gateway["healthState"] == "healthy",
+        Duration::from_secs(6),
+    )
+    .await;
+    wait_for_host(
+        &client,
+        first_port,
+        &first_token,
+        |host| host["lifecycleState"] == "running" && host["healthState"] == "healthy",
+        Duration::from_secs(6),
+    )
+    .await;
+
+    let old_descriptor = first.wait_for_descriptor();
+    let old_instance_id = old_descriptor["instanceId"]
+        .as_str()
+        .expect("old instance")
+        .to_string();
+    let old_gateway_pid = read_launch_log(&environment.launch_log)[0]["pid"]
+        .as_u64()
+        .expect("old gateway pid") as u32;
+    let old_host_pid = read_launch_log(&environment.host_launch_log)[0]["pid"]
+        .as_u64()
+        .expect("old host pid") as u32;
+
+    // Make the HTTP descriptor intentionally unusable. Recovery must use the fixed pipe,
+    // not infer process identity or reach back through the API.
+    let mut tampered = old_descriptor.clone();
+    tampered["port"] = json!(1);
+    fs::write(
+        &environment.descriptor_path,
+        serde_json::to_vec(&tampered).expect("serialize tampered descriptor"),
+    )
+    .expect("tamper descriptor port");
+
+    let pipe_name =
+        control_pipe_name_for_runtime(&environment.runtime_dir).expect("test control pipe name");
+    let control = PipeControl {
+        pipe_name: pipe_name.clone(),
+    };
+    let status = tokio::time::timeout(Duration::from_secs(3), control.status())
+        .await
+        .expect("control status timeout")
+        .expect("control status");
+    assert_eq!(status.instance_id, old_instance_id);
+
+    let scheduler = SpawnTaskScheduler::new(environment.clone());
+    let outcome = RecoveryCoordinator::new(&scheduler, &control, &environment.descriptor_path)
+        .with_timeouts(Duration::from_secs(12), Duration::from_secs(8))
+        .with_poll_interval(Duration::from_millis(20))
+        .run(RecoveryAction::Restart)
+        .await
+        .expect("controlled restart through fixed pipe");
+
+    let RecoveryOutcome::Restarted {
+        previous_instance_id,
+        instance_id,
+    } = outcome
+    else {
+        panic!("expected a restarted outcome");
+    };
+    assert_eq!(previous_instance_id, old_instance_id);
+    assert_ne!(instance_id, old_instance_id);
+    assert_eq!(scheduler.runs.load(Ordering::SeqCst), 1);
+
+    let (fresh_port, fresh_token, fresh_descriptor) = {
+        let spawned = scheduler.spawned.lock().unwrap();
+        let fresh = spawned
+            .as_ref()
+            .expect("replacement supervisor")
+            .wait_for_descriptor();
+        (
+            fresh["port"].as_u64().unwrap() as u16,
+            fresh["token"].as_str().unwrap().to_string(),
+            fresh,
+        )
+    };
+    assert_eq!(fresh_descriptor["instanceId"], instance_id);
+    wait_for_gateway(
+        &client,
+        fresh_port,
+        &fresh_token,
+        |gateway| gateway["lifecycleState"] == "running" && gateway["healthState"] == "healthy",
+        Duration::from_secs(8),
+    )
+    .await;
+    wait_for_host(
+        &client,
+        fresh_port,
+        &fresh_token,
+        |host| host["lifecycleState"] == "running" && host["healthState"] == "healthy",
+        Duration::from_secs(8),
+    )
+    .await;
+    wait_for_process_exit(old_gateway_pid).await;
+    wait_for_process_exit(old_host_pid).await;
+    assert!(read_launch_log(&environment.launch_log).len() >= 2);
+    assert!(read_launch_log(&environment.host_launch_log).len() >= 2);
+
+    // Keep the first supervisor alive until its child exit checks complete. Dropping it
+    // after the replacement has been observed cannot stop the replacement process.
+    first.stop();
 }

@@ -157,23 +157,35 @@ async fn wait_for_health(client: &reqwest::Client, port: u16, token: &str) {
 }
 
 async fn submit_force_stop(client: &reqwest::Client, port: u16, token: &str) -> Value {
-    let response = client
-        .post(format!(
-            "http://127.0.0.1:{port}/v1/services/gateway/operations"
-        ))
-        .bearer_auth(token)
-        .header(PROTOCOL_HEADER, "1")
-        .json(&json!({
-            "clientOperationId": "history-force-stop-001",
-            "action": "force-stop",
-            "confirmation": "force-stop:gateway"
-        }))
-        .send()
-        .await
-        .expect("POST Force Stop");
-    assert_eq!(response.status(), reqwest::StatusCode::ACCEPTED);
-    let operation: Value = response.json().await.expect("operation JSON");
-    wait_for_terminal(client, port, token, operation["id"].as_str().unwrap()).await
+    for _ in 0..160 {
+        let response = client
+            .post(format!(
+                "http://127.0.0.1:{port}/v1/services/gateway/operations"
+            ))
+            .bearer_auth(token)
+            .header(PROTOCOL_HEADER, "1")
+            .json(&json!({
+                "clientOperationId": "history-force-stop-001",
+                "action": "force-stop",
+                "confirmation": "force-stop:gateway"
+            }))
+            .send()
+            .await
+            .expect("POST Force Stop");
+        if response.status() == reqwest::StatusCode::CONFLICT {
+            // Startup reconciliation may expose healthy evidence just before
+            // it releases the Gateway operation gate. Retry the same request
+            // until admission is available, while still failing on a stuck gate.
+            sleep(Duration::from_millis(40)).await;
+            continue;
+        }
+        let status = response.status();
+        let body = response.text().await.expect("Force Stop response body");
+        assert_eq!(status, reqwest::StatusCode::ACCEPTED, "{body}");
+        let operation: Value = serde_json::from_str(&body).expect("operation JSON");
+        return wait_for_terminal(client, port, token, operation["id"].as_str().unwrap()).await;
+    }
+    panic!("Gateway operation gate did not admit Force Stop");
 }
 
 async fn wait_for_terminal(
