@@ -124,6 +124,14 @@ _Avoid_: Custom service, user command
 Validated configuration that has been saved for a Managed Service but has not yet been applied by a restart.
 _Avoid_: Draft config, unsaved config
 
+**Active Configuration**:
+The immutable configuration revision handed to the latest Managed Instance generation. It may be a failed candidate that never reached healthy.
+_Avoid_: Current config, running config
+
+**Applied Configuration**:
+The latest immutable configuration revision that completed a healthy restart. It remains distinct from Pending Configuration and Last Known Good Configuration while a failed candidate is active.
+_Avoid_: Saved config, live config
+
 **Last Known Good Configuration**:
 The most recent applied Service Definition configuration that previously reached healthy.
 _Avoid_: Backup config, previous config

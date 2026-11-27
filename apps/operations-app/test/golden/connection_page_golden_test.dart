@@ -158,6 +158,71 @@ void main() {
     );
   });
 
+  testWidgets('failed configuration and explicit rollback at 1440x900', (
+    tester,
+  ) async {
+    final driver = ObservationStreamDriver(<EventEnvelope>[
+      testEnvelope(
+        eventType: EventType.snapshot,
+        payload: testSnapshot(<ServiceObservation>[
+          testGatewayObservation(),
+          testGatewayObservation(
+            serviceId: ServiceId.hostAgent,
+            gatewayConnectivity: GatewayConnectivity.connected,
+          ),
+        ]).toJson(),
+      ),
+    ]);
+    addTearDown(driver.dispose);
+    final applied = testConfigurationRevision(
+      revisionId: 1,
+      gateway: testGatewayConfiguration(port: 8787),
+    );
+    final candidate = testConfigurationRevision(
+      revisionId: 2,
+      gateway: testGatewayConfiguration(
+        port: 9898,
+        dataDirectory: r'D:\Services\GatewayData',
+      ),
+    );
+    final configurations = ConfigurationClientDriver(
+      gatewayConfiguration: testConfigurationState(
+        pending: candidate,
+        active: candidate,
+        applied: applied,
+        lastKnownGood: applied,
+        rollbackAvailable: true,
+        failedAttempt: ConfigurationAttempt(
+          id: 'configuration-attempt-2',
+          revisionId: 2,
+          status: ConfigurationAttemptStatus.failed,
+          failureCategory: FailureCategory.gatewayInvalidResponse,
+          message: 'Health threshold was not reached.',
+          startedAt: testStartedAt,
+          finishedAt: testStartedAt,
+        ),
+      ),
+    );
+    await _pumpGolden(
+      tester,
+      size: const Size(1440, 900),
+      brightness: Brightness.light,
+      connector: _FixedConnector(testConnectedSession()),
+      observationFactory: driver.factory,
+      configurationDriver: configurations,
+    );
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('configuration-failed-attempt-gateway')),
+      320,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await expectLater(
+      find.byType(Scaffold),
+      matchesGoldenFile('goldens/configuration-failed-light-1440x900.png'),
+    );
+  });
+
   testWidgets('disconnected desktop golden at 1024x720', (tester) async {
     await _pumpGolden(
       tester,
@@ -203,17 +268,21 @@ Future<void> _pumpGolden(
   required Brightness brightness,
   required SupervisorConnector connector,
   SupervisorObservationClientFactory? observationFactory,
+  ConfigurationClientDriver? configurationDriver,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
 
+  final resolvedConfigurationDriver =
+      configurationDriver ?? ConfigurationClientDriver();
   await tester.pumpWidget(
     OperationsApp(
       connector: connector,
       observationClientFactory:
           observationFactory ?? createLoopbackObservationClient,
+      configurationClientFactory: resolvedConfigurationDriver.factory,
       themeMode: brightness == Brightness.dark
           ? ThemeMode.dark
           : ThemeMode.light,

@@ -1,9 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:operations_protocol/operations_protocol.dart';
 
+import '../../session/supervisor_configuration_client.dart';
 import '../../session/supervisor_connector.dart';
 import '../../session/supervisor_observation_client.dart';
 import '../../session/supervisor_operation_client.dart';
+import 'service_configuration_panel.dart';
 import 'service_history_panel.dart';
 import 'service_tree_controller.dart';
 
@@ -19,11 +21,13 @@ final class OperationsOverviewPage extends StatefulWidget {
     required this.session,
     required this.observationClientFactory,
     required this.operationClientFactory,
+    this.configurationClientFactory = createLoopbackConfigurationClient,
   });
 
   final ConnectedSupervisorSession session;
   final SupervisorObservationClientFactory observationClientFactory;
   final SupervisorOperationClientFactory operationClientFactory;
+  final SupervisorConfigurationClientFactory configurationClientFactory;
 
   @override
   State<OperationsOverviewPage> createState() => _OperationsOverviewPageState();
@@ -40,6 +44,7 @@ final class _OperationsOverviewPageState extends State<OperationsOverviewPage> {
             session: widget.session,
             clientFactory: widget.observationClientFactory,
             operationClientFactory: widget.operationClientFactory,
+            configurationClientFactory: widget.configurationClientFactory,
           )
           ..addListener(_onChanged)
           ..start();
@@ -99,6 +104,25 @@ final class _OperationsOverviewPageState extends State<OperationsOverviewPage> {
           child: ServiceOverview(
             snapshot: snapshot,
             onOperation: _controller.submitOperation,
+            configurationWorkspace: ConfigurationWorkspace(
+              gatewayConfiguration: _controller.configuration(
+                ServiceId.gateway,
+              ),
+              hostAgentConfiguration: _controller.configuration(
+                ServiceId.hostAgent,
+              ),
+              globalSettings: _controller.globalSettings,
+              saving: _controller.savingConfiguration,
+              error: _controller.configurationError,
+              onSaveGateway: _controller.saveGatewayConfiguration,
+              onSaveHostAgent: _controller.saveHostAgentConfiguration,
+              onSaveGlobalSettings: _controller.saveGlobalSettings,
+              onRollback: (serviceId) => _controller.submitOperation(
+                serviceId,
+                OperationAction.rollback,
+                confirmation: serviceId.wireValue,
+              ),
+            ),
             loadEvents: _controller.serviceEvents,
             loadAudit: _controller.auditEntries,
           ),
@@ -659,12 +683,14 @@ final class ServiceOverview extends StatelessWidget {
     super.key,
     required this.snapshot,
     this.onOperation,
+    this.configurationWorkspace,
     this.loadEvents,
     this.loadAudit,
   });
 
   final ServiceTreeSnapshot snapshot;
   final ServiceOperationRequest? onOperation;
+  final Widget? configurationWorkspace;
   final ServiceEventsLoader? loadEvents;
   final AuditEntriesLoader? loadAudit;
 
@@ -728,6 +754,10 @@ final class ServiceOverview extends StatelessWidget {
                     loadEvents: loadEvents,
                     loadAudit: loadAudit,
                   ),
+              if (configurationWorkspace case final workspace?) ...<Widget>[
+                const SizedBox(height: 24),
+                workspace,
+              ],
             ],
           ),
         ),

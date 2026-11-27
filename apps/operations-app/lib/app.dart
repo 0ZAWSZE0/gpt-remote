@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'features/connection/connection_page.dart';
+import 'session/supervisor_configuration_client.dart';
 import 'session/supervisor_connector.dart';
 import 'session/supervisor_observation_client.dart';
 import 'session/supervisor_operation_client.dart';
@@ -11,12 +12,14 @@ final class OperationsApp extends StatelessWidget {
     required this.connector,
     this.observationClientFactory = createLoopbackObservationClient,
     this.operationClientFactory = createLoopbackOperationClient,
+    this.configurationClientFactory = createLoopbackConfigurationClient,
     this.themeMode = ThemeMode.system,
   });
 
   final SupervisorConnector connector;
   final SupervisorObservationClientFactory observationClientFactory;
   final SupervisorOperationClientFactory operationClientFactory;
+  final SupervisorConfigurationClientFactory configurationClientFactory;
   final ThemeMode themeMode;
 
   @override
@@ -34,6 +37,7 @@ final class OperationsApp extends StatelessWidget {
         connector: connector,
         observationClientFactory: observationClientFactory,
         operationClientFactory: operationClientFactory,
+        configurationClientFactory: configurationClientFactory,
       ),
     );
   }
