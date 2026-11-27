@@ -73,6 +73,7 @@ var
   MigrationSource: String;
   MigrationConfirmed: Boolean;
   DeleteOperationsData: Boolean;
+  WasUpgrade: Boolean;
   UpgradeRequestPath: String;
   PreflightResultPath: String;
   ActivationResultPath: String;
@@ -240,10 +241,10 @@ begin
     MigrationSource := Trim(MigrationSourcePage.Values[0]);
     MigrationConfirmed := MigrationConfirmPage.Values[0];
     if MigrateLegacyData and (MigrationSource = '') then begin
-      MsgBox('Choose the folder containing gpt-remote.db, or select Start with new data.', mbError, MB_OK);
+      SuppressibleMsgBox('Choose the folder containing gpt-remote.db, or select Start with new data.', mbError, MB_OK, IDOK);
       Result := False;
     end else if MigrateLegacyData and (not MigrationConfirmed) then begin
-      MsgBox('You must explicitly confirm the read-only copy. The legacy source will not be modified or deleted.', mbError, MB_OK);
+      SuppressibleMsgBox('You must explicitly confirm the read-only copy. The legacy source will not be modified or deleted.', mbError, MB_OK, IDOK);
       Result := False;
     end;
   end;
@@ -354,6 +355,11 @@ begin
   Result := '';
   NeedsRestart := False;
   IsUpgrade := ExistingInstall();
+  WasUpgrade := IsUpgrade;
+#ifdef FAIL_AT_MANIFEST
+  Result := 'Injected test-release manifest failure. No files, tasks, processes, or data were changed.';
+  Exit;
+#endif
   MigrateLegacyData := MigrateLegacyData or MigrationChoicePage.Values[1];
   MigrationSource := Trim(MigrationSourcePage.Values[0]);
   MigrationConfirmed := MigrationConfirmPage.Values[0];
@@ -405,6 +411,16 @@ var
 begin
   if CurStep <> ssPostInstall then
     Exit;
+
+#ifdef FAIL_AT_ACTIVATION
+  if WasUpgrade then begin
+    UpgradeRequestPath := ExpandConstant('{tmp}\upgrade-request.json');
+    ActivationResultPath := ExpandConstant('{tmp}\injected-activation-result.json');
+    if not RunHelper('rollback-upgrade', UpgradeRequestPath, ActivationResultPath) then
+      SuppressibleMsgBox('Injected activation failure could not complete rollback. Both version trees and the pre-upgrade backup remain for manual recovery.', mbError, MB_OK, IDOK);
+    RaiseException('Injected test-release activation failure after backup. The fixed helper attempted to restore the previous version and Desired State.');
+  end;
+#endif
 
   ManifestPath := ExpandConstant('{app}\versions\{#ProductVersion}\install-manifest.json');
   if MigrateLegacyData then begin

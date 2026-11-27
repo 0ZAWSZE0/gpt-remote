@@ -6,6 +6,7 @@ use service_supervisor::supervisor_recovery::{
 };
 use service_supervisor::task_scheduler::{TaskSchedulerPort, TaskSnapshot};
 use std::fs;
+use std::io::Write as _;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener as StdTcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -186,6 +187,21 @@ impl TestEnvironment {
             .stderr(Stdio::null())
             .spawn()
             .expect("spawn external Gateway fixture")
+    }
+
+    fn spawn_external_gateway_with_stdin(&self) -> Child {
+        Command::new("node")
+            .arg(self.gateway_fixture())
+            .env("GPT_REMOTE_PORT", self.gateway_port.to_string())
+            .env("GPT_REMOTE_HOST", "127.0.0.1")
+            .env("GPT_REMOTE_DATA_DIR", &self.gateway_data_dir)
+            .env("GPT_REMOTE_FIXTURE_MODE", "healthy")
+            .env("GPT_REMOTE_FIXTURE_LAUNCH_LOG", &self.launch_log)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn external Gateway fixture with stdin")
     }
 }
 
@@ -884,4 +900,401 @@ async fn controlled_restart_uses_pipe_with_unresponsive_api_and_restores_childre
     // Keep the first supervisor alive until its child exit checks complete. Dropping it
     // after the replacement has been observed cannot stop the replacement process.
     first.stop();
+}
+
+async fn shutdown_supervisor_gracefully(supervisor: &mut RunningSupervisor, runtime_dir: &Path) {
+    let descriptor = supervisor.wait_for_descriptor();
+    let instance_id = descriptor["instanceId"]
+        .as_str()
+        .expect("Supervisor instance ID");
+    let pipe_name = control_pipe_name_for_runtime(runtime_dir).expect("Supervisor control pipe");
+    let control = PipeControl { pipe_name };
+    control
+        .shutdown(instance_id)
+        .await
+        .expect("graceful Supervisor shutdown");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        if supervisor
+            .child
+            .try_wait()
+            .expect("Supervisor wait")
+            .is_some()
+        {
+            return;
+        }
+        if Instant::now() >= deadline {
+            panic!("Supervisor did not exit gracefully after control shutdown");
+        }
+        sleep(Duration::from_millis(25)).await;
+    }
+}
+
+async fn submit_gateway_operation(
+    client: &reqwest::Client,
+    port: u16,
+    token: &str,
+    client_operation_id: &str,
+    action: &str,
+    confirmation: Option<&str>,
+) -> (reqwest::StatusCode, Value) {
+    let mut body = json!({
+        "clientOperationId": client_operation_id,
+        "action": action,
+    });
+    if let Some(confirmation) = confirmation {
+        body["confirmation"] = json!(confirmation);
+    }
+    let response = client
+        .post(format!(
+            "http://127.0.0.1:{port}/v1/services/gateway/operations"
+        ))
+        .bearer_auth(token)
+        .header(PROTOCOL_HEADER, "1")
+        .json(&body)
+        .send()
+        .await
+        .expect("submit Gateway operation");
+    let status = response.status();
+    let body = response
+        .json::<Value>()
+        .await
+        .expect("Gateway operation JSON");
+    (status, body)
+}
+
+async fn wait_for_fixture_health(port: u16) {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("fixture client");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(response) = client
+            .get(format!("http://127.0.0.1:{port}/api/health"))
+            .send()
+            .await
+        {
+            if response.status().is_success() {
+                let value = response.json::<Value>().await.expect("fixture health JSON");
+                if value["service"] == "gpt-remote-gateway" {
+                    return;
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            panic!("external Gateway fixture did not expose its health endpoint");
+        }
+        sleep(Duration::from_millis(30)).await;
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn release_process_acceptance_emits_machine_readable_evidence() {
+    let environment = TestEnvironment::new("ignore-shutdown");
+    let mut supervisor = environment.start();
+    let port = supervisor.port();
+    let token = supervisor.token();
+    let client = reqwest::Client::new();
+
+    let initial = wait_for_gateway(
+        &client,
+        port,
+        &token,
+        |gateway| {
+            gateway["lifecycleState"] == "running"
+                && gateway["healthState"] == "healthy"
+                && gateway["instanceKind"] == "managed"
+        },
+        Duration::from_secs(8),
+    )
+    .await;
+    assert_eq!(initial["desiredState"], "running");
+    let initial_launch =
+        wait_for_launch_count(&environment.launch_log, 1, Duration::from_secs(5)).await;
+    let initial_pid = initial_launch[0]["pid"]
+        .as_u64()
+        .expect("initial Gateway PID") as u32;
+
+    let (status, stop) = submit_gateway_operation(
+        &client,
+        port,
+        &token,
+        "acceptance-timeout-stop",
+        "stop",
+        Some("gateway"),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::ACCEPTED, "{stop}");
+    let timed_out = wait_for_terminal_operation(
+        &client,
+        port,
+        &token,
+        stop["id"].as_str().expect("stop operation ID"),
+    )
+    .await;
+    assert_eq!(timed_out["status"], "stop-timed-out", "{timed_out}");
+    let timeout_observation = wait_for_gateway(
+        &client,
+        port,
+        &token,
+        |gateway| {
+            gateway["lifecycleState"] == "stop-timed-out" && gateway["desiredState"] == "stopped"
+        },
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(process_exists(initial_pid), "timeout must not force-stop");
+
+    let (status, force) = submit_gateway_operation(
+        &client,
+        port,
+        &token,
+        "acceptance-timeout-force-stop",
+        "force-stop",
+        Some("force-stop:gateway"),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::ACCEPTED, "{force}");
+    let forced = wait_for_terminal_operation(
+        &client,
+        port,
+        &token,
+        force["id"].as_str().expect("force operation ID"),
+    )
+    .await;
+    assert_eq!(forced["status"], "succeeded", "{forced}");
+    wait_for_process_exit(initial_pid).await;
+    let forced_observation = wait_for_gateway(
+        &client,
+        port,
+        &token,
+        |gateway| gateway["lifecycleState"] == "stopped" && gateway["desiredState"] == "stopped",
+        Duration::from_secs(5),
+    )
+    .await;
+
+    fs::write(&environment.control_file, "healthy").expect("restore healthy fixture mode");
+    let (status, start) = submit_gateway_operation(
+        &client,
+        port,
+        &token,
+        "acceptance-auto-recovery-start",
+        "start",
+        None,
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::ACCEPTED, "{start}");
+    let started = wait_for_terminal_operation(
+        &client,
+        port,
+        &token,
+        start["id"].as_str().expect("start operation ID"),
+    )
+    .await;
+    assert_eq!(started["status"], "succeeded", "{started}");
+    let before_crash = wait_for_gateway(
+        &client,
+        port,
+        &token,
+        |gateway| {
+            gateway["lifecycleState"] == "running"
+                && gateway["healthState"] == "healthy"
+                && gateway["instanceKind"] == "managed"
+        },
+        Duration::from_secs(8),
+    )
+    .await;
+    let before_crash_instance = before_crash["instanceId"]
+        .as_str()
+        .expect("pre-crash instance ID")
+        .to_string();
+    let launches_before_crash = read_launch_log(&environment.launch_log).len();
+    let before_crash_pid = read_launch_log(&environment.launch_log)
+        .last()
+        .and_then(|launch| launch["pid"].as_u64())
+        .expect("pre-crash Gateway PID") as u32;
+    fs::write(&environment.control_file, "exit-once").expect("arm one-shot crash mode");
+
+    let recovered = wait_for_gateway(
+        &client,
+        port,
+        &token,
+        |gateway| {
+            gateway["lifecycleState"] == "running"
+                && gateway["healthState"] == "healthy"
+                && gateway["instanceKind"] == "managed"
+                && gateway["instanceId"].as_str() != Some(before_crash_instance.as_str())
+        },
+        Duration::from_secs(10),
+    )
+    .await;
+    wait_for_process_exit(before_crash_pid).await;
+    let launches_after_recovery = wait_for_launch_count(
+        &environment.launch_log,
+        launches_before_crash + 1,
+        Duration::from_secs(6),
+    )
+    .await;
+    let recovered_pid = launches_after_recovery
+        .last()
+        .and_then(|launch| launch["pid"].as_u64())
+        .expect("recovered Gateway PID") as u32;
+    assert_ne!(recovered_pid, before_crash_pid);
+
+    fs::write(&environment.control_file, "healthy").expect("restore healthy fixture mode");
+    sleep(Duration::from_millis(80)).await;
+    let (status, stop_managed) = submit_gateway_operation(
+        &client,
+        port,
+        &token,
+        "acceptance-unmanaged-prep-stop",
+        "stop",
+        Some("gateway"),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::ACCEPTED, "{stop_managed}");
+    let managed_stopped = wait_for_terminal_operation(
+        &client,
+        port,
+        &token,
+        stop_managed["id"]
+            .as_str()
+            .expect("managed stop operation ID"),
+    )
+    .await;
+    assert_eq!(managed_stopped["status"], "succeeded", "{managed_stopped}");
+    wait_for_process_exit(recovered_pid).await;
+
+    let mut external = environment.spawn_external_gateway_with_stdin();
+    wait_for_fixture_health(environment.gateway_port).await;
+    shutdown_supervisor_gracefully(&mut supervisor, &environment.runtime_dir).await;
+    supervisor = environment.start();
+    let port = supervisor.port();
+    let token = supervisor.token();
+    let client = reqwest::Client::new();
+    let unmanaged = wait_for_gateway(
+        &client,
+        port,
+        &token,
+        |gateway| {
+            gateway["instanceKind"] == "unmanaged"
+                && gateway["lifecycleState"] == "running"
+                && gateway["healthState"] == "healthy"
+        },
+        Duration::from_secs(8),
+    )
+    .await;
+    let (rejected_status, rejected) = submit_gateway_operation(
+        &client,
+        port,
+        &token,
+        "acceptance-unmanaged-reject",
+        "stop",
+        Some("gateway"),
+    )
+    .await;
+    assert_eq!(
+        rejected_status,
+        reqwest::StatusCode::BAD_REQUEST,
+        "{rejected}"
+    );
+    assert_eq!(rejected["error"]["code"], "unmanaged_instance_present");
+    external
+        .stdin
+        .as_mut()
+        .expect("external fixture stdin")
+        .write_all(b"{\"type\":\"shutdown\"}\n")
+        .expect("request external fixture shutdown");
+    external.stdin.take();
+    let external_status = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(status) = external.try_wait().expect("external fixture wait") {
+                return status;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("external fixture graceful shutdown timeout");
+    assert!(
+        external_status.success(),
+        "external fixture exit: {external_status}"
+    );
+
+    let commit = String::from_utf8_lossy(
+        &Command::new("git")
+            .args(["-C", env!("CARGO_MANIFEST_DIR"), "rev-parse", "HEAD"])
+            .output()
+            .expect("resolve source commit")
+            .stdout,
+    )
+    .trim()
+    .to_string();
+    let evidence = json!({
+        "schemaVersion": 1,
+        "phase": "process-fixture",
+        "commit": commit,
+        "platform": "windows",
+        "supervisorVersion": env!("CARGO_PKG_VERSION"),
+        "scenarios": {
+            "timeout": {
+                "passed": true,
+                "operationStatus": timed_out["status"],
+                "processStillRunning": true,
+                "processId": initial_pid,
+                "lifecycleState": timeout_observation["lifecycleState"],
+                "desiredState": timeout_observation["desiredState"],
+            },
+            "forceStop": {
+                "passed": true,
+                "operationStatus": forced["status"],
+                "processId": initial_pid,
+                "processStopped": true,
+                "lifecycleState": forced_observation["lifecycleState"],
+                "desiredState": forced_observation["desiredState"],
+            },
+            "autoRecovery": {
+                "passed": true,
+                "previousProcessId": before_crash_pid,
+                "recoveredProcessId": recovered_pid,
+                "previousInstanceId": before_crash_instance,
+                "recoveredInstanceId": recovered["instanceId"],
+                "launchCountBefore": launches_before_crash,
+                "launchCountAfter": launches_after_recovery.len(),
+                "lifecycleState": recovered["lifecycleState"],
+                "healthState": recovered["healthState"],
+                "instanceKind": recovered["instanceKind"],
+            },
+            "unmanagedDetection": {
+                "passed": true,
+                "instanceKind": unmanaged["instanceKind"],
+                "lifecycleState": unmanaged["lifecycleState"],
+                "healthState": unmanaged["healthState"],
+                "controlStatus": rejected_status.as_u16(),
+                "controlErrorCode": rejected["error"]["code"],
+                "externalProcessStoppedGracefully": true,
+            },
+        },
+    });
+    let evidence_path = std::env::var_os("GPT_REMOTE_OPERATIONS_PROCESS_EVIDENCE_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!(
+                "gpt-remote-process-evidence-{}.json",
+                std::process::id()
+            ))
+        });
+    if let Some(parent) = evidence_path.parent() {
+        fs::create_dir_all(parent).expect("create process evidence directory");
+    }
+    fs::write(
+        &evidence_path,
+        serde_json::to_vec_pretty(&evidence).expect("serialize process evidence"),
+    )
+    .expect("write process evidence");
+    eprintln!("PROCESS_EVIDENCE={}", evidence_path.display());
+
+    shutdown_supervisor_gracefully(&mut supervisor, &environment.runtime_dir).await;
 }

@@ -627,6 +627,39 @@ mod windows_tests {
     }
 
     #[test]
+    #[ignore = "requires the final per-user installation and an interactive Windows notification session"]
+    fn real_windows_toast_smoke_with_installed_identity() {
+        let app_user_model_id = TOAST_APP_USER_MODEL_ID.to_string();
+        println!("TOAST_AUMID={app_user_model_id}");
+        let port = WindowsToastPort::new(app_user_model_id.clone());
+        port.initialize().expect("initialize WinRT toast worker");
+        let result = port.show(ToastMessage {
+            service_id: ServiceId::Gateway,
+            failure_category: FailureCategory::GatewayUnreachable,
+            title: "GPT Remote 发布验收".to_string(),
+            body: "正式 AUMID GPTRemote.Operations 的 Windows toast 验收。".to_string(),
+        });
+        result.expect("show installed-identity Windows toast");
+        let history = windows::UI::Notifications::ToastNotificationManager::History()
+            .expect("open notification history");
+        let notifications = history
+            .GetHistoryWithId(&windows::core::HSTRING::from(app_user_model_id))
+            .expect("read installed notification history");
+        let count = notifications.Size().expect("notification history size");
+        println!("TOAST_HISTORY_COUNT={count}");
+        assert!(
+            count >= 1,
+            "toast must be present in Windows notification history for GPTRemote.Operations"
+        );
+        port.shutdown();
+        let hold_seconds = std::env::var("GPT_REMOTE_TOAST_SMOKE_HOLD_SECS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(8);
+        std::thread::sleep(Duration::from_secs(hold_seconds));
+    }
+
+    #[test]
     #[ignore = "requires an interactive Windows notification session and visible notification smoke"]
     fn real_windows_toast_smoke_with_temporary_identity() {
         let app_user_model_id = format!("GPTRemote.Operations.Test.{}", uuid::Uuid::new_v4());
