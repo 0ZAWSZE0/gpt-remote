@@ -214,6 +214,7 @@ test("generated language artifacts include the frozen service vocabulary", () =>
     "FailureCategory",
     "OperationAction",
     "OperationStatus",
+    "ConfigurationAttemptStatus",
   ]) {
     assert.match(rust, new RegExp(`pub enum ${enumName}`));
     assert.match(dart, new RegExp(`enum ${enumName}`));
@@ -225,6 +226,10 @@ test("generated language artifacts include the frozen service vocabulary", () =>
   assert.match(dart, /class ServiceOperation/);
   assert.match(rust, /pub struct ServiceOperationRequest/);
   assert.match(dart, /class ServiceOperationRequest/);
+  assert.match(rust, /pub struct ServiceConfigurationState/);
+  assert.match(dart, /class ServiceConfigurationState/);
+  assert.match(rust, /pub struct GlobalSettingsState/);
+  assert.match(dart, /class GlobalSettingsState/);
   assert.match(rust, /pub struct AuditEntry/);
   assert.match(dart, /class AuditEntry/);
   assert.match(rust, /pub struct HostAgentHealth/);
@@ -279,4 +284,45 @@ test("generator check accepts Windows checkout line endings", () => {
   } finally {
     rmSync(fixture, { recursive: true, force: true });
   }
+});
+
+test("contract exposes strict service configuration and hot global settings", () => {
+  const openapi = readJson("openapi.json");
+  const schemas = openapi.components.schemas;
+  const serviceConfiguration = openapi.paths["/v1/services/{id}/configuration"];
+  const settings = openapi.paths["/v1/settings"];
+
+  assert.ok(serviceConfiguration.get);
+  assert.ok(serviceConfiguration.put);
+  assert.equal(
+    serviceConfiguration.put.requestBody.content["application/json"].schema
+      .oneOf.length,
+    2
+  );
+  assert.ok(schemas.GatewayConfiguration);
+  assert.ok(schemas.HostAgentConfiguration);
+  assert.ok(schemas.ServiceConfigurationState);
+  assert.ok(schemas.GlobalSettings);
+  assert.ok(schemas.GlobalSettingsState);
+  assert.equal(schemas.GatewayConfiguration.additionalProperties, false);
+  assert.equal(schemas.HostAgentConfiguration.additionalProperties, false);
+  assert.equal(schemas.ServiceConfigurationState.additionalProperties, false);
+  assert.equal(schemas.GlobalSettings.additionalProperties, false);
+  assert.ok(schemas.OperationAction.enum.includes("rollback"));
+  assert.deepEqual(schemas.GatewayConfiguration.required, [
+    "port",
+    "dataDirectory",
+  ]);
+  assert.deepEqual(schemas.HostAgentConfiguration.required, [
+    "displayName",
+    "codexCliPath",
+  ]);
+  assert.deepEqual(schemas.GlobalSettings.required, [
+    "healthIntervalSeconds",
+    "logRetentionDays",
+    "lanAddress",
+    "supervisorLoginStart",
+  ]);
+  assert.ok(settings.get);
+  assert.ok(settings.put);
 });

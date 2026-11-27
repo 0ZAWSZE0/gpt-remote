@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:operations_protocol/operations_protocol.dart';
 
+import '../../session/supervisor_configuration_client.dart';
 import '../../session/supervisor_connector.dart';
 import '../../session/supervisor_observation_client.dart';
 import '../../session/supervisor_operation_client.dart';
@@ -15,11 +16,15 @@ final class ServiceTreeController extends ChangeNotifier {
     required ConnectedSupervisorSession session,
     required SupervisorObservationClientFactory clientFactory,
     required SupervisorOperationClientFactory operationClientFactory,
+    SupervisorConfigurationClientFactory configurationClientFactory =
+        createLoopbackConfigurationClient,
   }) : _client = clientFactory(session),
-       _operationClient = operationClientFactory(session);
+       _operationClient = operationClientFactory(session),
+       _configurationClient = configurationClientFactory(session);
 
   final SupervisorObservationClient _client;
   final SupervisorOperationClient _operationClient;
+  final SupervisorConfigurationClient _configurationClient;
   StreamSubscription<EventEnvelope>? _subscription;
   ServiceTreeSnapshot? _snapshot;
   ServiceTreePhase _phase = ServiceTreePhase.loading;
@@ -30,6 +35,11 @@ final class ServiceTreeController extends ChangeNotifier {
   ServiceOperation? _activeOperation;
   ServiceOperation? _lastOperation;
   String? _controlError;
+  String? _configurationError;
+  bool _savingConfiguration = false;
+  final Map<ServiceId, ServiceConfigurationState> _configurations =
+      <ServiceId, ServiceConfigurationState>{};
+  GlobalSettingsState? _globalSettings;
   _PendingSubmission? _pendingSubmission;
 
   ServiceTreeSnapshot? get snapshot => _snapshot;
@@ -39,10 +49,16 @@ final class ServiceTreeController extends ChangeNotifier {
   ServiceOperation? get activeOperation => _activeOperation;
   ServiceOperation? get lastOperation => _lastOperation;
   String? get controlError => _controlError;
+  String? get configurationError => _configurationError;
+  bool get savingConfiguration => _savingConfiguration;
   bool get canRetrySubmission => _pendingSubmission != null;
+  ServiceConfigurationState? configuration(ServiceId serviceId) =>
+      _configurations[serviceId];
+  GlobalSettingsState? get globalSettings => _globalSettings;
 
   void start() {
     _listen();
+    unawaited(_refreshConfigurationWorkspace());
   }
 
   void retry() {
@@ -143,10 +159,111 @@ final class ServiceTreeController extends ChangeNotifier {
     if (_isTerminal(operation.status)) {
       _activeOperation = null;
       _lastOperation = operation;
+      final serviceId = operation.serviceId;
+      if (serviceId != null && serviceId != ServiceId.codexAppServer) {
+        unawaited(_refreshServiceConfiguration(serviceId));
+      }
       return;
     }
     _activeOperation = operation;
     _lastOperation = null;
+  }
+
+  Future<void> saveGatewayConfiguration(
+    GatewayConfiguration configuration,
+  ) async {
+    await _saveConfiguration(
+      () => _configurationClient.saveGatewayConfiguration(configuration),
+    );
+  }
+
+  Future<void> saveHostAgentConfiguration(
+    HostAgentConfiguration configuration,
+  ) async {
+    await _saveConfiguration(
+      () => _configurationClient.saveHostAgentConfiguration(configuration),
+    );
+  }
+
+  Future<void> saveGlobalSettings(GlobalSettings settings) async {
+    if (_savingConfiguration) return;
+    _savingConfiguration = true;
+    _configurationError = null;
+    _notify();
+    try {
+      _globalSettings = await _configurationClient.saveGlobalSettings(settings);
+    } on SupervisorConfigurationException catch (error) {
+      _configurationError = error.remediation == null
+          ? '${error.code}：${error.message}'
+          : '${error.code}：${error.message} ${error.remediation}';
+    } on Object catch (error) {
+      _configurationError = 'configuration_failed：$error';
+    } finally {
+      _savingConfiguration = false;
+      _notify();
+    }
+  }
+
+  Future<void> _saveConfiguration(
+    Future<ServiceConfigurationState> Function() save,
+  ) async {
+    if (_savingConfiguration) return;
+    _savingConfiguration = true;
+    _configurationError = null;
+    _notify();
+    try {
+      final configuration = await save();
+      _configurations[configuration.serviceId] = configuration;
+    } on SupervisorConfigurationException catch (error) {
+      _configurationError = error.remediation == null
+          ? '${error.code}：${error.message}'
+          : '${error.code}：${error.message} ${error.remediation}';
+    } on Object catch (error) {
+      _configurationError = 'configuration_failed：$error';
+    } finally {
+      _savingConfiguration = false;
+      _notify();
+    }
+  }
+
+  Future<void> _refreshConfigurationWorkspace() async {
+    try {
+      final results = await Future.wait<Object>(<Future<Object>>[
+        _configurationClient.getServiceConfiguration(ServiceId.gateway),
+        _configurationClient.getServiceConfiguration(ServiceId.hostAgent),
+        _configurationClient.getGlobalSettings(),
+      ]);
+      _configurations[ServiceId.gateway] =
+          results[0] as ServiceConfigurationState;
+      _configurations[ServiceId.hostAgent] =
+          results[1] as ServiceConfigurationState;
+      _globalSettings = results[2] as GlobalSettingsState;
+      _configurationError = null;
+    } on SupervisorConfigurationException catch (error) {
+      _configurationError = error.remediation == null
+          ? '${error.code}：${error.message}'
+          : '${error.code}：${error.message} ${error.remediation}';
+    } on Object catch (error) {
+      _configurationError = 'configuration_failed：$error';
+    }
+    _notify();
+  }
+
+  Future<void> _refreshServiceConfiguration(ServiceId serviceId) async {
+    if (serviceId == ServiceId.codexAppServer) return;
+    try {
+      final configuration = await _configurationClient.getServiceConfiguration(
+        serviceId,
+      );
+      _configurations[serviceId] = configuration;
+      _configurationError = null;
+      _notify();
+    } on SupervisorConfigurationException catch (error) {
+      _configurationError = error.remediation == null
+          ? '${error.code}：${error.message}'
+          : '${error.code}：${error.message} ${error.remediation}';
+      _notify();
+    }
   }
 
   Future<void> submitOperation(

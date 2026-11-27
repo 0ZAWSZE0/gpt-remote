@@ -362,11 +362,13 @@ Future<ObservationStreamDriver> _pumpApp(
     testEnvelope(eventType: EventType.snapshot, payload: snapshot.toJson()),
   ]);
   addTearDown(observationDriver.dispose);
+  final configurationDriver = ConfigurationClientDriver();
   await tester.pumpWidget(
     OperationsApp(
       connector: _FixedConnector(testConnectedSession()),
       observationClientFactory: observationDriver.factory,
       operationClientFactory: operationClient.factory,
+      configurationClientFactory: configurationDriver.factory,
     ),
   );
   await tester.pumpAndSettle();

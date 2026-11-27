@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../session/supervisor_configuration_client.dart';
 import '../../session/supervisor_connector.dart';
 import '../../session/supervisor_observation_client.dart';
 import '../../session/supervisor_operation_client.dart';
@@ -12,11 +13,13 @@ final class ConnectionPage extends StatefulWidget {
     required this.connector,
     required this.observationClientFactory,
     required this.operationClientFactory,
+    this.configurationClientFactory = createLoopbackConfigurationClient,
   });
 
   final SupervisorConnector connector;
   final SupervisorObservationClientFactory observationClientFactory;
   final SupervisorOperationClientFactory operationClientFactory;
+  final SupervisorConfigurationClientFactory configurationClientFactory;
 
   @override
   State<ConnectionPage> createState() => _ConnectionPageState();
@@ -59,6 +62,7 @@ final class _ConnectionPageState extends State<ConnectionPage> {
                 session: connected,
                 observationClientFactory: widget.observationClientFactory,
                 operationClientFactory: widget.operationClientFactory,
+                configurationClientFactory: widget.configurationClientFactory,
               )
             : LayoutBuilder(
                 builder: (context, constraints) {

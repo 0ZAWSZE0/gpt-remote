@@ -133,8 +133,15 @@ const expectedEnums = {
     "stop",
     "restart",
     "force-stop",
+    "rollback",
     "start-all",
     "stop-all",
+  ],
+  ConfigurationAttemptStatus: [
+    "awaiting-health",
+    "succeeded",
+    "failed",
+    "interrupted",
   ],
   OperationStatus: [
     "queued",
@@ -177,6 +184,59 @@ for (const field of [
     `ServiceObservation missing ${field}`
   );
 }
+
+for (const route of ["/v1/services/{id}/configuration", "/v1/settings"]) {
+  const pathItem = openapi.paths?.[route];
+  assert(pathItem?.get, route + " GET operation is required");
+  assert(pathItem?.put, route + " PUT operation is required");
+  for (const operation of [pathItem.get, pathItem.put]) {
+    assert(
+      operation.security?.some((entry) => Array.isArray(entry.bearerAuth)),
+      route + " must require bearerAuth"
+    );
+  }
+}
+
+for (const name of [
+  "GatewayConfiguration",
+  "HostAgentConfiguration",
+  "ConfigurationRevision",
+  "ConfigurationAttempt",
+  "ServiceConfigurationState",
+  "GlobalSettings",
+  "GlobalSettingsState",
+]) {
+  const schema = openapi.components?.schemas?.[name];
+  assert(schema?.type === "object", name + " must be an object schema");
+  assert(
+    schema.additionalProperties === false,
+    name + " must reject unknown fields"
+  );
+}
+assert(
+  JSON.stringify(openapi.components.schemas.GatewayConfiguration.required) ===
+    JSON.stringify(["port", "dataDirectory"]),
+  "Gateway Configuration fields are not frozen"
+);
+assert(
+  JSON.stringify(openapi.components.schemas.HostAgentConfiguration.required) ===
+    JSON.stringify(["displayName", "codexCliPath"]),
+  "Host Agent Configuration fields are not frozen"
+);
+assert(
+  JSON.stringify(openapi.components.schemas.GlobalSettings.required) ===
+    JSON.stringify([
+      "healthIntervalSeconds",
+      "logRetentionDays",
+      "lanAddress",
+      "supervisorLoginStart",
+    ]),
+  "Global Settings fields are not frozen"
+);
+assert(
+  openapi.components.schemas.OperationAction.enum.includes("rollback"),
+  "Rollback must be an explicit bounded operation"
+);
 
 for (const route of ["/v1/health", "/v1/app-server"]) {
   const operation = openapi.paths[route]?.get;

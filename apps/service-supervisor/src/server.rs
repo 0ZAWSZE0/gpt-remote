@@ -1,11 +1,13 @@
 use crate::config::SupervisorConfig;
+use crate::configuration::{parse_global_settings, parse_service_configuration};
 use crate::coordinator::{OperationRejection, ServiceRuntimeCoordinator, SubmittedOperation};
 use crate::definition::ServiceDefinition;
 use crate::descriptor::DescriptorGuard;
 use crate::instance::InstanceGuard;
 use crate::observation::ObservationStore;
 use crate::operations_contract::{
-    ApiError, ErrorEnvelope, EventEnvelope, EventType, PROTOCOL_MAJOR, PROTOCOL_MAJOR_HEADER,
+    ApiError, ErrorEnvelope, EventEnvelope, EventType, GatewayConfiguration, GlobalSettings,
+    HostAgentConfiguration, LifecycleState, PROTOCOL_MAJOR, PROTOCOL_MAJOR_HEADER,
     PROTOCOL_VERSION, ServiceId, ServiceOperationRequest, SessionDescriptor, SessionHandshake,
 };
 use crate::persistence::StateStore;
@@ -27,6 +29,7 @@ use futures_util::{SinkExt, StreamExt};
 use rand::RngCore;
 use rand::rngs::OsRng;
 use serde::Deserialize;
+use serde_json::Value;
 use std::net::{Ipv4Addr, TcpListener as StdTcpListener};
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
@@ -50,6 +53,8 @@ struct EventsQuery {
 pub async fn run(config: SupervisorConfig) -> Result<()> {
     let _instance = InstanceGuard::acquire(&config.runtime_dir)?;
     let state_store = StateStore::open(&config.data_dir)?;
+    bootstrap_configuration(&config, &state_store)?;
+    state_store.mark_interrupted_configuration_attempts()?;
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
@@ -138,6 +143,14 @@ fn router(state: ApiState) -> Router {
             "/v1/services/{id}/operations",
             post(submit_service_operation),
         )
+        .route(
+            "/v1/services/{id}/configuration",
+            get(get_service_configuration).put(put_service_configuration),
+        )
+        .route(
+            "/v1/settings",
+            get(get_global_settings).put(put_global_settings),
+        )
         .route("/v1/operations/{id}", get(get_operation))
         .route("/v1/events", get(events_socket))
         .fallback(not_found)
@@ -219,6 +232,165 @@ async fn get_service(Path(id): Path<String>, State(state): State<ApiState>) -> R
             "service_not_found",
             "The requested Managed Service is not currently registered.",
             Some("Refresh the Service Tree and retry."),
+        ),
+    }
+}
+
+async fn get_service_configuration(
+    Path(id): Path<String>,
+    State(state): State<ApiState>,
+) -> Response {
+    let Some(service_id) = parse_service_id(&id) else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "service_not_found",
+            "The requested Managed Service does not exist.",
+            Some("Use a Managed Service ID from GET /v1/services."),
+        );
+    };
+    if service_id == ServiceId::CodexAppServer {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "operation_not_supported",
+            "Codex app-server has no independent Service Configuration.",
+            Some("Edit the Host Agent Codex CLI path instead."),
+        );
+    }
+    match state
+        .runtime
+        .gateway_runtime()
+        .configuration_state(service_id, service_is_live(&state, service_id))
+    {
+        Ok(configuration) => json_no_store(configuration),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "invalid_configuration",
+            &format!("Could not read Service Configuration: {error:#}"),
+            Some("Restart the Service Supervisor and retry."),
+        ),
+    }
+}
+
+async fn put_service_configuration(
+    Path(id): Path<String>,
+    State(state): State<ApiState>,
+    request: Result<Json<Value>, JsonRejection>,
+) -> Response {
+    let Some(service_id) = parse_service_id(&id) else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "service_not_found",
+            "The requested Managed Service does not exist.",
+            Some("Use a Managed Service ID from GET /v1/services."),
+        );
+    };
+    if service_id == ServiceId::CodexAppServer {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "operation_not_supported",
+            "Codex app-server has no independent Service Configuration.",
+            Some("Edit the Host Agent Codex CLI path instead."),
+        );
+    }
+    if state
+        .observations
+        .service(service_id)
+        .is_some_and(|observation| observation.current_operation_id.is_some())
+    {
+        return error_response(
+            StatusCode::CONFLICT,
+            "operation_in_progress",
+            "Configuration cannot be changed while a Service Operation is in progress.",
+            Some("Wait for the current operation to finish, refresh, and retry."),
+        );
+    }
+    let Json(value) = match request {
+        Ok(request) => request,
+        Err(_) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_configuration",
+                "The Service Configuration request body is not valid JSON.",
+                Some("Use only the documented Service Configuration fields and retry."),
+            );
+        }
+    };
+    let configuration = match parse_service_configuration(service_id, value) {
+        Ok(configuration) => configuration,
+        Err(error) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_configuration",
+                &error.message,
+                Some(error.remediation),
+            );
+        }
+    };
+    let runtime = match service_id {
+        ServiceId::Gateway => state.runtime.gateway_runtime(),
+        ServiceId::HostAgent => state.runtime.host_agent_runtime(),
+        ServiceId::CodexAppServer => unreachable!("app-server configuration handled above"),
+    };
+    match runtime.save_pending_configuration(configuration, service_is_live(&state, service_id)) {
+        Ok(configuration) => json_no_store(configuration),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "invalid_configuration",
+            &format!("Could not persist Pending Configuration: {error:#}"),
+            Some("Restart the Service Supervisor and retry."),
+        ),
+    }
+}
+
+async fn get_global_settings(State(state): State<ApiState>) -> Response {
+    match state.runtime.gateway_runtime().global_settings() {
+        Ok(settings) => json_no_store(settings),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "invalid_configuration",
+            &format!("Could not read global settings: {error:#}"),
+            Some("Restart the Service Supervisor and retry."),
+        ),
+    }
+}
+
+async fn put_global_settings(
+    State(state): State<ApiState>,
+    request: Result<Json<Value>, JsonRejection>,
+) -> Response {
+    let Json(value) = match request {
+        Ok(request) => request,
+        Err(_) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_configuration",
+                "The global settings request body is not valid JSON.",
+                Some("Use only the documented global setting fields and retry."),
+            );
+        }
+    };
+    let settings = match parse_global_settings(value) {
+        Ok(settings) => settings,
+        Err(error) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_configuration",
+                &error.message,
+                Some(error.remediation),
+            );
+        }
+    };
+    match state
+        .runtime
+        .gateway_runtime()
+        .save_global_settings(settings)
+    {
+        Ok(settings) => json_no_store(settings),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "invalid_configuration",
+            &format!("Could not persist global settings: {error:#}"),
+            Some("Restart the Service Supervisor and retry."),
         ),
     }
 }
@@ -393,6 +565,45 @@ fn error_response(
     response
 }
 
+fn service_is_live(state: &ApiState, service_id: ServiceId) -> bool {
+    state
+        .observations
+        .service(service_id)
+        .is_some_and(|observation| {
+            observation.instance_kind.is_some()
+                || matches!(
+                    observation.lifecycle_state,
+                    LifecycleState::Starting | LifecycleState::Running | LifecycleState::Stopping
+                )
+        })
+}
+
+fn bootstrap_configuration(config: &SupervisorConfig, state_store: &StateStore) -> Result<()> {
+    let display_name = config
+        .host_agent
+        .display_name
+        .clone()
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .unwrap_or_else(|| "GPT Remote Host".to_string());
+    let health_interval_seconds = config.health.interval.as_secs().clamp(5, 60) as u16;
+    state_store.bootstrap_configuration(
+        GatewayConfiguration {
+            port: config.gateway.port,
+            data_directory: config.gateway.data_dir.display().to_string(),
+        },
+        HostAgentConfiguration {
+            display_name,
+            codex_cli_path: config.host_agent.codex_path.display().to_string(),
+        },
+        GlobalSettings {
+            health_interval_seconds,
+            log_retention_days: 7,
+            lan_address: None,
+            supervisor_login_start: true,
+        },
+    )
+}
+
 fn parse_service_id(value: &str) -> Option<ServiceId> {
     match value {
         "gateway" => Some(ServiceId::Gateway),
@@ -433,7 +644,8 @@ fn validate_confirmation(
         crate::operations_contract::OperationAction::Start
         | crate::operations_contract::OperationAction::Inspect => request.confirmation.is_none(),
         crate::operations_contract::OperationAction::Stop
-        | crate::operations_contract::OperationAction::Restart => {
+        | crate::operations_contract::OperationAction::Restart
+        | crate::operations_contract::OperationAction::Rollback => {
             request.confirmation.as_deref() == Some(service_wire)
         }
         crate::operations_contract::OperationAction::ForceStop => {

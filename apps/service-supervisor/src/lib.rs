@@ -1,4 +1,5 @@
 pub mod config;
+pub mod configuration;
 pub mod coordinator;
 pub mod definition;
 pub mod descriptor;

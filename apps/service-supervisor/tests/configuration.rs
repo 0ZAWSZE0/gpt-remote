@@ -1,0 +1,264 @@
+use service_supervisor::operations_contract::{
+    ConfigurationAttemptStatus, FailureCategory, GatewayConfiguration, GlobalSettings,
+    HostAgentConfiguration, ServiceId,
+};
+use service_supervisor::persistence::{ServiceConfiguration, StateStore};
+
+fn bootstrap(store: &StateStore, root: &std::path::Path) {
+    store
+        .bootstrap_configuration(
+            GatewayConfiguration {
+                port: 8787,
+                data_directory: root.join("gateway-data").display().to_string(),
+            },
+            HostAgentConfiguration {
+                display_name: "Owner desktop".to_string(),
+                codex_cli_path: "C:\\Tools\\codex.exe".to_string(),
+            },
+            GlobalSettings {
+                health_interval_seconds: 5,
+                log_retention_days: 7,
+                lan_address: Some("192.168.1.20".to_string()),
+                supervisor_login_start: true,
+            },
+        )
+        .expect("bootstrap configuration");
+}
+
+#[test]
+fn pending_configuration_and_revision_pointers_survive_a_supervisor_restart() {
+    let directory = tempfile::tempdir().expect("state directory");
+    let candidate = GatewayConfiguration {
+        port: 9898,
+        data_directory: directory
+            .path()
+            .join("candidate-data")
+            .display()
+            .to_string(),
+    };
+
+    {
+        let store = StateStore::open(directory.path()).expect("open state store");
+        bootstrap(&store, directory.path());
+        let saved = store
+            .save_pending_configuration(ServiceConfiguration::Gateway(candidate.clone()), true)
+            .expect("save pending configuration");
+        assert!(saved.restart_required);
+        assert_eq!(
+            saved.pending.as_ref().unwrap().gateway.as_ref().unwrap(),
+            &candidate
+        );
+        assert_eq!(
+            saved
+                .active
+                .as_ref()
+                .unwrap()
+                .gateway
+                .as_ref()
+                .unwrap()
+                .port,
+            8787
+        );
+    }
+
+    let reopened = StateStore::open(directory.path()).expect("reopen state store");
+    let state = reopened
+        .configuration(ServiceId::Gateway, true)
+        .expect("configuration state");
+    assert!(state.restart_required);
+    assert_eq!(
+        state.pending.unwrap().gateway.unwrap(),
+        candidate,
+        "Pending Configuration must survive Supervisor restart"
+    );
+    assert_eq!(state.active.unwrap().gateway.unwrap().port, 8787);
+}
+
+#[test]
+fn successful_health_promotes_applied_and_last_known_good_and_clears_pending() {
+    let directory = tempfile::tempdir().expect("state directory");
+    let store = StateStore::open(directory.path()).expect("open state store");
+    bootstrap(&store, directory.path());
+    let candidate = GatewayConfiguration {
+        port: 9898,
+        data_directory: directory
+            .path()
+            .join("candidate-data")
+            .display()
+            .to_string(),
+    };
+    let pending = store
+        .save_pending_configuration(ServiceConfiguration::Gateway(candidate.clone()), true)
+        .expect("save pending");
+    let revision_id = pending.pending.as_ref().unwrap().revision_id;
+
+    let attempt = store
+        .begin_configuration_attempt(ServiceId::Gateway, "attempt-success", revision_id)
+        .expect("begin attempt");
+    assert_eq!(attempt.status, ConfigurationAttemptStatus::AwaitingHealth);
+    store
+        .mark_configuration_attempt_succeeded("attempt-success")
+        .expect("mark success");
+
+    let state = store
+        .configuration(ServiceId::Gateway, true)
+        .expect("configuration state");
+    assert!(state.pending.is_none());
+    assert!(!state.restart_required);
+    assert!(!state.rollback_available);
+    assert_eq!(
+        state.active.as_ref().unwrap().gateway.as_ref().unwrap(),
+        &candidate
+    );
+    assert_eq!(
+        state.applied.as_ref().unwrap().gateway.as_ref().unwrap(),
+        &candidate
+    );
+    assert_eq!(
+        state
+            .last_known_good
+            .as_ref()
+            .unwrap()
+            .gateway
+            .as_ref()
+            .unwrap(),
+        &candidate
+    );
+    assert_eq!(
+        state.failed_attempt.as_ref().unwrap().status,
+        ConfigurationAttemptStatus::Succeeded
+    );
+}
+
+#[test]
+fn failed_health_keeps_the_active_candidate_and_exposes_explicit_rollback() {
+    let directory = tempfile::tempdir().expect("state directory");
+    let store = StateStore::open(directory.path()).expect("open state store");
+    bootstrap(&store, directory.path());
+    let original = store
+        .configuration(ServiceId::Gateway, true)
+        .expect("initial state")
+        .last_known_good
+        .unwrap();
+    let candidate = GatewayConfiguration {
+        port: 9898,
+        data_directory: directory
+            .path()
+            .join("candidate-data")
+            .display()
+            .to_string(),
+    };
+    let pending = store
+        .save_pending_configuration(ServiceConfiguration::Gateway(candidate.clone()), true)
+        .expect("save pending");
+    let revision_id = pending.pending.as_ref().unwrap().revision_id;
+    store
+        .begin_configuration_attempt(ServiceId::Gateway, "attempt-failed", revision_id)
+        .expect("begin attempt");
+    store
+        .mark_configuration_attempt_failed(
+            "attempt-failed",
+            Some(FailureCategory::GatewayUnreachable),
+            "health threshold was not reached",
+            false,
+        )
+        .expect("mark failure");
+
+    let failed = store
+        .configuration(ServiceId::Gateway, true)
+        .expect("failed configuration state");
+    assert!(failed.pending.is_some());
+    assert!(failed.rollback_available);
+    assert_eq!(failed.active.as_ref().unwrap().revision_id, revision_id);
+    assert_eq!(
+        failed.applied.as_ref().unwrap().revision_id,
+        original.revision_id
+    );
+    assert_eq!(
+        failed.last_known_good.as_ref().unwrap().revision_id,
+        original.revision_id
+    );
+    let attempt = failed.failed_attempt.expect("failed attempt retained");
+    assert_eq!(attempt.status, ConfigurationAttemptStatus::Failed);
+    assert_eq!(
+        attempt.failure_category,
+        Some(FailureCategory::GatewayUnreachable)
+    );
+
+    let rollback_revision = store
+        .set_pending_to_last_known_good(ServiceId::Gateway)
+        .expect("prepare rollback");
+    assert_eq!(rollback_revision.revision_id, original.revision_id);
+    let rollback_attempt = store
+        .begin_configuration_attempt(
+            ServiceId::Gateway,
+            "attempt-rollback",
+            rollback_revision.revision_id,
+        )
+        .expect("begin rollback attempt");
+    assert_eq!(rollback_attempt.revision_id, original.revision_id);
+    store
+        .mark_configuration_attempt_succeeded("attempt-rollback")
+        .expect("rollback success");
+
+    let recovered = store
+        .configuration(ServiceId::Gateway, true)
+        .expect("rolled back state");
+    assert_eq!(recovered.active.unwrap().revision_id, original.revision_id);
+    assert_eq!(recovered.applied.unwrap().revision_id, original.revision_id);
+    assert_eq!(
+        recovered.last_known_good.unwrap().revision_id,
+        original.revision_id
+    );
+    assert!(recovered.pending.is_none());
+    assert!(!recovered.restart_required);
+    assert!(!recovered.rollback_available);
+}
+
+#[test]
+fn global_settings_persist_separately_from_restartable_configuration() {
+    let directory = tempfile::tempdir().expect("state directory");
+    let changed = GlobalSettings {
+        health_interval_seconds: 30,
+        log_retention_days: 3,
+        lan_address: None,
+        supervisor_login_start: false,
+    };
+    {
+        let store = StateStore::open(directory.path()).expect("open state store");
+        bootstrap(&store, directory.path());
+        let initial = store.global_settings().expect("initial settings");
+        assert_eq!(initial.revision, 1);
+        let saved = store
+            .save_global_settings(changed.clone())
+            .expect("save global settings");
+        assert_eq!(saved.revision, 2);
+        assert_eq!(saved.settings, changed);
+        assert!(
+            !store
+                .configuration(ServiceId::Gateway, true)
+                .expect("configuration state")
+                .restart_required,
+            "global settings are not service configuration revisions"
+        );
+    }
+    let reopened = StateStore::open(directory.path()).expect("reopen state store");
+    assert_eq!(reopened.global_settings().unwrap().settings, changed);
+}
+
+#[test]
+fn configuration_schema_uses_reserved_migration_version_three() {
+    let directory = tempfile::tempdir().expect("state directory");
+    drop(StateStore::open(directory.path()).expect("open state store"));
+    let connection = rusqlite::Connection::open(directory.path().join("supervisor.db"))
+        .expect("open sqlite database");
+    let mut statement = connection
+        .prepare("SELECT version FROM schema_migrations ORDER BY version")
+        .expect("prepare migration query");
+    let versions = statement
+        .query_map([], |row| row.get::<_, i64>(0))
+        .expect("query migrations")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("read migrations");
+    assert_eq!(versions, vec![1, 3]);
+}

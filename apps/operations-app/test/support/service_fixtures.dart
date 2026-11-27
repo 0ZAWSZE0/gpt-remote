@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:gpt_remote_operations/session/supervisor_connector.dart';
+import 'package:gpt_remote_operations/session/supervisor_configuration_client.dart';
 import 'package:gpt_remote_operations/session/supervisor_observation_client.dart';
 import 'package:gpt_remote_operations/session/supervisor_operation_client.dart';
 import 'package:operations_protocol/operations_protocol.dart';
@@ -253,5 +254,166 @@ final class OperationClientDriver implements SupervisorOperationClient {
       throw StateError('Operation lookup was not configured.');
     }
     return getter(operationId);
+  }
+}
+
+GatewayConfiguration testGatewayConfiguration({
+  int port = 8787,
+  String dataDirectory = r'C:\ProgramData\GPT Remote\gateway-data',
+}) {
+  return GatewayConfiguration(port: port, dataDirectory: dataDirectory);
+}
+
+HostAgentConfiguration testHostAgentConfiguration({
+  String displayName = 'Owner desktop',
+  String codexCliPath = r'C:\Tools\codex.exe',
+}) {
+  return HostAgentConfiguration(
+    displayName: displayName,
+    codexCliPath: codexCliPath,
+  );
+}
+
+ConfigurationRevision testConfigurationRevision({
+  int revisionId = 1,
+  ServiceId serviceId = ServiceId.gateway,
+  GatewayConfiguration? gateway,
+  HostAgentConfiguration? hostAgent,
+}) {
+  return ConfigurationRevision(
+    revisionId: revisionId,
+    serviceId: serviceId,
+    savedAt: testStartedAt,
+    gateway: gateway,
+    hostAgent: hostAgent,
+  );
+}
+
+ServiceConfigurationState testConfigurationState({
+  ServiceId serviceId = ServiceId.gateway,
+  ConfigurationRevision? pending,
+  ConfigurationRevision? active,
+  ConfigurationRevision? applied,
+  ConfigurationRevision? lastKnownGood,
+  bool restartRequired = false,
+  bool rollbackAvailable = false,
+  ConfigurationAttempt? failedAttempt,
+}) {
+  final defaultRevision = serviceId == ServiceId.gateway
+      ? testConfigurationRevision(gateway: testGatewayConfiguration())
+      : testConfigurationRevision(
+          serviceId: ServiceId.hostAgent,
+          hostAgent: testHostAgentConfiguration(),
+        );
+  final resolvedActive = active ?? defaultRevision;
+  final resolvedApplied = applied ?? resolvedActive;
+  return ServiceConfigurationState(
+    serviceId: serviceId,
+    pending: pending,
+    active: resolvedActive,
+    applied: resolvedApplied,
+    lastKnownGood: lastKnownGood ?? resolvedApplied,
+    restartRequired: restartRequired,
+    rollbackAvailable: rollbackAvailable,
+    failedAttempt: failedAttempt,
+  );
+}
+
+GlobalSettings testGlobalSettings({
+  int healthIntervalSeconds = 5,
+  int logRetentionDays = 7,
+  String? lanAddress,
+  bool supervisorLoginStart = true,
+}) {
+  return GlobalSettings(
+    healthIntervalSeconds: healthIntervalSeconds,
+    logRetentionDays: logRetentionDays,
+    lanAddress: lanAddress,
+    supervisorLoginStart: supervisorLoginStart,
+  );
+}
+
+GlobalSettingsState testGlobalSettingsState({
+  int revision = 1,
+  GlobalSettings? settings,
+}) {
+  return GlobalSettingsState(
+    revision: revision,
+    updatedAt: testStartedAt,
+    settings: settings ?? testGlobalSettings(),
+  );
+}
+
+final class ConfigurationClientDriver implements SupervisorConfigurationClient {
+  ConfigurationClientDriver({
+    ServiceConfigurationState? gatewayConfiguration,
+    ServiceConfigurationState? hostAgentConfiguration,
+    GlobalSettingsState? globalSettings,
+  }) : gatewayConfiguration = gatewayConfiguration ?? testConfigurationState(),
+       hostAgentConfiguration =
+           hostAgentConfiguration ??
+           testConfigurationState(serviceId: ServiceId.hostAgent),
+       globalSettings = globalSettings ?? testGlobalSettingsState();
+
+  ServiceConfigurationState gatewayConfiguration;
+  ServiceConfigurationState hostAgentConfiguration;
+  GlobalSettingsState globalSettings;
+  int configurationReads = 0;
+  GatewayConfiguration? lastGatewaySave;
+  HostAgentConfiguration? lastHostAgentSave;
+  GlobalSettings? lastGlobalSettingsSave;
+
+  SupervisorConfigurationClientFactory get factory =>
+      (ConnectedSupervisorSession session) => this;
+
+  @override
+  Future<ServiceConfigurationState> getServiceConfiguration(
+    ServiceId serviceId,
+  ) async {
+    configurationReads += 1;
+    return serviceId == ServiceId.gateway
+        ? gatewayConfiguration
+        : hostAgentConfiguration;
+  }
+
+  @override
+  Future<ServiceConfigurationState> saveGatewayConfiguration(
+    GatewayConfiguration configuration,
+  ) async {
+    lastGatewaySave = configuration;
+    gatewayConfiguration = testConfigurationState(
+      pending: testConfigurationRevision(revisionId: 2, gateway: configuration),
+      restartRequired: true,
+    );
+    return gatewayConfiguration;
+  }
+
+  @override
+  Future<ServiceConfigurationState> saveHostAgentConfiguration(
+    HostAgentConfiguration configuration,
+  ) async {
+    lastHostAgentSave = configuration;
+    hostAgentConfiguration = testConfigurationState(
+      serviceId: ServiceId.hostAgent,
+      pending: testConfigurationRevision(
+        revisionId: 2,
+        serviceId: ServiceId.hostAgent,
+        hostAgent: configuration,
+      ),
+      restartRequired: true,
+    );
+    return hostAgentConfiguration;
+  }
+
+  @override
+  Future<GlobalSettingsState> getGlobalSettings() async => globalSettings;
+
+  @override
+  Future<GlobalSettingsState> saveGlobalSettings(
+    GlobalSettings settings,
+  ) async {
+    lastGlobalSettingsSave = settings;
+    globalSettings = testGlobalSettingsState(revision: 2, settings: settings);
+    return globalSettings;
   }
 }
