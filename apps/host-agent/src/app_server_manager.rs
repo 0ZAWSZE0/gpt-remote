@@ -1,8 +1,9 @@
 use crate::app_server::{AppEvent, AppServer};
+use crate::log_relay::AppServerLogRelay;
 use crate::operations_contract::{
     AppServerInitializationState, AppServerObservation, FailureCategory, HealthState,
-    LifecycleState, OperationAction, OperationStatus, PROTOCOL_MAJOR, PROTOCOL_VERSION, ServiceId,
-    ServiceOperation,
+    HostAgentLogPage, LifecycleState, OperationAction, OperationStatus, PROTOCOL_MAJOR,
+    PROTOCOL_VERSION, ServiceId, ServiceOperation,
 };
 use chrono::{SecondsFormat, Utc};
 use std::collections::HashMap;
@@ -28,6 +29,7 @@ struct AppServerManagerInner {
     stop_timeout: Duration,
     lifecycle_gate: Arc<Mutex<()>>,
     submission_gate: Arc<Mutex<()>>,
+    log_relay: AppServerLogRelay,
 }
 
 struct AppServerManagerState {
@@ -68,6 +70,7 @@ impl AppServerManager {
                 stop_timeout,
                 lifecycle_gate: Arc::new(Mutex::new(())),
                 submission_gate: Arc::new(Mutex::new(())),
+                log_relay: AppServerLogRelay::new(),
             }),
         };
         let startup = manager.clone();
@@ -79,6 +82,10 @@ impl AppServerManager {
             drop(gate);
         });
         manager
+    }
+
+    pub fn log_page(&self, after: u64, limit: usize) -> HostAgentLogPage {
+        self.inner.log_relay.page(after, limit)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<AppEvent> {
@@ -416,7 +423,13 @@ impl AppServerManager {
             state.observation.checked_at = timestamp();
         }
 
-        match AppServer::start(&self.inner.codex_command).await {
+        match AppServer::start(
+            &self.inner.codex_command,
+            self.inner.log_relay.clone(),
+            instance_id.clone(),
+        )
+        .await
+        {
             Ok((server, events)) => {
                 let user_agent = server.user_agent();
                 let server_capabilities = server.server_capabilities();

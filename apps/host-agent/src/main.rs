@@ -4,6 +4,7 @@ mod config;
 mod connectivity;
 mod control;
 mod gateway;
+mod log_relay;
 mod management;
 mod state;
 

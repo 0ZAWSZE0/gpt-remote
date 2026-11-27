@@ -272,7 +272,7 @@ fn wait_for_toast_count(port: &RecordingToastPort, expected: usize) {
 }
 
 #[test]
-fn notification_suppression_reserves_migration_six_without_consuming_five() {
+fn notification_suppression_and_log_retention_apply_migrations_five_and_six() {
     let directory = tempfile::tempdir().expect("state directory");
     let store = StateStore::open(directory.path()).expect("state store");
     let connection = rusqlite::Connection::open(directory.path().join("supervisor.db"))
@@ -285,15 +285,17 @@ fn notification_suppression_reserves_migration_six_without_consuming_five() {
         .expect("query migrations")
         .collect::<rusqlite::Result<Vec<_>>>()
         .expect("read migrations");
-    assert_eq!(versions, vec![1, 2, 3, 4, 6]);
-    let table_count = connection
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'notification_suppression'",
-            [],
-            |row| row.get::<_, i64>(0),
-        )
-        .expect("query suppression table");
-    assert_eq!(table_count, 1);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6]);
+    for table in ["notification_suppression", "service_log_retention"] {
+        let table_count = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [table],
+                |row| row.get::<_, i64>(0),
+            )
+            .expect("query migrated table");
+        assert_eq!(table_count, 1, "missing migrated table {table}");
+    }
     drop(statement);
     drop(connection);
     drop(store);

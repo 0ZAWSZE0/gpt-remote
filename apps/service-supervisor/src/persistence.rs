@@ -14,11 +14,16 @@ use crate::operations_contract::{
     AuditEntry, AuditEntryPage, AuditOutcome, AuditSeverity, ConfigurationAttempt,
     ConfigurationAttemptStatus, ConfigurationRevision, DesiredState, EventEnvelope, EventSeverity,
     EventType, FailureCategory, GatewayConfiguration, GlobalSettings, GlobalSettingsState,
-    HealthState, HostAgentConfiguration, LifecycleState, OperationAction, OperationStatus,
-    PROTOCOL_MAJOR, PROTOCOL_VERSION, ServiceConfigurationState, ServiceEvent, ServiceEventKind,
-    ServiceEventPage, ServiceId, ServiceOperation, StackStepStatus,
+    HealthState, HostAgentConfiguration, LifecycleState, LogExcerpt, LogGapReason, LogPage,
+    LogStream, OperationAction, OperationStatus, PROTOCOL_MAJOR, PROTOCOL_VERSION,
+    ServiceConfigurationState, ServiceEvent, ServiceEventKind, ServiceEventPage, ServiceId,
+    ServiceOperation, StackStepStatus,
 };
-use crate::redaction::{REDACTION_VERSION, redact_text};
+use crate::redaction::{REDACTION_VERSION, Redactor, redact_text};
+
+const MAX_LOG_TEXT_BYTES: usize = 16 * 1024;
+const MAX_LOG_RETENTION_BYTES: u64 = 2 * 1024 * 1024;
+const DEFAULT_LOG_RETENTION_DAYS: u8 = 7;
 
 pub trait JournalPort: Send + Sync {
     fn append(&self, record: &JournalRecord) -> Result<()>;
@@ -59,6 +64,8 @@ pub trait StreamJournal: Send + Sync {
     fn current_stream_sequence(&self) -> Result<u64>;
     fn append_service_event(&self, event: NewServiceEvent) -> Result<ServiceEvent>;
     fn append_audit_entry(&self, entry: AuditEntry) -> Result<AuditEntry>;
+    fn append_log_excerpt(&self, excerpt: NewLogExcerpt) -> Result<LogExcerpt>;
+    fn log_excerpts_page(&self, query: &LogExcerptQuery) -> Result<LogPage>;
     fn replay_stream(&self, after: u64, through: u64) -> Result<StreamReplay>;
     fn service_events_page(&self, query: &ServiceEventQuery) -> Result<ServiceEventPage>;
     fn audit_entries_page(&self, query: &AuditEntryQuery) -> Result<AuditEntryPage>;
@@ -78,6 +85,70 @@ pub struct NewServiceEvent {
     pub operation_id: Option<String>,
     pub client_operation_id: Option<String>,
     pub message: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NewLogExcerpt {
+    pub service_id: ServiceId,
+    pub stream: LogStream,
+    pub occurred_at_ms: u64,
+    pub source_generation: String,
+    pub source_sequence_start: u64,
+    pub source_sequence_end: u64,
+    pub text: String,
+    pub truncated: bool,
+    pub had_invalid_utf8: bool,
+    pub gap: bool,
+    pub gap_reason: Option<LogGapReason>,
+    pub dropped_bytes: Option<u64>,
+}
+
+impl NewLogExcerpt {
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_bytes(
+        service_id: ServiceId,
+        stream: LogStream,
+        source_generation: &str,
+        source_sequence_start: u64,
+        source_sequence_end: u64,
+        bytes: impl Into<Vec<u8>>,
+        occurred_at_ms: u64,
+        truncated: bool,
+        gap: bool,
+        gap_reason: Option<LogGapReason>,
+        dropped_bytes: Option<u64>,
+    ) -> Self {
+        let bytes = bytes.into();
+        let had_invalid_utf8 = std::str::from_utf8(&bytes).is_err();
+        Self {
+            service_id,
+            stream,
+            occurred_at_ms,
+            source_generation: source_generation.to_string(),
+            source_sequence_start,
+            source_sequence_end,
+            text: String::from_utf8_lossy(&bytes).into_owned(),
+            truncated,
+            had_invalid_utf8,
+            gap,
+            gap_reason,
+            dropped_bytes,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LogRetentionLimits {
+    pub max_age: Duration,
+    pub max_bytes: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LogExcerptQuery {
+    pub service_id: ServiceId,
+    pub after: u64,
+    pub limit: usize,
+    pub max_bytes: usize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -114,6 +185,7 @@ pub struct StreamReplay {
 pub struct PruneResult {
     pub service_events_deleted: u64,
     pub audit_entries_deleted: u64,
+    pub log_excerpts_deleted: u64,
     pub replay_floor_sequence: u64,
 }
 
@@ -305,23 +377,34 @@ const MIGRATIONS: &[(i64, &str)] = &[
              VALUES ('replay_floor_sequence', '0');",
     ),
     (
+        5,
+        "CREATE TABLE IF NOT EXISTS service_log_retention (
+            service_id TEXT PRIMARY KEY,
+            pruned_through_sequence INTEGER NOT NULL DEFAULT 0,
+            pruned_through_at_ms INTEGER,
+            dropped_bytes INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS stream_item_log_service_occurred
+            ON stream_item(kind, service_id, occurred_at_ms, sequence);",
+    ),
+    (
         6,
         "CREATE TABLE IF NOT EXISTS notification_suppression (
-             service_id TEXT NOT NULL,
-             failure_category TEXT NOT NULL,
-             cooldown_until_ms INTEGER NOT NULL,
-             last_trigger_sequence INTEGER NOT NULL,
-             last_attempt_sequence INTEGER,
-             last_delivery_state TEXT NOT NULL CHECK (last_delivery_state IN (
-                 'pending', 'delivered', 'failed', 'unavailable', 'timeout',
-                 'delivery_unknown'
-             )),
-             last_delivery_error TEXT,
-             updated_at_ms INTEGER NOT NULL,
-             PRIMARY KEY (service_id, failure_category)
-         );
-         CREATE INDEX IF NOT EXISTS notification_suppression_cooldown
-             ON notification_suppression(cooldown_until_ms);",
+            service_id TEXT NOT NULL,
+            failure_category TEXT NOT NULL,
+            cooldown_until_ms INTEGER NOT NULL,
+            last_trigger_sequence INTEGER NOT NULL,
+            last_attempt_sequence INTEGER,
+            last_delivery_state TEXT NOT NULL CHECK (last_delivery_state IN (
+                'pending', 'delivered', 'failed', 'unavailable', 'timeout',
+                'delivery_unknown'
+            )),
+            last_delivery_error TEXT,
+            updated_at_ms INTEGER NOT NULL,
+            PRIMARY KEY (service_id, failure_category)
+        );
+        CREATE INDEX IF NOT EXISTS notification_suppression_cooldown
+            ON notification_suppression(cooldown_until_ms);",
     ),
 ];
 
@@ -329,6 +412,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
 pub struct StateStore {
     inner: Arc<Mutex<Connection>>,
     journal: Arc<dyn JournalPort>,
+    redactor: Arc<Mutex<Redactor>>,
 }
 
 impl std::fmt::Debug for StateStore {
@@ -587,7 +671,26 @@ impl StateStore {
         Ok(Self {
             inner: Arc::new(Mutex::new(connection)),
             journal,
+            redactor: Arc::new(Mutex::new(Redactor::default())),
         })
+    }
+
+    pub fn register_redaction_secrets<I, S>(&self, secrets: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.redactor
+            .lock()
+            .expect("redactor poisoned")
+            .register(secrets);
+    }
+
+    pub fn redact_sensitive_text(&self, input: &str) -> String {
+        self.redactor
+            .lock()
+            .expect("redactor poisoned")
+            .redact(input)
     }
 
     pub fn desired(&self, service_id: ServiceId) -> Result<DesiredState> {
@@ -923,9 +1026,13 @@ impl StateStore {
             client_operation_id: event.client_operation_id,
             message: event.message,
         };
-        event.message = redact_text(&event.message);
-        event.operation_id = event.operation_id.map(|value| redact_text(&value));
-        event.client_operation_id = event.client_operation_id.map(|value| redact_text(&value));
+        event.message = self.redact_sensitive_text(&event.message);
+        event.operation_id = event
+            .operation_id
+            .map(|value| self.redact_sensitive_text(&value));
+        event.client_operation_id = event
+            .client_operation_id
+            .map(|value| self.redact_sensitive_text(&value));
 
         let mut connection = self.inner.lock().expect("state store poisoned");
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -957,9 +1064,9 @@ impl StateStore {
             .timestamp_millis()
             .max(0) as u64;
         let mut entry = AuditEntry {
-            message: redact_text(&entry.message),
-            operation_id: redact_text(&entry.operation_id),
-            client_operation_id: redact_text(&entry.client_operation_id),
+            message: self.redact_sensitive_text(&entry.message),
+            operation_id: self.redact_sensitive_text(&entry.operation_id),
+            client_operation_id: self.redact_sensitive_text(&entry.client_operation_id),
             ..entry
         };
         let mut connection = self.inner.lock().expect("state store poisoned");
@@ -986,6 +1093,130 @@ impl StateStore {
         Ok(entry)
     }
 
+    pub fn append_log_excerpt(&self, excerpt: NewLogExcerpt) -> Result<LogExcerpt> {
+        let limits = {
+            let connection = self.inner.lock().expect("state store poisoned");
+            log_retention_limits_from_connection(&connection)?
+        };
+        self.append_log_excerpt_with_limits(excerpt, limits)
+    }
+
+    pub fn append_log_excerpt_with_limits(
+        &self,
+        excerpt: NewLogExcerpt,
+        limits: LogRetentionLimits,
+    ) -> Result<LogExcerpt> {
+        self.append_log_excerpt_with_limits_at(excerpt, limits, now_ms())
+    }
+
+    pub fn append_log_excerpt_with_limits_at(
+        &self,
+        excerpt: NewLogExcerpt,
+        limits: LogRetentionLimits,
+        retention_now_ms: u64,
+    ) -> Result<LogExcerpt> {
+        let normalized = excerpt.text.replace("\r\n", "\n").replace('\r', "\n");
+        let mut candidate = LogExcerpt {
+            sequence: 0,
+            service_id: excerpt.service_id,
+            stream: excerpt.stream,
+            occurred_at: iso_timestamp(excerpt.occurred_at_ms),
+            source_generation: excerpt.source_generation,
+            source_sequence_start: excerpt.source_sequence_start,
+            source_sequence_end: excerpt.source_sequence_end,
+            text: self.redact_sensitive_text(&normalized),
+            truncated: excerpt.truncated,
+            had_invalid_utf8: excerpt.had_invalid_utf8,
+            redaction_version: u64::try_from(REDACTION_VERSION).unwrap_or(1),
+            gap: excerpt.gap,
+            gap_reason: excerpt.gap_reason,
+            dropped_bytes: excerpt.dropped_bytes,
+        };
+        if candidate.text.len() > MAX_LOG_TEXT_BYTES {
+            candidate.text = truncate_utf8(&candidate.text, MAX_LOG_TEXT_BYTES);
+            candidate.truncated = true;
+        }
+
+        let mut connection = self.inner.lock().expect("state store poisoned");
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let sequence = allocate_sequence(&transaction)?;
+        candidate.sequence = sequence;
+        insert_stream_item(
+            &transaction,
+            sequence,
+            "log_excerpt",
+            Some(candidate.service_id),
+            None,
+            None,
+            None,
+            None,
+            Some(wire_value(candidate.stream)?),
+            &candidate.occurred_at,
+            excerpt.occurred_at_ms,
+            &candidate,
+            "log_excerpt",
+        )?;
+        prune_logs_for_service_in_transaction(
+            &transaction,
+            service_key(candidate.service_id),
+            retention_now_ms,
+            limits,
+        )?;
+        transaction.commit()?;
+        Ok(candidate)
+    }
+
+    pub fn log_excerpts_page(&self, query: &LogExcerptQuery) -> Result<LogPage> {
+        let connection = self.inner.lock().expect("state store poisoned");
+        let high_water = current_sequence(&connection)?;
+        let pruned_through_sequence = log_pruned_through(&connection, query.service_id)?;
+        let oldest_retained_sequence = connection
+            .query_row(
+                "SELECT MIN(sequence) FROM stream_item
+                 WHERE kind = 'log_excerpt' AND service_id = ?1",
+                params![service_key(query.service_id)],
+                |row| row.get::<_, Option<i64>>(0),
+            )?
+            .and_then(|value| u64::try_from(value).ok());
+        let retention_days = log_retention_days_from_connection(&connection)?;
+        let mut statement = connection.prepare(
+            "SELECT payload_json FROM stream_item
+             WHERE kind = 'log_excerpt' AND service_id = ?1 AND sequence > ?2
+             ORDER BY sequence ASC",
+        )?;
+        let rows = statement.query_map(
+            params![service_key(query.service_id), to_i64(query.after)],
+            |row| row.get::<_, String>(0),
+        )?;
+        let mut items = Vec::new();
+        let mut payload_bytes = 0_usize;
+        let mut has_more = false;
+        for row in rows {
+            let excerpt: LogExcerpt = serde_json::from_str(&row?)?;
+            if items.len() >= query.limit.max(1) {
+                has_more = true;
+                break;
+            }
+            let serialized_bytes = serde_json::to_string(&excerpt)?.len();
+            if payload_bytes.saturating_add(serialized_bytes) > query.max_bytes.max(1) {
+                has_more = true;
+                break;
+            }
+            payload_bytes = payload_bytes.saturating_add(serialized_bytes);
+            items.push(excerpt);
+        }
+        Ok(LogPage {
+            items,
+            high_water_sequence: high_water,
+            oldest_retained_sequence,
+            pruned_through_sequence,
+            gap: query.after < pruned_through_sequence || query.after > high_water,
+            has_more,
+            retention_days,
+            retention_bytes: MAX_LOG_RETENTION_BYTES,
+        })
+    }
+
     pub fn replay_stream(&self, after: u64, through: u64) -> Result<StreamReplay> {
         let connection = self.inner.lock().expect("state store poisoned");
         let high_water = current_sequence(&connection)?;
@@ -995,7 +1226,7 @@ impl StateStore {
             "SELECT sequence, kind, payload_json
              FROM stream_item
              WHERE sequence > ?1 AND sequence <= ?2
-               AND kind IN ('service_event', 'audit_entry')
+               AND kind IN ('service_event', 'audit_entry', 'log_excerpt')
              ORDER BY sequence ASC",
         )?;
         let rows = statement.query_map(params![to_i64(after), to_i64(as_of_sequence)], |row| {
@@ -1014,6 +1245,7 @@ impl StateStore {
             let event_type = match kind.as_str() {
                 "service_event" => EventType::ServiceEvent,
                 "audit_entry" => EventType::AuditEntry,
+                "log_excerpt" => EventType::LogExcerpt,
                 _ => continue,
             };
             items.push(EventEnvelope {
@@ -1131,7 +1363,8 @@ impl StateStore {
     pub fn prune_journal_at(&self, now_ms: u64, limits: RetentionLimits) -> Result<PruneResult> {
         let mut connection = self.inner.lock().expect("state store poisoned");
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result = prune_in_transaction(&transaction, now_ms, limits)?;
+        let mut result = prune_in_transaction(&transaction, now_ms, limits)?;
+        result.log_excerpts_deleted = prune_all_logs_in_transaction(&transaction, now_ms)?;
         transaction.commit()?;
         Ok(result)
     }
@@ -1591,6 +1824,14 @@ impl StreamJournal for StateStore {
         StateStore::append_audit_entry(self, entry)
     }
 
+    fn append_log_excerpt(&self, excerpt: NewLogExcerpt) -> Result<LogExcerpt> {
+        StateStore::append_log_excerpt(self, excerpt)
+    }
+
+    fn log_excerpts_page(&self, query: &LogExcerptQuery) -> Result<LogPage> {
+        StateStore::log_excerpts_page(self, query)
+    }
+
     fn replay_stream(&self, after: u64, through: u64) -> Result<StreamReplay> {
         StateStore::replay_stream(self, after, through)
     }
@@ -1686,6 +1927,169 @@ fn insert_stream_item<T: Serialize>(
     Ok(())
 }
 
+fn log_retention_days_from_connection(connection: &Connection) -> Result<u8> {
+    let value = connection
+        .query_row(
+            "SELECT log_retention_days FROM app_settings WHERE id = 1",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?;
+    Ok(value
+        .and_then(|value| u8::try_from(value).ok())
+        .filter(|value| (1..=7).contains(value))
+        .unwrap_or(DEFAULT_LOG_RETENTION_DAYS))
+}
+
+fn log_retention_limits_from_connection(connection: &Connection) -> Result<LogRetentionLimits> {
+    let days = u64::from(log_retention_days_from_connection(connection)?);
+    Ok(LogRetentionLimits {
+        max_age: Duration::from_secs(days * 24 * 60 * 60),
+        max_bytes: MAX_LOG_RETENTION_BYTES,
+    })
+}
+
+fn log_pruned_through(connection: &Connection, service_id: ServiceId) -> Result<u64> {
+    let value = connection
+        .query_row(
+            "SELECT pruned_through_sequence FROM service_log_retention WHERE service_id = ?1",
+            params![service_key(service_id)],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?;
+    Ok(value
+        .and_then(|value| u64::try_from(value).ok())
+        .unwrap_or(0))
+}
+
+pub(crate) fn truncate_utf8(value: &str, maximum_bytes: usize) -> String {
+    if value.len() <= maximum_bytes {
+        return value.to_string();
+    }
+    let mut end = maximum_bytes;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    value[..end].to_string()
+}
+
+fn prune_logs_for_service_in_transaction(
+    transaction: &Transaction<'_>,
+    service_key_value: &str,
+    now_ms: u64,
+    limits: LogRetentionLimits,
+) -> Result<u64> {
+    let cutoff = now_ms.saturating_sub(limits.max_age.as_millis().min(u64::MAX as u128) as u64);
+    let mut deleted = Vec::<(u64, u64)>::new();
+    {
+        let mut statement = transaction.prepare(
+            "DELETE FROM stream_item
+             WHERE kind = 'log_excerpt' AND service_id = ?1 AND occurred_at_ms < ?2
+             RETURNING sequence, payload_bytes",
+        )?;
+        let rows = statement.query_map(params![service_key_value, to_i64(cutoff)], |row| {
+            Ok((
+                u64::try_from(row.get::<_, i64>(0)?).unwrap_or(0),
+                u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+            ))
+        })?;
+        for row in rows {
+            deleted.push(row?);
+        }
+    }
+
+    let mut total_bytes = {
+        let value = transaction.query_row(
+            "SELECT COALESCE(SUM(payload_bytes), 0) FROM stream_item
+             WHERE kind = 'log_excerpt' AND service_id = ?1",
+            params![service_key_value],
+            |row| row.get::<_, i64>(0),
+        )?;
+        u64::try_from(value).unwrap_or(0)
+    };
+    while total_bytes > limits.max_bytes {
+        let oldest = transaction
+            .query_row(
+                "SELECT sequence, payload_bytes FROM stream_item
+                 WHERE kind = 'log_excerpt' AND service_id = ?1
+                 ORDER BY sequence ASC LIMIT 1",
+                params![service_key_value],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .optional()?;
+        let Some((sequence, bytes)) = oldest else {
+            break;
+        };
+        transaction.execute(
+            "DELETE FROM stream_item WHERE sequence = ?1",
+            params![sequence],
+        )?;
+        let sequence = u64::try_from(sequence).unwrap_or(0);
+        let bytes = u64::try_from(bytes).unwrap_or(0);
+        total_bytes = total_bytes.saturating_sub(bytes);
+        deleted.push((sequence, bytes));
+    }
+
+    if deleted.is_empty() {
+        return Ok(0);
+    }
+    let highest = deleted
+        .iter()
+        .map(|(sequence, _)| *sequence)
+        .max()
+        .unwrap_or(0);
+    let dropped = deleted.iter().map(|(_, bytes)| *bytes).sum::<u64>();
+    transaction.execute(
+        "INSERT INTO service_log_retention(
+             service_id, pruned_through_sequence, pruned_through_at_ms, dropped_bytes
+         ) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(service_id) DO UPDATE SET
+             pruned_through_sequence = MAX(pruned_through_sequence, excluded.pruned_through_sequence),
+             pruned_through_at_ms = excluded.pruned_through_at_ms,
+             dropped_bytes = dropped_bytes + excluded.dropped_bytes",
+        params![
+            service_key_value,
+            to_i64(highest),
+            to_i64(now_ms),
+            i64::try_from(dropped).unwrap_or(i64::MAX)
+        ],
+    )?;
+    let current_floor = replay_floor_transaction(transaction)?;
+    if highest > current_floor {
+        transaction.execute(
+            "INSERT INTO app_meta(key, value) VALUES ('replay_floor_sequence', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![highest.to_string()],
+        )?;
+    }
+    Ok(deleted.len() as u64)
+}
+
+fn prune_all_logs_in_transaction(transaction: &Transaction<'_>, now_ms: u64) -> Result<u64> {
+    let limits = log_retention_limits_from_connection(transaction)?;
+    let mut service_ids = Vec::new();
+    {
+        let mut statement = transaction.prepare(
+            "SELECT DISTINCT service_id FROM stream_item
+             WHERE kind = 'log_excerpt' AND service_id IS NOT NULL",
+        )?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            service_ids.push(row?);
+        }
+    }
+    let mut deleted = 0_u64;
+    for service_id in service_ids {
+        deleted = deleted.saturating_add(prune_logs_for_service_in_transaction(
+            transaction,
+            &service_id,
+            now_ms,
+            limits,
+        )?);
+    }
+    Ok(deleted)
+}
+
 fn prune_in_transaction(
     transaction: &Transaction<'_>,
     now_ms: u64,
@@ -1731,6 +2135,7 @@ fn prune_in_transaction(
     Ok(PruneResult {
         service_events_deleted,
         audit_entries_deleted,
+        log_excerpts_deleted: 0,
         replay_floor_sequence,
     })
 }
@@ -1823,6 +2228,8 @@ fn wire_value<T: Serialize>(value: T) -> Result<&'static str> {
         "lifecycle" => "lifecycle",
         "health" => "health",
         "process" => "process",
+        "stdout" => "stdout",
+        "stderr" => "stderr",
         "high" => "high",
         "succeeded" => "succeeded",
         "failed" => "failed",
@@ -1855,6 +2262,7 @@ fn kind_key(kind: &str) -> &'static str {
     match kind {
         "service_event" => "service_event",
         "audit_entry" => "audit_entry",
+        "log_excerpt" => "log_excerpt",
         _ => "other",
     }
 }

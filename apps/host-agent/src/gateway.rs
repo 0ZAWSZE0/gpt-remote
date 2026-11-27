@@ -87,7 +87,8 @@ async fn connect_once(
         .await?;
     } else {
         let (code, code_hash) = identity.lock().await.create_enrollment_code()?;
-        info!(enrollment_code = %code, "Host enrollment code created");
+        let _ = code;
+        info!("Host enrollment code created; the one-time code is not logged.");
         send_json(
             &outbound_tx,
             json!({
