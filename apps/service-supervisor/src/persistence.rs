@@ -19,7 +19,7 @@ use crate::operations_contract::{
     ServiceConfigurationState, ServiceEvent, ServiceEventKind, ServiceEventPage, ServiceId,
     ServiceOperation, StackStepStatus,
 };
-use crate::redaction::{REDACTION_VERSION, Redactor};
+use crate::redaction::{REDACTION_VERSION, Redactor, redact_text};
 
 const MAX_LOG_TEXT_BYTES: usize = 16 * 1024;
 const MAX_LOG_RETENTION_BYTES: u64 = 2 * 1024 * 1024;
@@ -208,6 +208,33 @@ impl RetentionLimits {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NotificationDeliveryState {
+    Pending,
+    Delivered,
+    Failed,
+    Unavailable,
+    Timeout,
+    DeliveryUnknown,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NotificationRecord {
+    pub service_id: ServiceId,
+    pub failure_category: FailureCategory,
+    pub cooldown_until_ms: u64,
+    pub last_trigger_sequence: u64,
+    pub last_attempt_sequence: Option<u64>,
+    pub last_delivery_state: NotificationDeliveryState,
+    pub last_delivery_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum NotificationReservation {
+    Scheduled(NotificationRecord),
+    Suppressed(NotificationRecord),
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ServiceConfiguration {
     Gateway(GatewayConfiguration),
@@ -352,13 +379,32 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (
         5,
         "CREATE TABLE IF NOT EXISTS service_log_retention (
-             service_id TEXT PRIMARY KEY,
-             pruned_through_sequence INTEGER NOT NULL DEFAULT 0,
-             pruned_through_at_ms INTEGER,
-             dropped_bytes INTEGER NOT NULL DEFAULT 0
-         );
-         CREATE INDEX IF NOT EXISTS stream_item_log_service_occurred
-             ON stream_item(kind, service_id, occurred_at_ms, sequence);",
+            service_id TEXT PRIMARY KEY,
+            pruned_through_sequence INTEGER NOT NULL DEFAULT 0,
+            pruned_through_at_ms INTEGER,
+            dropped_bytes INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS stream_item_log_service_occurred
+            ON stream_item(kind, service_id, occurred_at_ms, sequence);",
+    ),
+    (
+        6,
+        "CREATE TABLE IF NOT EXISTS notification_suppression (
+            service_id TEXT NOT NULL,
+            failure_category TEXT NOT NULL,
+            cooldown_until_ms INTEGER NOT NULL,
+            last_trigger_sequence INTEGER NOT NULL,
+            last_attempt_sequence INTEGER,
+            last_delivery_state TEXT NOT NULL CHECK (last_delivery_state IN (
+                'pending', 'delivered', 'failed', 'unavailable', 'timeout',
+                'delivery_unknown'
+            )),
+            last_delivery_error TEXT,
+            updated_at_ms INTEGER NOT NULL,
+            PRIMARY KEY (service_id, failure_category)
+        );
+        CREATE INDEX IF NOT EXISTS notification_suppression_cooldown
+            ON notification_suppression(cooldown_until_ms);",
     ),
 ];
 
@@ -396,6 +442,185 @@ impl StateStore {
 
     pub fn open_in_memory() -> Result<Self> {
         Self::from_connection(Connection::open_in_memory()?, Arc::new(NoopJournal))
+    }
+
+    pub fn reserve_notification(
+        &self,
+        service_id: ServiceId,
+        failure_category: FailureCategory,
+        now_ms: u64,
+        cooldown: Duration,
+    ) -> Result<NotificationReservation> {
+        let now_i64 = to_i64(now_ms);
+        let mut connection = self.inner.lock().expect("state store poisoned");
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing = transaction
+            .query_row(
+                "SELECT cooldown_until_ms, last_trigger_sequence, last_attempt_sequence,
+                        last_delivery_state, last_delivery_error
+                 FROM notification_suppression
+                 WHERE service_id = ?1 AND failure_category = ?2",
+                params![
+                    service_key(service_id),
+                    failure_category_key(failure_category)
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        if let Some((cooldown_until_ms, last_trigger_sequence, last_attempt_sequence, state, error)) =
+            existing
+            && cooldown_until_ms > now_i64
+        {
+            return Ok(NotificationReservation::Suppressed(NotificationRecord {
+                service_id,
+                failure_category,
+                cooldown_until_ms: u64::try_from(cooldown_until_ms).unwrap_or(0),
+                last_trigger_sequence: u64::try_from(last_trigger_sequence).unwrap_or(0),
+                last_attempt_sequence: last_attempt_sequence
+                    .and_then(|value| u64::try_from(value).ok()),
+                last_delivery_state: parse_notification_delivery_state(&state)?,
+                last_delivery_error: error,
+            }));
+        }
+
+        let sequence = current_sequence(&transaction)?;
+        let cooldown_until_ms = now_ms.saturating_add(cooldown.as_millis() as u64);
+        transaction.execute(
+            "INSERT INTO notification_suppression(
+                 service_id, failure_category, cooldown_until_ms, last_trigger_sequence,
+                 last_attempt_sequence, last_delivery_state, last_delivery_error, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, 'pending', NULL, ?6)
+             ON CONFLICT(service_id, failure_category) DO UPDATE SET
+                 cooldown_until_ms = excluded.cooldown_until_ms,
+                 last_trigger_sequence = excluded.last_trigger_sequence,
+                 last_attempt_sequence = excluded.last_attempt_sequence,
+                 last_delivery_state = 'pending',
+                 last_delivery_error = NULL,
+                 updated_at_ms = excluded.updated_at_ms",
+            params![
+                service_key(service_id),
+                failure_category_key(failure_category),
+                to_i64(cooldown_until_ms),
+                to_i64(sequence),
+                to_i64(sequence),
+                now_i64
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(NotificationReservation::Scheduled(NotificationRecord {
+            service_id,
+            failure_category,
+            cooldown_until_ms,
+            last_trigger_sequence: sequence,
+            last_attempt_sequence: Some(sequence),
+            last_delivery_state: NotificationDeliveryState::Pending,
+            last_delivery_error: None,
+        }))
+    }
+
+    pub fn complete_notification(
+        &self,
+        service_id: ServiceId,
+        failure_category: FailureCategory,
+        state: NotificationDeliveryState,
+        error: Option<&str>,
+        now_ms: u64,
+    ) -> Result<()> {
+        let mut connection = self.inner.lock().expect("state store poisoned");
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let sequence = current_sequence(&transaction)?;
+        let changed = transaction.execute(
+            "UPDATE notification_suppression
+             SET last_attempt_sequence = ?3,
+                 last_delivery_state = ?4,
+                 last_delivery_error = ?5,
+                 updated_at_ms = ?6
+             WHERE service_id = ?1 AND failure_category = ?2",
+            params![
+                service_key(service_id),
+                failure_category_key(failure_category),
+                to_i64(sequence),
+                notification_delivery_state_key(state),
+                error.map(redact_text),
+                to_i64(now_ms)
+            ],
+        )?;
+        if changed == 0 {
+            bail!("notification suppression reservation does not exist");
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn clear_notification_suppressions(&self, service_id: ServiceId) -> Result<usize> {
+        self.inner
+            .lock()
+            .expect("state store poisoned")
+            .execute(
+                "DELETE FROM notification_suppression WHERE service_id = ?1",
+                params![service_key(service_id)],
+            )
+            .map_err(Into::into)
+    }
+
+    pub fn notification_suppression(
+        &self,
+        service_id: ServiceId,
+        failure_category: FailureCategory,
+    ) -> Result<Option<NotificationRecord>> {
+        let connection = self.inner.lock().expect("state store poisoned");
+        connection
+            .query_row(
+                "SELECT cooldown_until_ms, last_trigger_sequence, last_attempt_sequence,
+                        last_delivery_state, last_delivery_error
+                 FROM notification_suppression
+                 WHERE service_id = ?1 AND failure_category = ?2",
+                params![
+                    service_key(service_id),
+                    failure_category_key(failure_category)
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                    ))
+                },
+            )
+            .optional()?
+            .map(|(cooldown_until_ms, trigger, attempt, state, error)| {
+                Ok(NotificationRecord {
+                    service_id,
+                    failure_category,
+                    cooldown_until_ms: u64::try_from(cooldown_until_ms).unwrap_or(0),
+                    last_trigger_sequence: u64::try_from(trigger).unwrap_or(0),
+                    last_attempt_sequence: attempt.and_then(|value| u64::try_from(value).ok()),
+                    last_delivery_state: parse_notification_delivery_state(&state)?,
+                    last_delivery_error: error,
+                })
+            })
+            .transpose()
+    }
+
+    pub fn mark_interrupted_notifications_unknown(&self, now_ms: u64) -> Result<usize> {
+        self.inner.lock().expect("state store poisoned").execute(
+            "UPDATE notification_suppression
+             SET last_delivery_state = 'delivery_unknown',
+                 last_delivery_error = 'The Service Supervisor restarted before toast delivery was confirmed.',
+                 updated_at_ms = ?1
+             WHERE last_delivery_state = 'pending'",
+            params![to_i64(now_ms)],
+        ).map_err(Into::into)
     }
 
     fn from_connection(mut connection: Connection, journal: Arc<dyn JournalPort>) -> Result<Self> {
@@ -2279,6 +2504,29 @@ fn parse_attempt_status(value: &str) -> Result<ConfigurationAttemptStatus> {
         "failed" => Ok(ConfigurationAttemptStatus::Failed),
         "interrupted" => Ok(ConfigurationAttemptStatus::Interrupted),
         other => bail!("unknown configuration attempt status {other}"),
+    }
+}
+
+fn notification_delivery_state_key(state: NotificationDeliveryState) -> &'static str {
+    match state {
+        NotificationDeliveryState::Pending => "pending",
+        NotificationDeliveryState::Delivered => "delivered",
+        NotificationDeliveryState::Failed => "failed",
+        NotificationDeliveryState::Unavailable => "unavailable",
+        NotificationDeliveryState::Timeout => "timeout",
+        NotificationDeliveryState::DeliveryUnknown => "delivery_unknown",
+    }
+}
+
+fn parse_notification_delivery_state(value: &str) -> Result<NotificationDeliveryState> {
+    match value {
+        "pending" => Ok(NotificationDeliveryState::Pending),
+        "delivered" => Ok(NotificationDeliveryState::Delivered),
+        "failed" => Ok(NotificationDeliveryState::Failed),
+        "unavailable" => Ok(NotificationDeliveryState::Unavailable),
+        "timeout" => Ok(NotificationDeliveryState::Timeout),
+        "delivery_unknown" => Ok(NotificationDeliveryState::DeliveryUnknown),
+        other => bail!("unknown notification delivery state {other}"),
     }
 }
 

@@ -5,6 +5,7 @@ use crate::coordinator::{OperationRejection, ServiceRuntimeCoordinator, Submitte
 use crate::definition::ServiceDefinition;
 use crate::descriptor::DescriptorGuard;
 use crate::instance::InstanceGuard;
+use crate::notifications::NotificationDispatcher;
 use crate::observation::ObservationStore;
 use crate::operations_contract::{
     ApiError, AuditOutcome, AuditSeverity, ErrorEnvelope, EventEnvelope, EventSeverity, EventType,
@@ -89,6 +90,10 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
     state_store.fail_interrupted_stack_operations()?;
     bootstrap_configuration(&config, &state_store)?;
     state_store.mark_interrupted_configuration_attempts()?;
+    state_store.mark_interrupted_notifications_unknown(
+        u64::try_from(Utc::now().timestamp_millis().max(0)).unwrap_or_default(),
+    )?;
+    let notification_dispatcher = Arc::new(NotificationDispatcher::production(state_store.clone()));
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
@@ -126,13 +131,14 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
     };
     let host_management_token = generate_session_token();
     state_store.register_redaction_secrets([token.as_str(), host_management_token.as_str()]);
-    let observations = ObservationStore::try_with_state(
+    let observations = ObservationStore::try_with_state_and_notifications(
         vec![
             ServiceDefinition::gateway(&config),
             ServiceDefinition::host_agent(&config, host_management_port, &host_management_token),
             ServiceDefinition::observed_app_server(),
         ],
         state_store.clone(),
+        notification_dispatcher,
     )?;
     observations.load_stack_operations(state_store.stack_operations()?);
     let runtime = ServiceRuntimeCoordinator::start(

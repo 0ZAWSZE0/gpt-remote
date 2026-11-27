@@ -7,6 +7,7 @@ pub mod descriptor;
 pub mod health;
 pub mod instance;
 pub mod log_ingest;
+pub mod notifications;
 pub mod observation;
 pub mod persistence;
 pub mod process;
