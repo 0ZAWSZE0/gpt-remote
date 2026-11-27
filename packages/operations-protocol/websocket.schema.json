@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://gpt-remote.invalid/operations/websocket-envelope.schema.json",
   "title": "GPT Remote Operations WebSocket Envelope",
-  "description": "Versioned ordered envelope reserved for later operations event streaming.",
+  "description": "Versioned ordered envelope for operations snapshots, live updates, and durable Service Event/Audit Entry replay.",
   "type": "object",
   "additionalProperties": false,
   "required": [

@@ -67,11 +67,11 @@ The Gateway and Host Agent reject malformed, unknown, oversized, or extra-field 
 
 For fast Windows fixture tests, `GPT_REMOTE_OPERATIONS_START_TIMEOUT_MS` and `GPT_REMOTE_OPERATIONS_STOP_TIMEOUT_MS` override Gateway windows; the `GPT_REMOTE_OPERATIONS_HOST_AGENT_START_TIMEOUT_MS` and `GPT_REMOTE_OPERATIONS_HOST_AGENT_STOP_TIMEOUT_MS` equivalents cover Host Agent windows. `GPT_REMOTE_OPERATIONS_APP_SERVER_RESTART_TIMEOUT_MS` overrides the nested app-server graceful-stop window while preserving the same timeout behavior.
 
-Operation records, Audit Entries, and the ordered event sequence are currently an in-memory journal behind the Supervisor observation store. Ticket 09 replaces the backing journal with durable storage without changing the control state machine or HTTP/WebSocket DTOs.
+Operation records and the active-operation registry remain in memory for the current Supervisor session. Service Events and Audit Entries are durable; the observation and operation envelopes still consume the same persisted sequence counter so a Supervisor restart cannot reuse a cursor. Ticket 10 can extend the same journal with redacted Log Excerpts without introducing a second ordering domain.
 
 ## Desired State, Recovery, and Unmanaged Instances
 
-The Supervisor owns `%LOCALAPPDATA%\GPT Remote Operations\data\supervisor.db`. It opens and migrates this SQLite database before publishing the session descriptor. The database is separate from Gateway data and currently persists Desired State, recovery-attempt timestamps, the recovery-exhausted marker, and stable-health evidence. The `JournalPort` seam is in place for ticket 09; the full event/audit/log retention stream is not implemented here.
+The Supervisor owns `%LOCALAPPDATA%\GPT Remote Operations\data\supervisor.db`. It opens and migrates this SQLite database before publishing the session descriptor. The database is separate from Gateway data and persists Desired State, recovery-attempt timestamps, the recovery-exhausted marker, stable-health evidence, the global stream sequence, durable Service Events, and durable Audit Entries.
 
 `GPT_REMOTE_OPERATIONS_DATA_DIR` overrides the database directory. When `GPT_REMOTE_OPERATIONS_RUNTIME_DIR` is set without a data-directory override, the isolated `<runtime-dir>\data` directory is used for tests.
 
@@ -102,6 +102,29 @@ It accepts only the fixed JSON verbs `status`, `shutdown`, and `restart`; restar
 `gpt-remote-operations-recovery.exe` provides the fixed `register`, `remove`, `start`, `restart`, and `status` verbs. The release installer will register the stable `gptremote-recovery://` URI to this helper; the Operations App only launches that fixed URI and never starts a process directly. Test adapters use a unique task name and temporary runtime directory. The `GPT_REMOTE_OPERATIONS_RUNTIME_DIR` test override also isolates named pipes and named mutexes between process-fixture tests; production uses fixed current-user names.
 
 After a controlled restart, Supervisor startup opens and migrates SQLite, acquires the current-user mutex, publishes a fresh descriptor, reconciles Gateway first, waits for Gateway health, and only then starts Host Agent. The previous Supervisor's Job Objects close with the process, so managed descendants do not survive the restart. The Operations App shows a confirmed Restart Supervisor action for stale or unavailable sessions, a Start Supervisor action when no session exists, and polls the fixed recovery status file for actionable task failures.
+
+## Durable Events and Audit History
+
+Migration version 4 adds the Supervisor journal without renumbering the earlier migration slots. `stream_sequence` is the single persisted cursor authority shared by live observation, operation, Service Event, Audit Entry, and future journal domains. A retained deletion never rewinds that counter.
+
+Only Service Events and Audit Entries are replayable in ticket 09. The snapshot is always current; an observation or operation missed while disconnected is represented by that snapshot rather than replayed as stale state. The WebSocket snapshot has envelope sequence 0, is cursor-neutral in Flutter, and carries:
+
+- `asOfSequence`: highest sequence assigned when the snapshot was captured.
+- `replayFloorSequence`: highest sequence removed by retention.
+- `replayGap`: whether the requested cursor predates retained durable history.
+
+After the snapshot, the Supervisor replays retained Service Events and Audit Entries with `after < sequence <= asOfSequence` in ascending order. A lagged live broadcast closes the socket so the client reconnects with its last cursor instead of silently skipping data. Flutter ignores non-snapshot envelopes whose sequence is not greater than the last accepted sequence.
+
+Durable history APIs are:
+
+```text
+GET /v1/services/{id}/events?after=<cursor>&limit=50
+GET /v1/services/{id}/audit?after=<cursor>&limit=50
+```
+
+Event filters are `severity`, `failureCategory`, `kind`, and `operationId`. Audit filters are `severity`, `outcome`, `action`, and `operationId`. Page size is limited to 1-200; `nextCursor` is null on the final page. The service detail panel provides event/audit tabs, filters, pagination, and an explicit retention-gap notice.
+
+Messages and structured payload fields are redacted before the SQLite insert and therefore before WebSocket publication. The journal records `redaction_version = 1`. Service Events retain for seven days or 10,000 rows, whichever limit is reached first. Audit Entries retain for 90 days or 20,000 rows. Pruning updates `replay_floor_sequence` in the same transaction.
 
 ## Session Descriptor
 
