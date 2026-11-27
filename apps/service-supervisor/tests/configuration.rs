@@ -106,6 +106,7 @@ fn successful_health_promotes_applied_and_last_known_good_and_clears_pending() {
     assert!(state.pending.is_none());
     assert!(!state.restart_required);
     assert!(!state.rollback_available);
+    assert!(state.failed_attempt.is_none());
     assert_eq!(
         state.active.as_ref().unwrap().gateway.as_ref().unwrap(),
         &candidate
@@ -124,10 +125,46 @@ fn successful_health_promotes_applied_and_last_known_good_and_clears_pending() {
             .unwrap(),
         &candidate
     );
+}
+
+#[test]
+fn in_flight_configuration_attempt_is_not_a_failed_attempt_or_rollback_offer() {
+    let directory = tempfile::tempdir().expect("state directory");
+    let store = StateStore::open(directory.path()).expect("open state store");
+    bootstrap(&store, directory.path());
+    let original = store
+        .configuration(ServiceId::Gateway, true)
+        .expect("initial configuration state");
+    let candidate = GatewayConfiguration {
+        port: 9898,
+        data_directory: directory
+            .path()
+            .join("candidate-data")
+            .display()
+            .to_string(),
+    };
+    let pending = store
+        .save_pending_configuration(ServiceConfiguration::Gateway(candidate), true)
+        .expect("save pending");
+    let revision_id = pending.pending.as_ref().unwrap().revision_id;
+    store
+        .begin_configuration_attempt(ServiceId::Gateway, "attempt-awaiting", revision_id)
+        .expect("begin attempt");
+
+    let awaiting = store
+        .configuration(ServiceId::Gateway, true)
+        .expect("awaiting configuration state");
+    assert_eq!(awaiting.active.as_ref().unwrap().revision_id, revision_id);
     assert_eq!(
-        state.failed_attempt.as_ref().unwrap().status,
-        ConfigurationAttemptStatus::Succeeded
+        awaiting.applied.as_ref().unwrap().revision_id,
+        original.applied.as_ref().unwrap().revision_id
     );
+    assert_eq!(
+        awaiting.last_known_good.as_ref().unwrap().revision_id,
+        original.last_known_good.as_ref().unwrap().revision_id
+    );
+    assert!(!awaiting.rollback_available);
+    assert!(awaiting.failed_attempt.is_none());
 }
 
 #[test]
@@ -213,6 +250,7 @@ fn failed_health_keeps_the_active_candidate_and_exposes_explicit_rollback() {
     assert!(recovered.pending.is_none());
     assert!(!recovered.restart_required);
     assert!(!recovered.rollback_available);
+    assert!(recovered.failed_attempt.is_none());
 }
 
 #[test]

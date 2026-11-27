@@ -1520,12 +1520,19 @@ fn configuration_from_connection(
     let applied = revision_from_connection(connection, service_id, pointers.applied_revision_id)?;
     let last_known_good =
         revision_from_connection(connection, service_id, pointers.lkg_revision_id)?;
+    let latest_attempt = latest_attempt_from_connection(connection, service_id)?;
+    let failed_attempt = latest_attempt.filter(|attempt| {
+        matches!(
+            attempt.status,
+            ConfigurationAttemptStatus::Failed | ConfigurationAttemptStatus::Interrupted
+        )
+    });
     let restart_required = service_running
         && pointers.pending_revision_id.is_some()
         && pointers.pending_revision_id != pointers.active_revision_id;
-    let rollback_available = pointers.lkg_revision_id.is_some()
+    let rollback_available = failed_attempt.is_some()
+        && pointers.lkg_revision_id.is_some()
         && pointers.lkg_revision_id != pointers.active_revision_id;
-    let failed_attempt = latest_attempt_from_connection(connection, service_id)?;
     Ok(ServiceConfigurationState {
         service_id,
         pending,

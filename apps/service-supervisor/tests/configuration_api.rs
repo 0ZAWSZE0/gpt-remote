@@ -364,6 +364,53 @@ fn read_launch(data_dir: &Path) -> Value {
 }
 
 #[tokio::test]
+async fn restart_applies_pending_configuration_and_promotes_last_known_good() {
+    let supervisor = RunningSupervisor::start();
+    wait_for_gateway(&supervisor).await;
+    let initial: Value = get_configuration(&supervisor).await.json().await.unwrap();
+    let initial_port = initial["active"]["gateway"]["port"].as_u64().unwrap();
+
+    let candidate_port = free_port();
+    let candidate_data = supervisor
+        .gateway_data_dir
+        .parent()
+        .unwrap()
+        .join("successfully-applied-gateway-data");
+    let saved = put_configuration(
+        &supervisor,
+        json!({
+            "port": candidate_port,
+            "dataDirectory": candidate_data.display().to_string()
+        }),
+    )
+    .await;
+    assert_eq!(saved.status(), reqwest::StatusCode::OK);
+
+    let operation = submit_operation(&supervisor, "apply-config-success-001", "restart").await;
+    let applied = wait_for_terminal_operation(&supervisor, &operation).await;
+    assert_eq!(applied["status"], "succeeded", "{applied}");
+
+    let configuration: Value = get_configuration(&supervisor).await.json().await.unwrap();
+    assert!(configuration["pending"].is_null());
+    assert_eq!(
+        configuration["active"]["gateway"]["port"], candidate_port,
+        "initial port was {initial_port}"
+    );
+    assert_eq!(configuration["applied"]["gateway"]["port"], candidate_port);
+    assert_eq!(
+        configuration["lastKnownGood"]["gateway"]["port"],
+        candidate_port
+    );
+    assert_eq!(configuration["restartRequired"], false);
+    assert_eq!(configuration["rollbackAvailable"], false);
+    assert!(configuration["failedAttempt"].is_null());
+    assert_eq!(
+        read_launch(&candidate_data)["port"].as_u64().unwrap(),
+        u64::from(candidate_port)
+    );
+}
+
+#[tokio::test]
 async fn restart_applies_pending_configuration_retains_failed_health_and_rolls_back_explicitly() {
     let supervisor = RunningSupervisor::start();
     wait_for_gateway(&supervisor).await;
@@ -436,6 +483,25 @@ async fn restart_applies_pending_configuration_retains_failed_health_and_rolls_b
     let rolled_back = wait_for_terminal_operation(&supervisor, &rollback).await;
     assert_eq!(rolled_back["status"], "succeeded", "{rolled_back}");
 
+    let operation_id = rolled_back["id"].as_str().unwrap();
+    let audit: Value = client()
+        .get(format!(
+            "http://127.0.0.1:{}/v1/services/gateway/audit?action=rollback&outcome=succeeded&operationId={operation_id}",
+            supervisor.port()
+        ))
+        .bearer_auth(supervisor.token())
+        .header(PROTOCOL_HEADER, "1")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(audit["items"].as_array().unwrap().len(), 1, "{audit}");
+    assert_eq!(audit["items"][0]["action"], "rollback");
+    assert_eq!(audit["items"][0]["severity"], "high");
+    assert_eq!(audit["items"][0]["operationId"], operation_id);
+
     let recovered: Value = get_configuration(&supervisor).await.json().await.unwrap();
     assert!(recovered["pending"].is_null());
     assert_eq!(recovered["active"]["gateway"]["port"], original_port);
@@ -443,6 +509,7 @@ async fn restart_applies_pending_configuration_retains_failed_health_and_rolls_b
     assert_eq!(recovered["lastKnownGood"]["gateway"]["port"], original_port);
     assert_eq!(recovered["restartRequired"], false);
     assert_eq!(recovered["rollbackAvailable"], false);
+    assert!(recovered["failedAttempt"].is_null());
     assert_eq!(
         read_launch(Path::new(&original_data))["port"]
             .as_u64()
