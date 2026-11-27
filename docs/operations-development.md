@@ -108,7 +108,7 @@ Migration `7` owns the ticket 13 additions: `app_settings.operations_app_login_s
 Global settings remain hot settings rather than restartable Service Configuration revisions. `GET /v1/settings` and `PUT /v1/settings` return the persisted settings plus explicit effect evidence:
 
 - `healthIntervalSeconds`: validated to 5-60 seconds and applied immediately to steady probes. The stale threshold is raised when necessary so it cannot be shorter than the probe interval plus timeout and grace.
-- `logRetentionDays`: validated to 1-7 days and persisted. Ticket 10 owns redacted Log Excerpt retention, so this runtime reports `unsupported` instead of claiming that no logs are being retained.
+- `logRetentionDays`: validated to 1-7 days and persisted. The saved value drives both prune-on-append and the hourly redacted Log Excerpt retention sweep; the settings response reports `applied` only because that enforcement is active.
 - `lanAddress`: null or an explicit RFC1918 IPv4 literal. Public, wildcard, loopback, and malformed addresses are rejected; no adapter is guessed.
 - `supervisorLoginStart`: toggles the fixed current-user `Service Supervisor` task's AtLogOn trigger. It never stores a password, changes the principal away from `InteractiveToken`, requests elevation, removes the task, or changes its manual `Run` capability.
 - `operationsAppLoginStart`: defaults to false and toggles the fixed current-user `Operations App` task's AtLogOn trigger with the same restrictions.

@@ -161,8 +161,11 @@ impl SettingsRuntime {
                 }
             },
             log_retention: SettingEffect {
-                status: SettingEffectStatus::Unsupported,
-                message: "The value is persisted, but redacted Log Excerpt retention is not yet active in this runtime.".to_string(),
+                status: SettingEffectStatus::Applied,
+                message: format!(
+                    "Redacted Log Excerpts are retained for {} days and pruned on every append plus the hourly retention sweep.",
+                    settings.log_retention_days
+                ),
             },
             supervisor_login_start: startup_effect(
                 settings.supervisor_login_start,

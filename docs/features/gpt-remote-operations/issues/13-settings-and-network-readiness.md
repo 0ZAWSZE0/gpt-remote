@@ -18,10 +18,10 @@
 
 ### Settings and effects
 
-- Migration `7` adds `operations_app_login_start`, durable Network Readiness results, and the latest-result pointer while preserving migrations `1`-`4` and leaving `5`/`6` reserved.
+- Migration `7` adds `operations_app_login_start`, durable Network Readiness results, and the latest-result pointer while preserving migrations `1`-`6`: `5` is the redacted log-retention ledger and `6` is notification suppression.
 - `GlobalSettings` now persists health interval, log retention, explicit RFC1918 LAN address, Supervisor login startup, and optional Operations App startup with a default of false.
 - Health interval changes are applied to the live probe schedule, including the stale threshold; the persisted value is reapplied at Supervisor startup.
-- Log retention is validated and persisted, but explicitly reports `unsupported` until ticket 10 owns redacted Log Excerpt retention.
+- Log retention is validated, persisted, and applied to ticket-10 redacted Log Excerpts on every append and during the hourly retention sweep. The settings response reports `applied` after the merge.
 - Supervisor and Operations App startup settings toggle the fixed current-user AtLogOn triggers through the Task Scheduler adapter. They preserve `InteractiveToken`, least privilege, hidden/manual task execution, and never store a Windows credential. Missing adapters/tasks return explicit failed effect evidence rather than false success.
 - An explicit `GPT_REMOTE_OPERATIONS_HEALTH_INTERVAL_MS` runtime override remains authoritative; the saved interval is persisted and its effect reports `unsupported` for that process.
 
@@ -40,7 +40,7 @@
 - Operations protocol: **16/16**, including generated DTO checks and the WebSocket mapping.
 - Operations App: **67/67** Flutter tests, format check, and analyze.
 - LAN command-boundary suite: **29/29** under both PowerShell 5.1 and 7, including the real unchanged-firewall-state test.
-- Supervisor targeted coverage includes settings validation/persistence, external schedule override, migration `1,2,3,4,7`, Task Scheduler trigger disable/re-enable, durable readiness results/staleness, bounded output, and non-pass remediation validation.
+- Supervisor targeted coverage includes settings validation/persistence, live probe/stale schedule watchers, external schedule override, persisted retention driving append and sweep pruning, migration `1,2,3,4,5,6,7`, Task Scheduler trigger disable/re-enable, durable readiness results/staleness, bounded output, and non-pass remediation validation.
 - Real Windows Task Scheduler verification used a disposable current-user task and confirmed the task stays enabled and manually runnable while only its logon trigger changes.
 
 - Full repository gate: **PASS** with `pnpm verify` (full profile).
@@ -49,6 +49,6 @@
 
 ### Residual boundaries
 
-- Log Excerpt pruning remains owned by ticket 10; ticket 13 does not claim retention has taken effect.
+- Log Excerpt pruning algorithms remain owned by ticket 10; ticket 13 now supplies the persisted 1-7 day value they consume.
 - Ticket 14 owns installer registration of the fixed Operations App task. Ticket 13 only toggles an already registered task and reports a failed effect when it is absent.
 - No public or LAN Supervisor listener was added; readiness never mutates firewall state or elevates automatically.

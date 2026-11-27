@@ -2646,8 +2646,11 @@ fn settings_effects(settings: &GlobalSettings) -> GlobalSettingsEffects {
             ),
         },
         log_retention: SettingEffect {
-            status: SettingEffectStatus::Unsupported,
-            message: "Log Excerpt retention is persisted and will be enforced by the redacted log journal capability.".to_string(),
+            status: SettingEffectStatus::Applied,
+            message: format!(
+                "Redacted Log Excerpts are retained for {} days and pruned on every append plus the hourly retention sweep.",
+                settings.log_retention_days
+            ),
         },
         supervisor_login_start: StartupSettingEffect {
             requested: settings.supervisor_login_start,

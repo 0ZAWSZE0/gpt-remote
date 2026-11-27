@@ -575,7 +575,7 @@ GlobalSettings testGlobalSettings({
 
 GlobalSettingsEffects testGlobalSettingsEffects({
   SettingEffectStatus healthIntervalStatus = SettingEffectStatus.applied,
-  SettingEffectStatus logRetentionStatus = SettingEffectStatus.unsupported,
+  SettingEffectStatus logRetentionStatus = SettingEffectStatus.applied,
   SettingEffectStatus supervisorLoginStatus = SettingEffectStatus.applied,
   SettingEffectStatus operationsAppLoginStatus = SettingEffectStatus.applied,
 }) {
@@ -586,7 +586,7 @@ GlobalSettingsEffects testGlobalSettingsEffects({
     ),
     logRetention: SettingEffect(
       status: logRetentionStatus,
-      message: 'Log retention is persisted but not active yet.',
+      message: 'Redacted logs are retained for 7 days and pruned hourly.',
     ),
     supervisorLoginStart: StartupSettingEffect(
       requested: true,

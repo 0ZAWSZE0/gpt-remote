@@ -134,14 +134,16 @@ fn settings_apply_health_cadence_and_both_login_triggers() {
         .expect("save settings");
 
     assert_eq!(schedule.current().probe_interval, Duration::from_secs(30));
+    assert_eq!(schedule.current().stale_after, Duration::from_secs(35));
     assert_eq!(
         state.effects.health_interval.status,
         SettingEffectStatus::Applied
     );
     assert_eq!(
         state.effects.log_retention.status,
-        SettingEffectStatus::Unsupported
+        SettingEffectStatus::Applied
     );
+    assert!(state.effects.log_retention.message.contains("3 days"));
     assert_eq!(state.effects.supervisor_login_start.observed, Some(false));
     assert_eq!(
         state.effects.operations_app_login_start.observed,
@@ -150,6 +152,48 @@ fn settings_apply_health_cadence_and_both_login_triggers() {
     assert_eq!(supervisor_state.lock().unwrap().applied, vec![false]);
     assert_eq!(operations_app_state.lock().unwrap().applied, vec![true]);
     assert_eq!(store.global_settings().unwrap().settings, state.settings);
+}
+
+#[tokio::test]
+async fn health_interval_change_notifies_probe_and_stale_schedule_watchers() {
+    let directory = tempfile::tempdir().expect("state directory");
+    let store = StateStore::open(directory.path()).expect("open state store");
+    bootstrap(&store, directory.path());
+    let schedule = HealthSchedule::new(EffectiveHealthSchedule {
+        probe_interval: Duration::from_secs(5),
+        stale_after: Duration::from_secs(15),
+    });
+    let mut probe_schedule = schedule.subscribe();
+    let mut stale_schedule = schedule.subscribe();
+    let runtime =
+        SettingsRuntime::new(store, schedule.clone(), None, None).expect("settings runtime");
+
+    runtime
+        .save(GlobalSettings {
+            health_interval_seconds: 30,
+            log_retention_days: 3,
+            lan_address: None,
+            supervisor_login_start: false,
+            operations_app_login_start: false,
+        })
+        .expect("save settings");
+
+    tokio::time::timeout(Duration::from_secs(1), probe_schedule.changed())
+        .await
+        .expect("probe schedule update timed out")
+        .expect("probe schedule watcher closed");
+    tokio::time::timeout(Duration::from_secs(1), stale_schedule.changed())
+        .await
+        .expect("stale schedule update timed out")
+        .expect("stale schedule watcher closed");
+
+    let expected = EffectiveHealthSchedule {
+        probe_interval: Duration::from_secs(30),
+        stale_after: Duration::from_secs(35),
+    };
+    assert_eq!(*probe_schedule.borrow(), expected);
+    assert_eq!(*stale_schedule.borrow(), expected);
+    assert_eq!(schedule.current(), expected);
 }
 
 #[test]
