@@ -2,12 +2,14 @@ use crate::definition::ServiceDefinition;
 use crate::operations_contract::{
     AppServerInitializationState, AppServerObservation, AuditEntry, AuditOutcome, AuditSeverity,
     DesiredState, EventEnvelope, EventSeverity, EventType, FailureCategory, GatewayConnectivity,
-    HealthEvidence, HealthProbeResult, HealthState, InstanceKind, LifecycleState, OperationAction,
-    OperationStatus, PROTOCOL_MAJOR, PROTOCOL_VERSION, ServiceEvent, ServiceEventKind, ServiceId,
-    ServiceObservation, ServiceOperation, ServiceTreeSnapshot, StackSummary,
+    HealthEvidence, HealthProbeResult, HealthState, InstanceKind, LifecycleState, LogExcerpt,
+    LogPage, OperationAction, OperationStatus, PROTOCOL_MAJOR, PROTOCOL_VERSION, ServiceEvent,
+    ServiceEventKind, ServiceId, ServiceObservation, ServiceOperation, ServiceTreeSnapshot,
+    StackSummary,
 };
 use crate::persistence::{
-    AuditEntryQuery, NewServiceEvent, ServiceEventQuery, StateStore, StreamJournal,
+    AuditEntryQuery, LogExcerptQuery, NewLogExcerpt, NewServiceEvent, ServiceEventQuery,
+    StateStore, StreamJournal,
 };
 use crate::redaction::redact_text;
 use chrono::{SecondsFormat, Utc};
@@ -919,6 +921,62 @@ impl ObservationStore {
         inner
             .index(service_id)
             .map(|index| inner.services[index].observation.clone())
+    }
+
+    pub fn append_log_excerpt(&self, draft: NewLogExcerpt) -> Option<LogExcerpt> {
+        let mut inner = self.inner.lock().expect("observation store poisoned");
+        let excerpt = if let Some(journal) = &inner.journal {
+            match journal.append_log_excerpt(draft.clone()) {
+                Ok(excerpt) => excerpt,
+                Err(error) => {
+                    tracing::error!(%error, "could not persist Log Excerpt; suppressing broadcast");
+                    return None;
+                }
+            }
+        } else {
+            let mut excerpt = LogExcerpt {
+                sequence: inner.sequence.saturating_add(1),
+                service_id: draft.service_id,
+                stream: draft.stream,
+                occurred_at: timestamp_from_ms(draft.occurred_at_ms),
+                source_generation: draft.source_generation,
+                source_sequence_start: draft.source_sequence_start,
+                source_sequence_end: draft.source_sequence_end,
+                text: redact_text(&draft.text.replace("\r\n", "\n").replace('\r', "\n")),
+                truncated: draft.truncated,
+                had_invalid_utf8: draft.had_invalid_utf8,
+                redaction_version: 1,
+                gap: draft.gap,
+                gap_reason: draft.gap_reason,
+                dropped_bytes: draft.dropped_bytes,
+            };
+            if excerpt.text.len() > 16 * 1024 {
+                excerpt.text = excerpt.text.chars().take(16 * 1024).collect();
+                excerpt.truncated = true;
+            }
+            excerpt
+        };
+        inner.sequence = inner.sequence.max(excerpt.sequence);
+        let payload = serde_json::to_value(&excerpt).expect("serialize Log Excerpt");
+        inner.broadcast(excerpt.sequence, EventType::LogExcerpt, payload);
+        Some(excerpt)
+    }
+
+    pub fn log_excerpts_page(&self, query: &LogExcerptQuery) -> anyhow::Result<LogPage> {
+        let inner = self.inner.lock().expect("observation store poisoned");
+        if let Some(journal) = &inner.journal {
+            return journal.log_excerpts_page(query);
+        }
+        Ok(LogPage {
+            items: Vec::new(),
+            high_water_sequence: inner.sequence,
+            oldest_retained_sequence: None,
+            pruned_through_sequence: 0,
+            gap: false,
+            has_more: false,
+            retention_days: 7,
+            retention_bytes: 2 * 1024 * 1024,
+        })
     }
 
     pub fn subscribe(

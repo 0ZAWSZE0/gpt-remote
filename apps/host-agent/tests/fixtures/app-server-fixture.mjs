@@ -9,6 +9,11 @@ const restartStateFile =
   process.env.GPT_REMOTE_FIXTURE_APP_SERVER_RESTART_STATE_FILE;
 let grandchild = null;
 let initialized = false;
+process.stderr.write("Authorization: Bearer app-server-fixture-secret\n");
+process.stderr.write("password=app-server-password-secret\n");
+process.stderr.write(
+  Buffer.from([0x69, 0x6e, 0x76, 0x61, 0x6c, 0x69, 0x64, 0x3d, 0xff, 0x0a])
+);
 
 let launchNumber = 1;
 if (restartStateFile) {

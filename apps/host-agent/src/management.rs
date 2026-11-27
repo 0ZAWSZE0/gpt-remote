@@ -4,14 +4,15 @@ use crate::app_server_manager::{
 use crate::config::ManagementConfig;
 use crate::connectivity::GatewayConnectivityState;
 use crate::operations_contract::{
-    ApiError, AppServerObservation, ErrorEnvelope, HOST_AGENT_APP_SERVER_OPERATION_PATH_PREFIX,
-    HOST_AGENT_APP_SERVER_OPERATIONS_PATH, HOST_AGENT_APP_SERVER_PATH, HOST_AGENT_HEALTH_PATH,
-    HOST_AGENT_SERVICE_IDENTITY, HostAgentHealth, OperationAction, PROTOCOL_MAJOR,
-    PROTOCOL_MAJOR_HEADER, PROTOCOL_VERSION, ServiceOperationRequest,
+    ApiError, AppServerObservation, ErrorEnvelope, HOST_AGENT_APP_SERVER_LOGS_PATH,
+    HOST_AGENT_APP_SERVER_OPERATION_PATH_PREFIX, HOST_AGENT_APP_SERVER_OPERATIONS_PATH,
+    HOST_AGENT_APP_SERVER_PATH, HOST_AGENT_HEALTH_PATH, HOST_AGENT_SERVICE_IDENTITY,
+    HostAgentHealth, OperationAction, PROTOCOL_MAJOR, PROTOCOL_MAJOR_HEADER, PROTOCOL_VERSION,
+    ServiceOperationRequest,
 };
 use anyhow::{Context, Result};
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, ORIGIN};
 use axum::middleware::{self, Next};
@@ -19,6 +20,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{SecondsFormat, Utc};
+use serde::Deserialize;
 use std::future::Future;
 use std::net::Ipv4Addr;
 use subtle::ConstantTimeEq;
@@ -55,6 +57,12 @@ struct ApiState {
     management: ManagementState,
 }
 
+#[derive(Deserialize)]
+struct LogRelayQuery {
+    after: Option<u64>,
+    limit: Option<usize>,
+}
+
 pub async fn run<F>(
     config: ManagementConfig,
     management: ManagementState,
@@ -85,6 +93,7 @@ fn router(state: ApiState) -> Router {
     Router::new()
         .route(HOST_AGENT_HEALTH_PATH, get(get_health))
         .route(HOST_AGENT_APP_SERVER_PATH, get(get_app_server))
+        .route(HOST_AGENT_APP_SERVER_LOGS_PATH, get(get_app_server_logs))
         .route(
             HOST_AGENT_APP_SERVER_OPERATIONS_PATH,
             post(submit_app_server_operation),
@@ -154,6 +163,38 @@ async fn get_health(State(state): State<ApiState>) -> Response {
         gateway_connectivity: state.management.connectivity.get(),
         checked_at: timestamp(),
     })
+}
+
+async fn get_app_server_logs(
+    State(state): State<ApiState>,
+    query: Result<Query<LogRelayQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let Query(query) = match query {
+        Ok(query) => query,
+        Err(_) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_operation",
+                "The app-server log relay query is invalid.",
+                Some("Use after >= 0 and limit 1-1000."),
+            );
+        }
+    };
+    let limit = query.limit.unwrap_or(200);
+    if !(1..=1000).contains(&limit) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_operation",
+            "The app-server log relay limit must be between 1 and 1000.",
+            Some("Choose a page size between 1 and 1000 and retry."),
+        );
+    }
+    json_no_store(
+        state
+            .management
+            .app_server
+            .log_page(query.after.unwrap_or(0), limit),
+    )
 }
 
 async fn get_app_server(State(state): State<ApiState>) -> Response {

@@ -1,3 +1,4 @@
+use crate::log_relay::AppServerLogRelay;
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -9,7 +10,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 use tokio::time::{Duration, sleep, timeout};
-use tracing::{debug, error, info, warn};
+use tracing::{error, info, warn};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RpcError {
@@ -50,7 +51,11 @@ pub struct AppServer {
 }
 
 impl AppServer {
-    pub async fn start(codex_command: &str) -> Result<(Arc<Self>, broadcast::Receiver<AppEvent>)> {
+    pub async fn start(
+        codex_command: &str,
+        log_relay: AppServerLogRelay,
+        generation: String,
+    ) -> Result<(Arc<Self>, broadcast::Receiver<AppEvent>)> {
         let mut command = build_command(codex_command, "app-server");
         #[cfg(windows)]
         {
@@ -181,12 +186,7 @@ impl AppServer {
             pending_for_reader.lock().await.clear();
         });
 
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                debug!(target: "app_server_stderr", "{line}");
-            }
-        });
+        log_relay.attach_stderr(stderr, generation);
 
         let child = Arc::new(Mutex::new(child));
         let child_for_exit = Arc::clone(&child);

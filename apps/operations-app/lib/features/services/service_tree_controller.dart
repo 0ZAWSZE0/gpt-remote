@@ -40,6 +40,8 @@ final class ServiceTreeController extends ChangeNotifier {
   String? _controlError;
   String? _configurationError;
   bool _savingConfiguration = false;
+  final StreamController<LogExcerpt> _logs =
+      StreamController<LogExcerpt>.broadcast();
   final Map<ServiceId, ServiceConfigurationState> _configurations =
       <ServiceId, ServiceConfigurationState>{};
   GlobalSettingsState? _globalSettings;
@@ -71,6 +73,19 @@ final class ServiceTreeController extends ChangeNotifier {
   ServiceConfigurationState? configuration(ServiceId serviceId) =>
       _configurations[serviceId];
   GlobalSettingsState? get globalSettings => _globalSettings;
+  Stream<LogExcerpt> get logEvents => _logs.stream;
+
+  Future<LogPage> logs({
+    required ServiceId serviceId,
+    required int after,
+    required int limit,
+    required int maxBytes,
+  }) => _client.logs(
+    serviceId: serviceId,
+    after: after,
+    limit: limit,
+    maxBytes: maxBytes,
+  );
 
   void start() {
     _listen();
@@ -129,7 +144,9 @@ final class ServiceTreeController extends ChangeNotifier {
         case EventType.operation:
           _applyOperation(ServiceOperation.fromJson(envelope.payload));
         case EventType.serviceEvent:
+          break;
         case EventType.logExcerpt:
+          _logs.add(LogExcerpt.fromJson(envelope.payload));
         case EventType.notification:
         case EventType.networkReadiness:
         case EventType.auditEntry:
@@ -489,6 +506,7 @@ final class ServiceTreeController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     unawaited(_subscription?.cancel());
+    unawaited(_logs.close());
     super.dispose();
   }
 }
