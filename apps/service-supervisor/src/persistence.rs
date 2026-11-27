@@ -633,7 +633,8 @@ impl StateStore {
 
     pub fn replay_stream(&self, after: u64, through: u64) -> Result<StreamReplay> {
         let connection = self.inner.lock().expect("state store poisoned");
-        let as_of_sequence = current_sequence(&connection)?;
+        let high_water = current_sequence(&connection)?;
+        let as_of_sequence = high_water.min(through);
         let replay_floor_sequence = replay_floor(&connection)?;
         let mut statement = connection.prepare(
             "SELECT sequence, kind, payload_json
@@ -642,7 +643,7 @@ impl StateStore {
                AND kind IN ('service_event', 'audit_entry')
              ORDER BY sequence ASC",
         )?;
-        let rows = statement.query_map(params![to_i64(after), to_i64(through)], |row| {
+        let rows = statement.query_map(params![to_i64(after), to_i64(as_of_sequence)], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
@@ -672,7 +673,7 @@ impl StateStore {
             items,
             as_of_sequence,
             replay_floor_sequence,
-            replay_gap: after < replay_floor_sequence,
+            replay_gap: after < replay_floor_sequence || after > as_of_sequence,
         })
     }
 
@@ -721,7 +722,7 @@ impl StateStore {
             next_cursor,
             as_of_sequence,
             replay_floor_sequence,
-            replay_gap: query.after < replay_floor_sequence,
+            replay_gap: query.after < replay_floor_sequence || query.after > as_of_sequence,
         })
     }
 
@@ -768,7 +769,7 @@ impl StateStore {
             next_cursor,
             as_of_sequence,
             replay_floor_sequence,
-            replay_gap: query.after < replay_floor_sequence,
+            replay_gap: query.after < replay_floor_sequence || query.after > as_of_sequence,
         })
     }
 

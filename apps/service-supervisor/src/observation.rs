@@ -7,7 +7,7 @@ use crate::operations_contract::{
     ServiceObservation, ServiceOperation, ServiceTreeSnapshot, StackSummary,
 };
 use crate::persistence::{
-    AuditEntryQuery, NewServiceEvent, ServiceEventQuery, StateStore, StreamJournal, StreamReplay,
+    AuditEntryQuery, NewServiceEvent, ServiceEventQuery, StateStore, StreamJournal,
 };
 use crate::redaction::redact_text;
 use chrono::{SecondsFormat, Utc};
@@ -46,46 +46,59 @@ struct ServiceRuntime {
 
 impl ObservationStore {
     pub fn new(definitions: Vec<ServiceDefinition>) -> Self {
-        Self::build(definitions, None)
+        Self::build(definitions, None).expect("in-memory observation store")
     }
 
     pub fn with_state(definitions: Vec<ServiceDefinition>, state_store: StateStore) -> Self {
+        Self::try_with_state(definitions, state_store)
+            .expect("initialize durable observation store")
+    }
+
+    pub fn try_with_state(
+        definitions: Vec<ServiceDefinition>,
+        state_store: StateStore,
+    ) -> anyhow::Result<Self> {
         Self::build(definitions, Some(state_store))
     }
 
-    fn build(definitions: Vec<ServiceDefinition>, state_store: Option<StateStore>) -> Self {
+    fn build(
+        definitions: Vec<ServiceDefinition>,
+        state_store: Option<StateStore>,
+    ) -> anyhow::Result<Self> {
         let (sender, _) = broadcast::channel(EVENT_BUFFER_CAPACITY);
         let journal = state_store
             .as_ref()
             .map(|store| Arc::new(store.clone()) as Arc<dyn StreamJournal>);
-        let restored_sequence = journal
-            .as_ref()
-            .and_then(|journal| journal.current_stream_sequence().ok())
-            .unwrap_or(0);
+        let restored_sequence = match journal.as_ref() {
+            Some(journal) => journal.current_stream_sequence()?,
+            None => 0,
+        };
         let services = definitions
             .into_iter()
             .map(|definition| {
                 let desired_state = if definition.service_id == ServiceId::CodexAppServer {
                     state_store
                         .as_ref()
-                        .and_then(|store| store.desired(ServiceId::HostAgent).ok())
+                        .map(|store| store.desired(ServiceId::HostAgent))
+                        .transpose()?
                         .unwrap_or(DesiredState::Running)
                 } else {
                     state_store
                         .as_ref()
-                        .and_then(|store| store.desired(definition.service_id).ok())
+                        .map(|store| store.desired(definition.service_id))
+                        .transpose()?
                         .unwrap_or_else(|| default_desired(definition.service_id))
                 };
-                ServiceRuntime {
+                Ok(ServiceRuntime {
                     observation: initial_observation(&definition, desired_state),
                     generation: 0,
                     consecutive_successes: 0,
                     consecutive_failures: 0,
                     last_valid_result_at: Instant::now(),
-                }
+                })
             })
-            .collect();
-        Self {
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(Self {
             inner: Arc::new(Mutex::new(ObservationInner {
                 services,
                 sequence: restored_sequence,
@@ -96,7 +109,7 @@ impl ObservationStore {
             })),
             sender,
             state_store,
-        }
+        })
     }
 
     pub fn begin_start(&self, service_id: ServiceId) -> u64 {
@@ -678,7 +691,7 @@ impl ObservationStore {
         outcome: AuditOutcome,
         message: impl Into<String>,
         severity: AuditSeverity,
-    ) -> AuditEntry {
+    ) -> Option<AuditEntry> {
         let mut inner = self.inner.lock().expect("observation store poisoned");
         inner.publish_audit(AuditEntry {
             id: Uuid::new_v4().to_string(),
@@ -701,7 +714,7 @@ impl ObservationStore {
         operation: &ServiceOperation,
         outcome: AuditOutcome,
         message: impl Into<String>,
-    ) -> AuditEntry {
+    ) -> Option<AuditEntry> {
         self.record_operation_audit(operation, outcome, message, AuditSeverity::High)
     }
 
@@ -828,29 +841,33 @@ impl ObservationStore {
     ) {
         let inner = self.inner.lock().expect("observation store poisoned");
         let receiver = self.sender.subscribe();
-        let replay = after
-            .and_then(|sequence| {
-                let journal = inner.journal.as_ref()?;
-                match journal.replay_stream(sequence, inner.sequence) {
-                    Ok(replay) => Some(replay),
+        let (replay, replay_floor_sequence, replay_gap) = match after {
+            Some(sequence) => match inner.journal.as_ref() {
+                Some(journal) => match journal.replay_stream(sequence, inner.sequence) {
+                    Ok(replay) => (
+                        replay.items,
+                        replay.replay_floor_sequence,
+                        replay.replay_gap,
+                    ),
                     Err(error) => {
                         tracing::error!(%error, "could not replay durable operations journal");
-                        None
+                        (Vec::new(), 0, true)
                     }
-                }
-            })
-            .unwrap_or(StreamReplay {
-                items: Vec::new(),
-                as_of_sequence: inner.sequence,
-                replay_floor_sequence: 0,
-                replay_gap: false,
-            });
-        let snapshot = inner.snapshot_with(
-            inner.sequence,
-            replay.replay_floor_sequence,
-            replay.replay_gap,
-        );
-        (snapshot, inner.sequence, replay.items, receiver)
+                },
+                None => (Vec::new(), 0, false),
+            },
+            None => {
+                let replay_floor_sequence = inner
+                    .journal
+                    .as_ref()
+                    .and_then(|journal| journal.replay_stream(0, 0).ok())
+                    .map(|replay| replay.replay_floor_sequence)
+                    .unwrap_or(0);
+                (Vec::new(), replay_floor_sequence, false)
+            }
+        };
+        let snapshot = inner.snapshot_with(inner.sequence, replay_floor_sequence, replay_gap);
+        (snapshot, inner.sequence, replay, receiver)
     }
 
     pub fn service_events_page(
@@ -982,24 +999,26 @@ impl ObservationInner {
             client_operation_id: client_operation_id.or(inferred_client_operation_id),
             message: message.to_string(),
         };
-        let event = self.persist_service_event(draft);
-        self.sequence = self.sequence.max(event.event_id);
-        let payload = serde_json::to_value(&event).expect("serialize Service Event");
-        self.broadcast(event.event_id, EventType::ServiceEvent, payload);
+        if let Some(event) = self.persist_service_event(draft) {
+            self.sequence = self.sequence.max(event.event_id);
+            let payload = serde_json::to_value(&event).expect("serialize Service Event");
+            self.broadcast(event.event_id, EventType::ServiceEvent, payload);
+        }
         self.publish_observation(index);
     }
 
-    fn persist_service_event(&mut self, draft: NewServiceEvent) -> ServiceEvent {
+    fn persist_service_event(&mut self, draft: NewServiceEvent) -> Option<ServiceEvent> {
         if let Some(journal) = &self.journal {
-            match journal.append_service_event(draft.clone()) {
-                Ok(event) => return event,
+            return match journal.append_service_event(draft.clone()) {
+                Ok(event) => Some(event),
                 Err(error) => {
-                    tracing::error!(%error, "could not persist Service Event");
+                    tracing::error!(%error, "could not persist Service Event; suppressing broadcast");
+                    None
                 }
-            }
+            };
         }
         self.sequence = self.sequence.saturating_add(1);
-        ServiceEvent {
+        Some(ServiceEvent {
             event_id: self.sequence,
             service_id: draft.service_id,
             kind: draft.kind,
@@ -1009,23 +1028,19 @@ impl ObservationInner {
             health_state: draft.health_state,
             desired_state: draft.desired_state,
             failure_category: draft.failure_category,
-            operation_id: draft.operation_id,
-            client_operation_id: draft.client_operation_id,
+            operation_id: draft.operation_id.map(|value| redact_text(&value)),
+            client_operation_id: draft.client_operation_id.map(|value| redact_text(&value)),
             message: redact_text(&draft.message),
-        }
+        })
     }
 
-    fn publish_audit(&mut self, draft: AuditEntry) -> AuditEntry {
+    fn publish_audit(&mut self, draft: AuditEntry) -> Option<AuditEntry> {
         let entry = if let Some(journal) = &self.journal {
             match journal.append_audit_entry(draft.clone()) {
                 Ok(entry) => entry,
                 Err(error) => {
-                    tracing::error!(%error, "could not persist Audit Entry");
-                    let mut entry = draft;
-                    self.sequence = self.sequence.saturating_add(1);
-                    entry.sequence = self.sequence;
-                    entry.message = redact_text(&entry.message);
-                    entry
+                    tracing::error!(%error, "could not persist Audit Entry; suppressing broadcast");
+                    return None;
                 }
             }
         } else {
@@ -1033,12 +1048,14 @@ impl ObservationInner {
             self.sequence = self.sequence.saturating_add(1);
             entry.sequence = self.sequence;
             entry.message = redact_text(&entry.message);
+            entry.operation_id = redact_text(&entry.operation_id);
+            entry.client_operation_id = redact_text(&entry.client_operation_id);
             entry
         };
         self.sequence = self.sequence.max(entry.sequence);
         let payload = serde_json::to_value(&entry).expect("serialize Audit Entry");
         self.broadcast(entry.sequence, EventType::AuditEntry, payload);
-        entry
+        Some(entry)
     }
 
     fn publish_observation(&mut self, index: usize) {
@@ -1057,8 +1074,11 @@ impl ObservationInner {
             match journal.allocate_stream_sequence() {
                 Ok(sequence) => sequence,
                 Err(error) => {
-                    tracing::error!(%error, "could not allocate operations stream sequence");
-                    self.sequence.saturating_add(1)
+                    tracing::error!(
+                        %error,
+                        "could not allocate operations stream sequence; suppressing broadcast"
+                    );
+                    return;
                 }
             }
         } else {

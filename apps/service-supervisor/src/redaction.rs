@@ -8,9 +8,13 @@ pub const REDACTED: &str = "<redacted>";
 
 pub fn redact_text(input: &str) -> String {
     let authorization = authorization_pattern().replace_all(input, "Bearer <redacted>");
-    credential_pattern()
+    let credentials = credential_pattern()
         .replace_all(&authorization, |captures: &Captures<'_>| {
             format!("{}={}", &captures[1], REDACTED)
+        });
+    cookie_pattern()
+        .replace_all(&credentials, |captures: &Captures<'_>| {
+            format!("{}{}", &captures[1], REDACTED)
         })
         .into_owned()
 }
@@ -47,8 +51,17 @@ fn sensitive_key(key: &str) -> bool {
         || normalized.contains("secret")
         || normalized.contains("token")
         || normalized.contains("apikey")
+        || normalized.contains("cookie")
         || normalized.contains("enrollmentcode")
         || normalized.contains("bootstrap")
+}
+
+fn cookie_pattern() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| {
+        Regex::new(r"(?i)\b((?:set-)?cookie\s*:\s*)[^\r\n]+")
+            .expect("valid cookie redaction pattern")
+    })
 }
 
 fn authorization_pattern() -> &'static Regex {
@@ -81,6 +94,12 @@ mod tests {
         assert!(!text.contains("one"));
         assert!(!text.contains("two"));
         assert!(text.matches(REDACTED).count() >= 3);
+
+        let cookie_text =
+            redact_text("Cookie: session=abc123; theme=dark\nSet-Cookie: auth=def456; HttpOnly");
+        assert!(!cookie_text.contains("abc123"));
+        assert!(!cookie_text.contains("def456"));
+        assert!(cookie_text.contains("Cookie: <redacted>"));
 
         let mut value = json!({
             "token": "secret-token",
