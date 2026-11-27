@@ -99,6 +99,93 @@ void main() {
     );
   });
 
+  test(
+    'reads paginated history with filtered authenticated requests',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final requests = <HttpRequest>[];
+      server.listen((request) async {
+        requests.add(request);
+        request.response
+          ..statusCode = HttpStatus.ok
+          ..headers.contentType = ContentType.json;
+        if (request.uri.path.endsWith('/events')) {
+          request.response.write(
+            jsonEncode(
+              ServiceEventPage(
+                items: <ServiceEvent>[
+                  ServiceEvent(
+                    eventId: 7,
+                    serviceId: ServiceId.gateway,
+                    kind: ServiceEventKind.health,
+                    severity: EventSeverity.error,
+                    occurredAt: '2026-11-27T01:02:03.000Z',
+                    lifecycleState: LifecycleState.running,
+                    healthState: HealthState.unhealthy,
+                    desiredState: DesiredState.running,
+                    failureCategory: FailureCategory.gatewayUnreachable,
+                    operationId: 'op-7',
+                    clientOperationId: 'client-7',
+                    message: 'durable event',
+                  ),
+                ],
+                nextCursor: null,
+                asOfSequence: 7,
+                replayFloorSequence: 0,
+                replayGap: false,
+              ).toJson(),
+            ),
+          );
+        } else {
+          request.response.write(
+            jsonEncode(
+              AuditEntryPage(
+                items: <AuditEntry>[],
+                nextCursor: null,
+                asOfSequence: 8,
+                replayFloorSequence: 0,
+                replayGap: false,
+              ).toJson(),
+            ),
+          );
+        }
+        await request.response.close();
+      });
+      final client = LoopbackSupervisorOperationClient(
+        testConnectedSession(port: server.port),
+      );
+
+      final events = await client.serviceEvents(
+        serviceId: ServiceId.gateway,
+        after: 4,
+        limit: 20,
+        severity: EventSeverity.error,
+        failureCategory: FailureCategory.gatewayUnreachable,
+      );
+      final audit = await client.auditEntries(
+        serviceId: ServiceId.gateway,
+        after: 5,
+        limit: 20,
+        outcome: AuditOutcome.failed,
+        action: OperationAction.stop,
+      );
+
+      expect(events.items.single.eventId, 7);
+      expect(audit.items, isEmpty);
+      expect(requests[0].uri.path, '/v1/services/gateway/events');
+      expect(requests[0].uri.queryParameters['after'], '4');
+      expect(requests[0].uri.queryParameters['severity'], 'error');
+      expect(
+        requests[0].uri.queryParameters['failureCategory'],
+        'gateway_unreachable',
+      );
+      expect(requests[1].uri.path, '/v1/services/gateway/audit');
+      expect(requests[1].uri.queryParameters['outcome'], 'failed');
+      expect(requests[1].uri.queryParameters['action'], 'stop');
+    },
+  );
+
   test('reads terminal operation progress by server operation ID', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));

@@ -10,6 +10,8 @@ pub const SERVICES_PATH: &str = "/v1/services";
 pub const SERVICE_PATH_PREFIX: &str = "/v1/services/";
 pub const OPERATION_PATH_PREFIX: &str = "/v1/operations/";
 pub const EVENTS_PATH: &str = "/v1/events";
+pub const SERVICE_EVENTS_PATH_SUFFIX: &str = "/events";
+pub const SERVICE_AUDIT_PATH_SUFFIX: &str = "/audit";
 pub const HOST_AGENT_HEALTH_PATH: &str = "/v1/health";
 pub const HOST_AGENT_APP_SERVER_PATH: &str = "/v1/app-server";
 pub const HOST_AGENT_APP_SERVER_OPERATIONS_PATH: &str = "/v1/app-server/operations";
@@ -384,6 +386,9 @@ pub struct ServiceObservation {
 pub struct ServiceTreeSnapshot {
     pub summary: StackSummary,
     pub services: Vec<ServiceObservation>,
+    pub as_of_sequence: u64,
+    pub replay_floor_sequence: u64,
+    pub replay_gap: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -398,6 +403,8 @@ pub struct ServiceEvent {
     pub health_state: HealthState,
     pub desired_state: DesiredState,
     pub failure_category: Option<FailureCategory>,
+    pub operation_id: Option<String>,
+    pub client_operation_id: Option<String>,
     pub message: String,
 }
 
@@ -436,6 +443,26 @@ pub struct AuditEntry {
     pub outcome: AuditOutcome,
     pub occurred_at: String,
     pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceEventPage {
+    pub items: Vec<ServiceEvent>,
+    pub next_cursor: Option<u64>,
+    pub as_of_sequence: u64,
+    pub replay_floor_sequence: u64,
+    pub replay_gap: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuditEntryPage {
+    pub items: Vec<AuditEntry>,
+    pub next_cursor: Option<u64>,
+    pub as_of_sequence: u64,
+    pub replay_floor_sequence: u64,
+    pub replay_gap: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]

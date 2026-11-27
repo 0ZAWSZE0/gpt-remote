@@ -16,6 +16,26 @@ abstract interface class SupervisorOperationClient {
   });
 
   Future<ServiceOperation> getOperation(String operationId);
+
+  Future<ServiceEventPage> serviceEvents({
+    required ServiceId serviceId,
+    int after = 0,
+    int limit = 50,
+    EventSeverity? severity,
+    FailureCategory? failureCategory,
+    ServiceEventKind? kind,
+    String? operationId,
+  });
+
+  Future<AuditEntryPage> auditEntries({
+    required ServiceId serviceId,
+    int after = 0,
+    int limit = 50,
+    AuditSeverity? severity,
+    AuditOutcome? outcome,
+    OperationAction? action,
+    String? operationId,
+  });
 }
 
 typedef SupervisorOperationClientFactory = SupervisorOperationClient Function(
@@ -56,7 +76,7 @@ final class LoopbackSupervisorOperationClient
   }) : _httpClientFactory = httpClientFactory ?? HttpClient.new;
 
   static const Duration _connectionTimeout = Duration(seconds: 3);
-  static const int _maximumResponseBytes = 64 * 1024;
+  static const int _maximumResponseBytes = 512 * 1024;
 
   final ConnectedSupervisorSession _session;
   final HttpClient Function() _httpClientFactory;
@@ -68,7 +88,7 @@ final class LoopbackSupervisorOperationClient
     required String clientOperationId,
     String? confirmation,
   }) {
-    return _request(
+    return _requestObject(
       method: 'POST',
       path: '$operationsServicePathPrefix${serviceId.wireValue}/operations',
       body: <String, dynamic>{
@@ -76,21 +96,72 @@ final class LoopbackSupervisorOperationClient
         'action': action.wireValue,
         'confirmation': confirmation,
       },
-    );
+    ).then(ServiceOperation.fromJson);
   }
 
   @override
   Future<ServiceOperation> getOperation(String operationId) {
-    return _request(
+    return _requestObject(
       method: 'GET',
       path: '$operationsOperationPathPrefix$operationId',
-    );
+    ).then(ServiceOperation.fromJson);
   }
 
-  Future<ServiceOperation> _request({
+  @override
+  Future<ServiceEventPage> serviceEvents({
+    required ServiceId serviceId,
+    int after = 0,
+    int limit = 50,
+    EventSeverity? severity,
+    FailureCategory? failureCategory,
+    ServiceEventKind? kind,
+    String? operationId,
+  }) {
+    return _requestObject(
+      method: 'GET',
+      path:
+          '$operationsServicePathPrefix${serviceId.wireValue}$operationsServiceEventsPathSuffix',
+      queryParameters: <String, String>{
+        'after': '$after',
+        'limit': '$limit',
+        'severity': ?severity?.wireValue,
+        'failureCategory': ?failureCategory?.wireValue,
+        'kind': ?kind?.wireValue,
+        'operationId': ?operationId,
+      },
+    ).then(ServiceEventPage.fromJson);
+  }
+
+  @override
+  Future<AuditEntryPage> auditEntries({
+    required ServiceId serviceId,
+    int after = 0,
+    int limit = 50,
+    AuditSeverity? severity,
+    AuditOutcome? outcome,
+    OperationAction? action,
+    String? operationId,
+  }) {
+    return _requestObject(
+      method: 'GET',
+      path:
+          '$operationsServicePathPrefix${serviceId.wireValue}$operationsServiceAuditPathSuffix',
+      queryParameters: <String, String>{
+        'after': '$after',
+        'limit': '$limit',
+        'severity': ?severity?.wireValue,
+        'outcome': ?outcome?.wireValue,
+        'action': ?action?.wireValue,
+        'operationId': ?operationId,
+      },
+    ).then(AuditEntryPage.fromJson);
+  }
+
+  Future<Map<String, dynamic>> _requestObject({
     required String method,
     required String path,
     Map<String, dynamic>? body,
+    Map<String, String>? queryParameters,
   }) async {
     final client = _httpClientFactory();
     client.connectionTimeout = _connectionTimeout;
@@ -101,6 +172,7 @@ final class LoopbackSupervisorOperationClient
         host: InternetAddress.loopbackIPv4.address,
         port: _session.descriptor.port,
         path: path,
+        queryParameters: queryParameters,
       );
       final request = await client
           .openUrl(method, uri)
@@ -125,7 +197,7 @@ final class LoopbackSupervisorOperationClient
       final bytes = await _readLimited(response);
       final decoded = _decodeObject(bytes);
       if (response.statusCode >= 200 && response.statusCode < 300) {
-        return ServiceOperation.fromJson(decoded);
+        return decoded;
       }
       final error = ApiErrorEnvelope.fromJson(decoded).error;
       throw SupervisorOperationException(
@@ -139,7 +211,7 @@ final class LoopbackSupervisorOperationClient
     } on FormatException catch (error) {
       throw SupervisorOperationException(
         code: 'invalid_response',
-        message: 'Supervisor returned an invalid operation response: $error',
+        message: 'Supervisor returned an invalid response: $error',
       );
     } on TimeoutException {
       throw const SupervisorOperationException(
