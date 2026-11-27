@@ -1,4 +1,8 @@
 use crate::definition::ServiceDefinition;
+use crate::notifications::{
+    NoopNotificationSink, NotificationCandidate, NotificationDecision, NotificationSink,
+    NotificationTrigger,
+};
 use crate::operations_contract::{
     AppServerInitializationState, AppServerObservation, AuditEntry, AuditOutcome, AuditSeverity,
     DesiredState, EventEnvelope, EventSeverity, EventType, FailureCategory, GatewayConnectivity,
@@ -33,6 +37,7 @@ struct ObservationInner {
     operations: HashMap<String, ServiceOperation>,
     client_operations: HashMap<String, String>,
     journal: Option<Arc<dyn StreamJournal>>,
+    notifications: Arc<dyn NotificationSink>,
     sender: broadcast::Sender<EventEnvelope>,
 }
 
@@ -46,7 +51,8 @@ struct ServiceRuntime {
 
 impl ObservationStore {
     pub fn new(definitions: Vec<ServiceDefinition>) -> Self {
-        Self::build(definitions, None).expect("in-memory observation store")
+        Self::build(definitions, None, Arc::new(NoopNotificationSink))
+            .expect("in-memory observation store")
     }
 
     pub fn with_state(definitions: Vec<ServiceDefinition>, state_store: StateStore) -> Self {
@@ -58,12 +64,25 @@ impl ObservationStore {
         definitions: Vec<ServiceDefinition>,
         state_store: StateStore,
     ) -> anyhow::Result<Self> {
-        Self::build(definitions, Some(state_store))
+        Self::build(
+            definitions,
+            Some(state_store),
+            Arc::new(NoopNotificationSink),
+        )
+    }
+
+    pub fn try_with_state_and_notifications(
+        definitions: Vec<ServiceDefinition>,
+        state_store: StateStore,
+        notifications: Arc<dyn NotificationSink>,
+    ) -> anyhow::Result<Self> {
+        Self::build(definitions, Some(state_store), notifications)
     }
 
     fn build(
         definitions: Vec<ServiceDefinition>,
         state_store: Option<StateStore>,
+        notifications: Arc<dyn NotificationSink>,
     ) -> anyhow::Result<Self> {
         let (sender, _) = broadcast::channel(EVENT_BUFFER_CAPACITY);
         let journal = state_store
@@ -105,6 +124,7 @@ impl ObservationStore {
                 operations: HashMap::new(),
                 client_operations: HashMap::new(),
                 journal,
+                notifications,
                 sender: sender.clone(),
             })),
             sender,
@@ -283,6 +303,8 @@ impl ObservationStore {
         let Some(index) = inner.current_generation(service_id, generation) else {
             return;
         };
+        let was_failed =
+            inner.services[index].observation.lifecycle_state == LifecycleState::Failed;
         let runtime = &mut inner.services[index];
         runtime.observation.lifecycle_state = LifecycleState::Failed;
         runtime.observation.health_state = HealthState::Unknown;
@@ -295,6 +317,9 @@ impl ObservationStore {
             EventSeverity::Error,
             message,
         );
+        if !was_failed {
+            inner.notify_failure(index, NotificationTrigger::LifecycleFailed);
+        }
     }
 
     pub fn process_exited(
@@ -311,6 +336,8 @@ impl ObservationStore {
         if inner.services[index].observation.lifecycle_state == LifecycleState::Stopped {
             return;
         }
+        let was_failed =
+            inner.services[index].observation.lifecycle_state == LifecycleState::Failed;
         let runtime = &mut inner.services[index];
         if runtime.observation.desired_state == DesiredState::Stopped
             && matches!(
@@ -356,6 +383,9 @@ impl ObservationStore {
                 service_label(service_id)
             ),
         );
+        if !was_failed {
+            inner.notify_failure(index, NotificationTrigger::LifecycleFailed);
+        }
     }
 
     pub fn record_probe(
@@ -374,6 +404,7 @@ impl ObservationStore {
             return;
         }
 
+        let previous_health = inner.services[index].observation.health_state;
         let runtime = &mut inner.services[index];
         runtime.last_valid_result_at = Instant::now();
         match result {
@@ -415,6 +446,9 @@ impl ObservationStore {
                         service_label(service_id)
                     ),
                 );
+                if previous_health != HealthState::Healthy {
+                    inner.notify_recovery(index);
+                }
                 return;
             }
             HealthProbeResult::Unhealthy
@@ -432,6 +466,9 @@ impl ObservationStore {
                         service_label(service_id)
                     ),
                 );
+                if previous_health != HealthState::Unhealthy {
+                    inner.notify_failure(index, NotificationTrigger::ConsecutiveHealthFailures);
+                }
                 return;
             }
             _ => {}
@@ -506,6 +543,8 @@ impl ObservationStore {
             return;
         };
         let runtime = &mut inner.services[index];
+        let previous_lifecycle = runtime.observation.lifecycle_state;
+        let previous_health = runtime.observation.health_state;
         let lifecycle_state = app_server.lifecycle_state;
         let health_state = app_server.health_state;
         let expected_instance_kind = (app_server.instance_id.is_some()
@@ -557,6 +596,15 @@ impl ObservationStore {
                     initialization_name(app_server.initialization_state)
                 ),
             );
+            if lifecycle_state == LifecycleState::Failed
+                && previous_lifecycle != LifecycleState::Failed
+            {
+                inner.notify_failure(index, NotificationTrigger::LifecycleFailed);
+            } else if health_state == HealthState::Healthy
+                && previous_health != HealthState::Healthy
+            {
+                inner.notify_recovery(index);
+            }
         }
     }
 
@@ -1056,6 +1104,41 @@ impl ObservationInner {
         message: &str,
     ) {
         self.publish_state_change_with_context(index, kind, severity, message, None, None);
+    }
+
+    fn notify_failure(&self, index: usize, trigger: NotificationTrigger) {
+        let observation = &self.services[index].observation;
+        let candidate = NotificationCandidate {
+            service_id: observation.service_id,
+            failure_category: observation
+                .failure_category
+                .unwrap_or(FailureCategory::UnknownFailure),
+            trigger,
+            lifecycle_state: observation.lifecycle_state,
+            health_state: observation.health_state,
+            desired_state: observation.desired_state,
+            occurred_at_ms: timestamp_ms(),
+        };
+        match self.notifications.on_failure(candidate) {
+            Ok(NotificationDecision::Scheduled) => {}
+            Ok(NotificationDecision::Suppressed) => {
+                tracing::debug!(
+                    ?trigger,
+                    service_id = ?observation.service_id,
+                    "failure notification suppressed by policy"
+                );
+            }
+            Err(error) => {
+                tracing::error!(%error, ?trigger, "failure notification policy failed");
+            }
+        }
+    }
+
+    fn notify_recovery(&self, index: usize) {
+        let service_id = self.services[index].observation.service_id;
+        if let Err(error) = self.notifications.on_recovery(service_id) {
+            tracing::error!(%error, ?service_id, "recovery notification cleanup failed");
+        }
     }
 
     fn publish_state_change_with_context(

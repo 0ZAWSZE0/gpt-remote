@@ -104,6 +104,10 @@ _Avoid_: Status check, heartbeat
 A time-stamped lifecycle, health, or control occurrence recorded by the Service Supervisor for diagnosis.
 _Avoid_: Log line, metric
 
+**Failure Notification**:
+A Supervisor-originated Windows toast for a Managed Service failure transition, suppressed by service and Failure Category for 15 minutes and cleared by recovery to healthy.
+_Avoid_: Alert, log notification
+
 **Force Stop**:
 A confirmed Service Operation that terminates a Managed Service after normal shutdown has failed or timed out.
 _Avoid_: Kill, terminate
