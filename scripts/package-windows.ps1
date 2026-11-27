@@ -18,6 +18,15 @@ if (-not $OutputRoot) { $OutputRoot = Join-Path $repoRoot 'output' }
 $productPath = Join-Path $repoRoot 'packaging\product.json'
 $product = Get-Content -LiteralPath $productPath -Raw | ConvertFrom-Json
 $version = [string]$product.version
+$packageVersion = (Get-Content -LiteralPath (Join-Path $repoRoot 'package.json') -Raw | ConvertFrom-Json).version
+$gatewayVersion = (Get-Content -LiteralPath (Join-Path $repoRoot 'apps\gateway\package.json') -Raw | ConvertFrom-Json).version
+$supervisorVersion = [regex]::Match((Get-Content -LiteralPath (Join-Path $repoRoot 'apps\service-supervisor\Cargo.toml') -Raw), '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+$hostAgentVersion = [regex]::Match((Get-Content -LiteralPath (Join-Path $repoRoot 'apps\host-agent\Cargo.toml') -Raw), '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+$flutterVersionMatch = [regex]::Match((Get-Content -LiteralPath (Join-Path $repoRoot 'apps\operations-app\pubspec.yaml') -Raw), '(?m)^version:\s*([^+:\s]+)')
+$operationsAppVersion = $flutterVersionMatch.Groups[1].Value
+if (@($packageVersion, $gatewayVersion, $supervisorVersion, $hostAgentVersion, $operationsAppVersion) | Where-Object { $_ -ne $version }) {
+  throw "Suite version mismatch. product.json=$version package.json=$packageVersion gateway=$gatewayVersion supervisor=$supervisorVersion host-agent=$hostAgentVersion operations-app=$operationsAppVersion"
+}
 $nodeVersion = [string]$product.node.version
 $nodeSha256 = ([string]$product.node.archiveSha256).ToLowerInvariant()
 $nodeDownloadUrl = [string]$product.node.downloadUrl
@@ -224,6 +233,7 @@ foreach ($required in @($gatewayEntrypoint, $betterSqlitePrebuild, $argon2Prebui
 }
 Copy-Tree -Source $deployRoot -Destination (Join-Path $payloadRoot 'gateway')
 
+Copy-Item -LiteralPath $recoveryBinary -Destination (Join-Path $payloadRoot 'gpt-remote-operations-recovery.exe') -Force
 $recoveryDestination = Join-Path $stageRoot 'gpt-remote-operations-recovery.exe'
 Copy-Item -LiteralPath $recoveryBinary -Destination $recoveryDestination -Force
 Copy-Item -LiteralPath $productPath -Destination (Join-Path $stageRoot 'product.json') -Force
@@ -234,6 +244,16 @@ $activeVersion = [ordered]@{
   protocolMajor = [int]$product.protocolMajor
 }
 $activeVersion | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $stageRoot 'active-version.json') -NoNewline
+
+$supervisorSchemaVersion = 7
+$gatewayMigrationDirectory = Join-Path $repoRoot 'apps\gateway\drizzle'
+# Hash 0000_initial.sql and every later packaged Drizzle migration in order.
+$gatewayMigrations = @(Get-ChildItem -LiteralPath $gatewayMigrationDirectory -Filter '*.sql' -File | Sort-Object Name | ForEach-Object {
+  [ordered]@{
+    tag = $_.BaseName
+    sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+  }
+})
 
 $artifacts = @()
 Get-ChildItem -LiteralPath $payloadRoot -Recurse -File | Sort-Object FullName | ForEach-Object {
@@ -254,9 +274,14 @@ $manifest = [ordered]@{
   protocolMajor = [int]$product.protocolMajor
   nodeVersion = $nodeVersion
   nodeArchiveSha256 = $nodeSha256
+  supervisorSchemaVersion = $supervisorSchemaVersion
+  gatewayMigrations = @($gatewayMigrations)
   artifacts = $artifacts
 }
-$manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $payloadRoot 'install-manifest.json') -NoNewline
+$manifestPath = Join-Path $payloadRoot 'install-manifest.json'
+$manifestJson = $manifest | ConvertTo-Json -Depth 6
+$utf8NoBom = New-Object System.Text.UTF8Encoding -ArgumentList $false
+[System.IO.File]::WriteAllText($manifestPath, $manifestJson, $utf8NoBom)
 
 $iscc = Get-InnoCompiler
 New-Item -ItemType Directory -Path $installerRoot -Force | Out-Null

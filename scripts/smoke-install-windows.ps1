@@ -29,7 +29,9 @@ $versionRoot = Join-Path $installRoot "versions\$version"
 $localAppData = Join-Path $testRoot 'localappdata'
 $appData = Join-Path $testRoot 'appdata'
 $tempRoot = Join-Path $testRoot 'temp'
-$runtimeDir = Join-Path $localAppData 'GPT Remote Operations\run'
+$operationalDataRoot = Join-Path $localAppData 'GPT Remote Operations'
+$runtimeDir = Join-Path $operationalDataRoot 'run'
+$uninstallPreserveSentinel = Join-Path $operationalDataRoot 'uninstall-preserve-sentinel.txt'
 $dataDir = Join-Path $testRoot 'data'
 $gatewayDataDir = Join-Path $testRoot 'gateway-data'
 $hostAgentDataDir = Join-Path $testRoot 'host-agent-data'
@@ -556,12 +558,19 @@ try {
   Stop-ExactProcess $supervisorProcess
   Start-Sleep -Milliseconds 500
   $uninstaller = Join-Path $installRoot 'unins000.exe'
-  if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
+  $uninstallerWasPresent = Test-Path -LiteralPath $uninstaller -PathType Leaf
+  $operationalDataPreserved = $false
+  if ($uninstallerWasPresent) {
+    New-Item -ItemType Directory -Path $operationalDataRoot -Force | Out-Null
+    [System.IO.File]::WriteAllText($uninstallPreserveSentinel, 'preserve-local-operations-data', [System.Text.UTF8Encoding]::new($false))
     try {
       $uninstall = Start-Process -FilePath $uninstaller -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -WorkingDirectory $installRoot -WindowStyle Hidden -Wait -PassThru
       if ($uninstall.ExitCode -ne 0) { Write-Warning "Uninstaller cleanup exited $($uninstall.ExitCode)." }
     } catch { Write-Warning "Uninstaller cleanup failed: $($_.Exception.Message)" }
+    $operationalDataPreserved = Test-Path -LiteralPath $uninstallPreserveSentinel -PathType Leaf
+    if (-not $operationalDataPreserved) { Write-Warning 'Default uninstall removed local Operations data.' }
   }
+
   foreach ($taskPath in $taskNames) {
     if (Get-TaskXml -TaskPath $taskPath) {
       try { & (Join-Path $systemRoot 'System32\schtasks.exe') '/Delete' '/TN' $taskPath '/F' 2>$null | Out-Null } catch { Write-Warning "Could not remove task ${taskPath}: $($_.Exception.Message)" }
@@ -577,15 +586,12 @@ try {
       try { Remove-Item -LiteralPath $key -Recurse -Force -ErrorAction Stop } catch { Write-Warning "Could not clean registry key ${key}: $($_.Exception.Message)" }
     }
   }
-  try {
-    $leftover = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($testRoot) }
-    foreach ($leftoverProcess in $leftover) { if ($leftoverProcess.ProcessId -ne $PID) { Stop-Process -Id $leftoverProcess.ProcessId -Force -ErrorAction SilentlyContinue } }
-  } catch {}
   $cleanupEvidence = [ordered]@{
     tasks = @($taskNames | ForEach-Object { [ordered]@{ path = $_; present = [bool](Get-TaskXml -TaskPath $_) } })
     shortcuts = @($shortcutPaths | ForEach-Object { [ordered]@{ path = $_; present = (Test-Path -LiteralPath $_) } })
     registry = @($registryKeys | ForEach-Object { [ordered]@{ path = $_; present = (Test-Path -LiteralPath $_) } })
     installRootPresent = (Test-Path -LiteralPath $installRoot)
+    operationalDataPreserved = $operationalDataPreserved
   }
   if (Test-Path -LiteralPath $artifactDir -PathType Container) {
     $cleanupEvidence | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $artifactDir 'cleanup.json')
@@ -600,5 +606,12 @@ try {
     Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction SilentlyContinue
   }
   foreach ($name in $envNames) { [Environment]::SetEnvironmentVariable($name, $originalEnvironment[$name], 'Process') }
+  $cleanupProblems = @()
+  if ($cleanupEvidence.installRootPresent) { $cleanupProblems += "install root remains: $installRoot" }
+  if (@($cleanupEvidence.tasks | Where-Object { $_.present }).Count -gt 0) { $cleanupProblems += 'login tasks remain' }
+  if (@($cleanupEvidence.shortcuts | Where-Object { $_.present }).Count -gt 0) { $cleanupProblems += 'shortcuts remain' }
+  if (@($cleanupEvidence.registry | Where-Object { $_.present }).Count -gt 0) { $cleanupProblems += 'registry identities remain' }
+  if ($uninstallerWasPresent -and -not $operationalDataPreserved) { $cleanupProblems += 'default uninstall deleted operational data' }
+  if ($success -and $cleanupProblems.Count -gt 0) { throw ('Smoke cleanup left: ' + ($cleanupProblems -join '; ')) }
   if ($success) { Write-Host 'SMOKE_CLEANUP_COMPLETE' }
 }

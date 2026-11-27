@@ -4,12 +4,15 @@ pub mod control;
 pub mod coordinator;
 pub mod definition;
 pub mod descriptor;
+pub mod gateway_migration;
 pub mod health;
 pub mod instance;
 pub mod log_ingest;
 pub mod network_readiness;
 pub mod notifications;
 pub mod observation;
+
+pub mod operations_package;
 pub mod persistence;
 pub mod process;
 pub mod recovery;
