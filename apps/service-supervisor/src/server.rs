@@ -8,6 +8,7 @@ use crate::instance::InstanceGuard;
 use crate::network_readiness::{
     NetworkReadinessError, NetworkReadinessRuntime, PowerShellPreflight,
 };
+use crate::notifications::NotificationDispatcher;
 use crate::observation::ObservationStore;
 use crate::operations_contract::{
     ApiError, AuditOutcome, AuditSeverity, ErrorEnvelope, EventEnvelope, EventSeverity, EventType,
@@ -15,7 +16,7 @@ use crate::operations_contract::{
     OperationAction, PROTOCOL_MAJOR, PROTOCOL_MAJOR_HEADER, PROTOCOL_VERSION, ServiceEventKind,
     ServiceId, ServiceOperationRequest, SessionDescriptor, SessionHandshake, StackChoiceRequest,
 };
-use crate::persistence::{AuditEntryQuery, ServiceEventQuery, StateStore};
+use crate::persistence::{AuditEntryQuery, LogExcerptQuery, ServiceEventQuery, StateStore};
 use crate::runtime::RuntimeTasks;
 use crate::settings::{EffectiveHealthSchedule, HealthSchedule, SettingsRuntime};
 use crate::stack::SubmittedStackOperation;
@@ -82,6 +83,14 @@ struct AuditHistoryQuery {
     operation_id: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LogHistoryQuery {
+    after: Option<u64>,
+    limit: Option<usize>,
+    max_bytes: Option<usize>,
+}
+
 pub async fn run(config: SupervisorConfig) -> Result<()> {
     let _instance = InstanceGuard::acquire(&config.runtime_dir)?;
     let state_store = StateStore::open(&config.data_dir)?;
@@ -125,6 +134,10 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
             operations_app_task,
         )?
     };
+    state_store.mark_interrupted_notifications_unknown(
+        u64::try_from(Utc::now().timestamp_millis().max(0)).unwrap_or_default(),
+    )?;
+    let notification_dispatcher = Arc::new(NotificationDispatcher::production(state_store.clone()));
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
@@ -161,13 +174,15 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
         None => free_loopback_port()?,
     };
     let host_management_token = generate_session_token();
-    let observations = ObservationStore::try_with_state(
+    state_store.register_redaction_secrets([token.as_str(), host_management_token.as_str()]);
+    let observations = ObservationStore::try_with_state_and_notifications(
         vec![
             ServiceDefinition::gateway(&config),
             ServiceDefinition::host_agent(&config, host_management_port, &host_management_token),
             ServiceDefinition::observed_app_server(),
         ],
         state_store.clone(),
+        notification_dispatcher,
     )?;
     observations.load_stack_operations(state_store.stack_operations()?);
     let network_readiness = NetworkReadinessRuntime::new(
@@ -242,6 +257,7 @@ fn router(state: ApiState) -> Router {
         )
         .route("/v1/services/{id}/events", get(get_service_events))
         .route("/v1/services/{id}/audit", get(get_audit_entries))
+        .route("/v1/services/{id}/logs", get(get_service_logs))
         .route("/v1/events", get(events_socket))
         .fallback(not_found)
         .with_state(state.clone())
@@ -652,6 +668,43 @@ async fn get_operation(Path(id): Path<String>, State(state): State<ApiState>) ->
             Some("Refresh the Service Tree and submit a new operation if needed."),
         ),
     }
+}
+
+async fn get_service_logs(
+    Path(id): Path<String>,
+    State(state): State<ApiState>,
+    query: Result<Query<LogHistoryQuery>, QueryRejection>,
+) -> Response {
+    let Some(service_id) = parse_service_id(&id) else {
+        return service_not_found_response();
+    };
+    let Query(query) = match query {
+        Ok(query) => query,
+        Err(_) => return invalid_log_query_response(),
+    };
+    let limit = query.limit.unwrap_or(200);
+    let max_bytes = query.max_bytes.unwrap_or(65_536);
+    if !(1..=1000).contains(&limit) || !(1..=262_144).contains(&max_bytes) {
+        return invalid_log_query_response();
+    }
+    match state.observations.log_excerpts_page(&LogExcerptQuery {
+        service_id,
+        after: query.after.unwrap_or(0),
+        limit,
+        max_bytes,
+    }) {
+        Ok(page) => json_no_store(page),
+        Err(error) => history_failure_response(error),
+    }
+}
+
+fn invalid_log_query_response() -> Response {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        "invalid_operation",
+        "Log query bounds are invalid.",
+        Some("Use limit 1-1000, maxBytes 1-262144, and a non-negative cursor."),
+    )
 }
 
 async fn get_service_events(

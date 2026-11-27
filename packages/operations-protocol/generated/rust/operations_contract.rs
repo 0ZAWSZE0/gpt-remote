@@ -16,6 +16,8 @@ pub const NETWORK_READINESS_CHECK_PATH: &str = "/v1/network-readiness/check";
 pub const NETWORK_READINESS_LATEST_PATH: &str = "/v1/network-readiness/latest";
 pub const SERVICE_EVENTS_PATH_SUFFIX: &str = "/events";
 pub const SERVICE_AUDIT_PATH_SUFFIX: &str = "/audit";
+pub const SERVICE_LOGS_PATH_SUFFIX: &str = "/logs";
+pub const HOST_AGENT_APP_SERVER_LOGS_PATH: &str = "/v1/app-server/logs";
 pub const HOST_AGENT_HEALTH_PATH: &str = "/v1/health";
 pub const HOST_AGENT_APP_SERVER_PATH: &str = "/v1/app-server";
 pub const HOST_AGENT_APP_SERVER_OPERATIONS_PATH: &str = "/v1/app-server/operations";
@@ -279,6 +281,28 @@ pub enum ServiceEventKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LogStream {
+    #[serde(rename = "stdout")]
+    Stdout,
+    #[serde(rename = "stderr")]
+    Stderr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LogGapReason {
+    #[serde(rename = "process-restart")]
+    ProcessRestart,
+    #[serde(rename = "relay-overflow")]
+    RelayOverflow,
+    #[serde(rename = "supervisor-restart")]
+    SupervisorRestart,
+    #[serde(rename = "retention")]
+    Retention,
+    #[serde(rename = "collector-lag")]
+    CollectorLag,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EventSeverity {
     #[serde(rename = "info")]
     Info,
@@ -525,6 +549,62 @@ pub struct ServiceEvent {
     pub operation_id: Option<String>,
     pub client_operation_id: Option<String>,
     pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LogExcerpt {
+    pub sequence: u64,
+    pub service_id: ServiceId,
+    pub stream: LogStream,
+    pub occurred_at: String,
+    pub source_generation: String,
+    pub source_sequence_start: u64,
+    pub source_sequence_end: u64,
+    pub text: String,
+    pub truncated: bool,
+    pub had_invalid_utf8: bool,
+    pub redaction_version: u64,
+    pub gap: bool,
+    pub gap_reason: Option<LogGapReason>,
+    pub dropped_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LogPage {
+    pub items: Vec<LogExcerpt>,
+    pub high_water_sequence: u64,
+    pub oldest_retained_sequence: Option<u64>,
+    pub pruned_through_sequence: u64,
+    pub gap: bool,
+    pub has_more: bool,
+    pub retention_days: u8,
+    pub retention_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostAgentLogChunk {
+    pub sequence: u64,
+    pub generation: String,
+    pub bytes_base64: String,
+    pub occurred_at: String,
+    pub truncated: bool,
+    pub had_invalid_utf8: bool,
+    pub gap: bool,
+    pub gap_reason: Option<LogGapReason>,
+    pub dropped_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostAgentLogPage {
+    pub items: Vec<HostAgentLogChunk>,
+    pub high_water_sequence: u64,
+    pub oldest_retained_sequence: Option<u64>,
+    pub gap: bool,
+    pub dropped_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]

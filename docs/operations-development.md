@@ -99,7 +99,7 @@ Configuration revisions are immutable. Saving a complete revision updates only `
 
 Rollback never happens automatically. The Owner confirms `rollback`, the Supervisor selects Last Known Good as Pending, stops the failed generation gracefully, starts the complete LKG revision, and promotes it only after health succeeds. The operation emits a high-severity Audit Entry.
 
-Supervisor schema migration `3` owns these revision/pointer/attempt tables and the separate hot `app_settings` row. Migration number `2` remains reserved; ticket 09 owns migration `4`. The migration runner applies any missing numbered entry rather than assuming contiguous versions.
+Supervisor schema migrations `1` through `4` remain stable: they own Desired State/recovery, Stack Operations, configuration/settings, and the durable journal. Migration `5` remains reserved for the redacted log stream; migration `6` owns notification suppression. The migration runner applies any missing numbered entry rather than assuming contiguous versions.
 
 ## Global Settings and Network Readiness
 
@@ -130,7 +130,7 @@ The check does not call `configure-firewall.ps1`, create/remove/modify firewall 
 
 ## Desired State, Recovery, and Unmanaged Instances
 
-The Supervisor owns `%LOCALAPPDATA%\GPT Remote Operations\data\supervisor.db`. It opens and migrates this SQLite database before publishing the session descriptor. The database is separate from Gateway data and persists Desired State, recovery-attempt timestamps, the recovery-exhausted marker, stable-health evidence, immutable Service Configuration revisions and pointers, configuration attempts, hot global settings, the global stream sequence, durable Service Events, and durable Audit Entries.
+The Supervisor owns `%LOCALAPPDATA%\GPT Remote Operations\data\supervisor.db`. It opens and migrates this SQLite database before publishing the session descriptor. The database is separate from Gateway data and persists Desired State, recovery-attempt timestamps, the recovery-exhausted marker, stable-health evidence, immutable Service Configuration revisions and pointers, configuration attempts, hot global settings, the global stream sequence, durable Service Events, durable Audit Entries, and Windows notification suppression/delivery state.
 
 `GPT_REMOTE_OPERATIONS_DATA_DIR` overrides the database directory. When `GPT_REMOTE_OPERATIONS_RUNTIME_DIR` is set without a data-directory override, the isolated `<runtime-dir>\data` directory is used for tests.
 
@@ -184,6 +184,29 @@ GET /v1/services/{id}/audit?after=<cursor>&limit=50
 Event filters are `severity`, `failureCategory`, `kind`, and `operationId`. Audit filters are `severity`, `outcome`, `action`, and `operationId`. Page size is limited to 1-200; `nextCursor` is null on the final page. The service detail panel provides event/audit tabs, filters, pagination, and an explicit retention-gap notice.
 
 Messages and structured payload fields are redacted before the SQLite insert and therefore before WebSocket publication. The journal records `redaction_version = 1`. Service Events retain for seven days or 10,000 rows, whichever limit is reached first. Audit Entries retain for 90 days or 20,000 rows. Pruning updates `replay_floor_sequence` in the same transaction.
+
+## Windows Failure Notifications
+
+The Service Supervisor owns the Windows failure-notification policy. It emits at most one candidate when a Managed Service lifecycle enters `failed`, or when health transitions to `unhealthy` after three consecutive failed probes. A combined `failed` plus `unhealthy` update is coalesced, and `unknown`, `stale`, `stopped`, `stop-timed-out`, owner-stop, and Gateway Connectivity changes never trigger a toast.
+
+Suppression is keyed by `(service_id, failure_category)` and lasts 15 minutes. Different services or Failure Categories remain independent. A transition to `healthy` deletes every suppression row for that service. A missing Failure Category uses `unknown_failure`. The suppression reservation is written before dispatch so concurrent transitions cannot duplicate a toast; a pending reservation becomes `delivery_unknown` after Supervisor restart and is not automatically resent.
+
+Migration version `5` owns `service_log_retention`; migration version `6` owns `notification_suppression`. Delivery outcomes are also appended as Service Events, so a missing shortcut, disabled notification setting, WinRT failure, queue saturation, or other worker failure leaves durable evidence without propagating an error into service recovery.
+
+The stable toast identity is `GPTRemote.Operations` (`TOAST_APP_USER_MODEL_ID`). The per-user installer must create the Start Menu shortcut with `System.AppUserModel.ID` set to that value and register the matching current-user `Software\Classes\AppUserModelId` display identity. The production Supervisor never creates or removes that identity. Toast delivery runs on a dedicated bounded OS worker with COM/WinRT initialized on that thread, so it remains available when the Flutter Operations App is closed and cannot block the Supervisor state machine.
+
+Notification policy coverage runs with:
+
+```powershell
+cargo test --manifest-path apps/service-supervisor/Cargo.toml --test notifications
+```
+
+The real Windows smoke uses a unique temporary AUMID, a temporary Start Menu shortcut, and temporary current-user registration keys, then asserts that the toast appears in Windows notification history. It requires an interactive Owner session:
+
+```powershell
+$env:GPT_REMOTE_TOAST_SMOKE_HOLD_SECS = "8"
+cargo test --manifest-path apps/service-supervisor/Cargo.toml --lib notifications::windows_tests::real_windows_toast_smoke_with_temporary_identity -- --ignored --nocapture
+```
 
 ## Session Descriptor
 

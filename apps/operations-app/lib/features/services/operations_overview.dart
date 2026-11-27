@@ -7,6 +7,7 @@ import '../../session/supervisor_observation_client.dart';
 import '../../session/supervisor_operation_client.dart';
 import 'service_configuration_panel.dart';
 import 'service_history_panel.dart';
+import 'service_log_panel.dart';
 import 'service_tree_controller.dart';
 
 typedef ServiceOperationRequest = Future<void> Function(
@@ -137,6 +138,8 @@ final class _OperationsOverviewPageState extends State<OperationsOverviewPage> {
             ),
             loadEvents: _controller.serviceEvents,
             loadAudit: _controller.auditEntries,
+            loadLogs: _controller.logs,
+            logEvents: _controller.logEvents,
           ),
         ),
       ],
@@ -1111,6 +1114,8 @@ final class ServiceOverview extends StatelessWidget {
     this.configurationWorkspace,
     this.loadEvents,
     this.loadAudit,
+    this.loadLogs,
+    this.logEvents,
   });
 
   final ServiceTreeSnapshot snapshot;
@@ -1120,6 +1125,8 @@ final class ServiceOverview extends StatelessWidget {
   final Widget? configurationWorkspace;
   final ServiceEventsLoader? loadEvents;
   final AuditEntriesLoader? loadAudit;
+  final ServiceLogsLoader? loadLogs;
+  final Stream<LogExcerpt>? logEvents;
 
   @override
   Widget build(BuildContext context) {
@@ -1188,6 +1195,8 @@ final class ServiceOverview extends StatelessWidget {
                     onOperation: onOperation,
                     loadEvents: loadEvents,
                     loadAudit: loadAudit,
+                    loadLogs: loadLogs,
+                    logEvents: logEvents,
                   ),
               if (configurationWorkspace case final workspace?) ...<Widget>[
                 const SizedBox(height: 24),
@@ -1209,6 +1218,8 @@ final class _ServiceNode extends StatelessWidget {
     required this.onOperation,
     required this.loadEvents,
     required this.loadAudit,
+    required this.loadLogs,
+    required this.logEvents,
   });
 
   final ServiceObservation service;
@@ -1217,6 +1228,8 @@ final class _ServiceNode extends StatelessWidget {
   final ServiceOperationRequest? onOperation;
   final ServiceEventsLoader? loadEvents;
   final AuditEntriesLoader? loadAudit;
+  final ServiceLogsLoader? loadLogs;
+  final Stream<LogExcerpt>? logEvents;
 
   @override
   Widget build(BuildContext context) {
@@ -1240,6 +1253,8 @@ final class _ServiceNode extends StatelessWidget {
             onOperation: onOperation,
             loadEvents: loadEvents,
             loadAudit: loadAudit,
+            loadLogs: loadLogs,
+            logEvents: logEvents,
           ),
           for (final child in children)
             Padding(
@@ -1251,6 +1266,8 @@ final class _ServiceNode extends StatelessWidget {
                 onOperation: onOperation,
                 loadEvents: loadEvents,
                 loadAudit: loadAudit,
+                loadLogs: loadLogs,
+                logEvents: logEvents,
               ),
             ),
         ],
@@ -1267,6 +1284,8 @@ final class _ServiceCard extends StatelessWidget {
     required this.onOperation,
     required this.loadEvents,
     required this.loadAudit,
+    required this.loadLogs,
+    required this.logEvents,
   });
 
   final ServiceObservation service;
@@ -1275,6 +1294,8 @@ final class _ServiceCard extends StatelessWidget {
   final ServiceOperationRequest? onOperation;
   final ServiceEventsLoader? loadEvents;
   final AuditEntriesLoader? loadAudit;
+  final ServiceLogsLoader? loadLogs;
+  final Stream<LogExcerpt>? logEvents;
 
   @override
   Widget build(BuildContext context) {
@@ -1438,6 +1459,15 @@ final class _ServiceCard extends StatelessWidget {
                   serviceId: service.serviceId,
                   loadEvents: loadEvents,
                   loadAudit: loadAudit,
+                ),
+              ],
+              if (loadLogs != null && logEvents != null) ...<Widget>[
+                const SizedBox(height: 12),
+                const Divider(),
+                ServiceLogPanel(
+                  serviceId: service.serviceId,
+                  loadLogs: loadLogs!,
+                  events: logEvents!,
                 ),
               ],
             ],

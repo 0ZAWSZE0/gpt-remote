@@ -22,7 +22,7 @@ app.log.info(
 );
 if (bootstrapToken) {
   app.log.warn(
-    `First-run setup: http://127.0.0.1:${config.port}/setup?token=${encodeURIComponent(bootstrapToken)}`
+    `First-run setup is available at http://127.0.0.1:${config.port}/setup; the token is intentionally not logged.`
   );
 }
 for (const address of lanAddresses) {

@@ -1,23 +1,27 @@
 use crate::config::SupervisorConfig;
 use crate::definition::ServiceDefinition;
 use crate::health::{probe_gateway, probe_host_agent, probe_unmanaged_gateway};
+use crate::log_ingest::{LogCoalescer, RawLineDecoder};
 use crate::observation::ObservationStore;
 use crate::operations_contract::{
     AuditOutcome, AuditSeverity, DesiredState, FailureCategory, GatewayConnectivity,
-    HealthProbeResult, HealthState, InstanceKind, LifecycleState, OperationAction, OperationStatus,
-    ServiceConfigurationState, ServiceId,
+    HealthProbeResult, HealthState, HostAgentLogPage, InstanceKind, LifecycleState, LogGapReason,
+    LogStream, OperationAction, OperationStatus, ServiceConfigurationState, ServiceId,
 };
-use crate::persistence::{RetentionLimits, ServiceConfiguration, StateStore};
-use crate::process::ManagedInstance;
+use crate::persistence::{NewLogExcerpt, RetentionLimits, ServiceConfiguration, StateStore};
+use crate::process::{ManagedInstance, OutputReader};
 use crate::recovery::{RecoveryDecision, RecoveryPolicy};
 use crate::settings::HealthSchedule;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use reqwest::Client;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::{Mutex, OwnedMutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::io::AsyncReadExt;
+use tokio::sync::{Mutex, OwnedMutexGuard, mpsc};
 use tokio::task::JoinHandle;
 use tracing::error;
 
@@ -88,6 +92,122 @@ struct RootProcess {
     generation: u64,
     health_task: Option<JoinHandle<()>>,
     stale_task: Option<JoinHandle<()>>,
+    log_tasks: Vec<JoinHandle<()>>,
+}
+
+struct CollectedLog {
+    service_id: ServiceId,
+    stream: LogStream,
+    generation: String,
+    source_sequence_start: u64,
+    source_sequence_end: u64,
+    bytes: Vec<u8>,
+    truncated: bool,
+    gap: bool,
+    gap_reason: Option<LogGapReason>,
+    dropped_bytes: Option<u64>,
+}
+
+#[derive(Default)]
+struct DroppedLogs {
+    bytes: u64,
+    first_sequence: Option<u64>,
+    last_sequence: u64,
+}
+
+impl DroppedLogs {
+    fn record(&mut self, log: &CollectedLog) {
+        self.first_sequence.get_or_insert(log.source_sequence_start);
+        self.last_sequence = log.source_sequence_end;
+        self.bytes = self.bytes.saturating_add(log.bytes.len() as u64);
+    }
+
+    fn clear(&mut self) {
+        self.bytes = 0;
+        self.first_sequence = None;
+        self.last_sequence = 0;
+    }
+
+    fn gap(
+        &self,
+        service_id: ServiceId,
+        stream: LogStream,
+        generation: &str,
+    ) -> Option<CollectedLog> {
+        let first_sequence = self.first_sequence?;
+        (self.bytes > 0).then(|| CollectedLog {
+            service_id,
+            stream,
+            generation: generation.to_string(),
+            source_sequence_start: first_sequence,
+            source_sequence_end: self.last_sequence,
+            bytes: format!("[log collector lag: {} bytes dropped]", self.bytes).into_bytes(),
+            truncated: false,
+            gap: true,
+            gap_reason: Some(LogGapReason::CollectorLag),
+            dropped_bytes: Some(self.bytes),
+        })
+    }
+}
+
+fn try_queue_log(
+    sender: &mpsc::Sender<CollectedLog>,
+    collected: CollectedLog,
+    dropped: &mut DroppedLogs,
+) -> bool {
+    if dropped.bytes > 0 {
+        let Some(gap) = dropped.gap(
+            collected.service_id,
+            collected.stream,
+            &collected.generation,
+        ) else {
+            dropped.clear();
+            return true;
+        };
+        match sender.try_send(gap) {
+            Ok(()) => dropped.clear(),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                dropped.record(&collected);
+                return true;
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => return false,
+        }
+    }
+    match sender.try_send(collected) {
+        Ok(()) => true,
+        Err(mpsc::error::TrySendError::Full(collected)) => {
+            dropped.record(&collected);
+            true
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn queue_coalesced_log(
+    sender: &mpsc::Sender<CollectedLog>,
+    dropped: &mut DroppedLogs,
+    service_id: ServiceId,
+    stream: LogStream,
+    generation: &str,
+    chunk: crate::log_ingest::CoalescedLog,
+) -> bool {
+    try_queue_log(
+        sender,
+        CollectedLog {
+            service_id,
+            stream,
+            generation: generation.to_string(),
+            source_sequence_start: chunk.source_sequence_start,
+            source_sequence_end: chunk.source_sequence_end,
+            bytes: chunk.bytes,
+            truncated: chunk.truncated,
+            gap: false,
+            gap_reason: None,
+            dropped_bytes: None,
+        },
+        dropped,
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -1118,11 +1238,12 @@ impl RootServiceRuntime {
             anyhow::bail!("the service already has a Managed Instance");
         }
         process.abort_tasks();
+        process.abort_log_tasks();
         let generation = self
             .inner
             .observations
             .begin_start(self.inner.definition.service_id);
-        let instance = match ManagedInstance::spawn(&effective_definition) {
+        let mut instance = match ManagedInstance::spawn(&effective_definition) {
             Ok(instance) => instance,
             Err(error) => {
                 let message = format!(
@@ -1159,11 +1280,61 @@ impl RootServiceRuntime {
 
         let (health_task, stale_task) =
             self.spawn_health_tasks(&effective_definition, generation, &identity.instance_id);
+        let log_tasks = self.spawn_log_tasks(instance.take_output_readers(), &identity.instance_id);
         process.instance = Some(instance);
+        process.log_tasks = log_tasks;
         process.generation = generation;
         process.health_task = Some(health_task);
         process.stale_task = Some(stale_task);
         Ok(generation)
+    }
+
+    fn spawn_log_tasks(
+        &self,
+        readers: (Option<OutputReader>, Option<OutputReader>),
+        generation: &str,
+    ) -> Vec<JoinHandle<()>> {
+        let (sender, receiver) = mpsc::channel::<CollectedLog>(128);
+        let observations = self.inner.observations.clone();
+        let writer = tokio::spawn(async move {
+            let mut receiver = receiver;
+            while let Some(line) = receiver.recv().await {
+                observations.append_log_excerpt(NewLogExcerpt::from_bytes(
+                    line.service_id,
+                    line.stream,
+                    &line.generation,
+                    line.source_sequence_start,
+                    line.source_sequence_end,
+                    line.bytes,
+                    now_ms(),
+                    line.truncated,
+                    line.gap,
+                    line.gap_reason,
+                    line.dropped_bytes,
+                ));
+                tokio::task::yield_now().await;
+            }
+        });
+        let mut tasks = vec![writer];
+        if let Some(stdout) = readers.0 {
+            tasks.push(spawn_log_reader(
+                stdout,
+                self.inner.definition.service_id,
+                LogStream::Stdout,
+                generation.to_string(),
+                sender.clone(),
+            ));
+        }
+        if let Some(stderr) = readers.1 {
+            tasks.push(spawn_log_reader(
+                stderr,
+                self.inner.definition.service_id,
+                LogStream::Stderr,
+                generation.to_string(),
+                sender,
+            ));
+        }
+        tasks
     }
 
     fn spawn_health_tasks(
@@ -1189,6 +1360,7 @@ impl RootServiceRuntime {
         let health_task = tokio::spawn(async move {
             tokio::time::sleep(health.startup_interval).await;
             let mut healthy_since = None;
+            let mut host_log_after = 0_u64;
             loop {
                 if service_id == ServiceId::Gateway {
                     let report = probe_gateway(&client, &health, &expected_instance_id).await;
@@ -1226,6 +1398,15 @@ impl RootServiceRuntime {
                             category,
                             "Codex app-server cannot be observed without valid Host Agent health evidence.",
                         );
+                    }
+                    if report.result == HealthProbeResult::Healthy {
+                        poll_host_agent_app_server_logs(
+                            &client,
+                            management,
+                            &health_store,
+                            &mut host_log_after,
+                        )
+                        .await;
                     }
                 }
 
@@ -1626,6 +1807,107 @@ impl RootProcess {
             task.abort();
         }
     }
+
+    fn abort_log_tasks(&mut self) {
+        for task in self.log_tasks.drain(..) {
+            task.abort();
+        }
+    }
+}
+
+fn spawn_log_reader(
+    mut reader: OutputReader,
+    service_id: ServiceId,
+    stream: LogStream,
+    generation: String,
+    sender: mpsc::Sender<CollectedLog>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut decoder = RawLineDecoder::new();
+        let mut coalescer = LogCoalescer::new();
+        let mut source_sequence = 0_u64;
+        let mut dropped = DroppedLogs::default();
+        let mut buffer = vec![0_u8; 16 * 1024];
+        let mut flush_tick = tokio::time::interval(Duration::from_millis(25));
+        flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                read = reader.read(&mut buffer) => match read {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        for line in decoder.push(&buffer[..count]) {
+                            source_sequence = source_sequence.saturating_add(1);
+                            if let Some(chunk) = coalescer.push(source_sequence, line)
+                                && !queue_coalesced_log(
+                                    &sender,
+                                    &mut dropped,
+                                    service_id,
+                                    stream,
+                                    &generation,
+                                    chunk,
+                                )
+                            {
+                                return;
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, ?service_id, ?stream, "log pipe read failed");
+                        break;
+                    }
+                },
+                _ = flush_tick.tick() => {
+                    if coalescer.idle_flush_due(Instant::now())
+                        && let Some(chunk) = coalescer.take()
+                        && !queue_coalesced_log(
+                            &sender,
+                            &mut dropped,
+                            service_id,
+                            stream,
+                            &generation,
+                            chunk,
+                        )
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+
+        if let Some(line) = decoder.finish() {
+            source_sequence = source_sequence.saturating_add(1);
+            if let Some(chunk) = coalescer.push(source_sequence, line)
+                && !queue_coalesced_log(
+                    &sender,
+                    &mut dropped,
+                    service_id,
+                    stream,
+                    &generation,
+                    chunk,
+                )
+            {
+                return;
+            }
+        }
+        if let Some(chunk) = coalescer.take()
+            && !queue_coalesced_log(
+                &sender,
+                &mut dropped,
+                service_id,
+                stream,
+                &generation,
+                chunk,
+            )
+        {
+            return;
+        }
+        if let Some(gap) = dropped.gap(service_id, stream, &generation) {
+            if sender.send(gap).await.is_err() {
+                return;
+            }
+            dropped.clear();
+        }
+    })
 }
 
 impl Drop for RuntimeTasks {
@@ -1633,6 +1915,87 @@ impl Drop for RuntimeTasks {
         for handle in &self.handles {
             handle.abort();
         }
+    }
+}
+
+async fn poll_host_agent_app_server_logs(
+    client: &Client,
+    management: &crate::definition::ManagementEndpointSpec,
+    observations: &ObservationStore,
+    cursor: &mut u64,
+) {
+    let url = format!(
+        "{}/logs?after={cursor}&limit=200",
+        management.app_server_url
+    );
+    let response = match client
+        .get(url)
+        .bearer_auth(&management.token)
+        .header(
+            crate::operations_contract::PROTOCOL_MAJOR_HEADER,
+            crate::operations_contract::PROTOCOL_MAJOR.to_string(),
+        )
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(_) => return,
+    };
+    if !response.status().is_success() {
+        return;
+    }
+    let page = match response.json::<HostAgentLogPage>().await {
+        Ok(page) => page,
+        Err(_) => return,
+    };
+    let high_water_sequence = page.high_water_sequence;
+    let had_items = !page.items.is_empty();
+    if page.gap {
+        let gap_end = page
+            .oldest_retained_sequence
+            .map(|sequence| sequence.saturating_sub(1))
+            .unwrap_or(high_water_sequence);
+        let gap_start = cursor.saturating_add(1).min(gap_end);
+        observations.append_log_excerpt(NewLogExcerpt::from_bytes(
+            ServiceId::CodexAppServer,
+            LogStream::Stderr,
+            "relay-generation-gap",
+            gap_start,
+            gap_end,
+            format!("[log relay gap: {} bytes dropped]", page.dropped_bytes).into_bytes(),
+            now_ms(),
+            false,
+            true,
+            Some(LogGapReason::RelayOverflow),
+            Some(page.dropped_bytes),
+        ));
+    }
+    for chunk in page.items {
+        let occurred_at_ms = chrono::DateTime::parse_from_rfc3339(&chunk.occurred_at)
+            .ok()
+            .and_then(|timestamp| u64::try_from(timestamp.timestamp_millis()).ok())
+            .unwrap_or_else(now_ms);
+        let Ok(bytes) = STANDARD.decode(chunk.bytes_base64.as_bytes()) else {
+            *cursor = (*cursor).max(chunk.sequence);
+            continue;
+        };
+        observations.append_log_excerpt(NewLogExcerpt::from_bytes(
+            ServiceId::CodexAppServer,
+            LogStream::Stderr,
+            &chunk.generation,
+            chunk.sequence,
+            chunk.sequence,
+            bytes,
+            occurred_at_ms,
+            chunk.truncated,
+            chunk.gap,
+            chunk.gap_reason,
+            chunk.dropped_bytes,
+        ));
+        *cursor = (*cursor).max(chunk.sequence);
+    }
+    if !had_items && high_water_sequence > *cursor {
+        *cursor = high_water_sequence;
     }
 }
 
@@ -1716,4 +2079,55 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
         .as_millis()
         .min(u64::MAX as u128) as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn collected(sequence: u64, bytes: &[u8]) -> CollectedLog {
+        CollectedLog {
+            service_id: ServiceId::Gateway,
+            stream: LogStream::Stdout,
+            generation: "generation-1".to_string(),
+            source_sequence_start: sequence,
+            source_sequence_end: sequence,
+            bytes: bytes.to_vec(),
+            truncated: false,
+            gap: false,
+            gap_reason: None,
+            dropped_bytes: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn collector_lag_gap_survives_a_full_bounded_channel() {
+        let (sender, mut receiver) = mpsc::channel(1);
+        let mut dropped = DroppedLogs::default();
+
+        assert!(try_queue_log(&sender, collected(1, b"one"), &mut dropped));
+        assert!(try_queue_log(&sender, collected(2, b"two"), &mut dropped));
+        assert_eq!(
+            receiver
+                .recv()
+                .await
+                .expect("first line")
+                .source_sequence_start,
+            1
+        );
+
+        assert!(try_queue_log(&sender, collected(3, b"three"), &mut dropped));
+        let gap = receiver.recv().await.expect("collector gap");
+        assert!(gap.gap);
+        assert_eq!(gap.gap_reason, Some(LogGapReason::CollectorLag));
+        assert_eq!(gap.source_sequence_start, 2);
+        assert_eq!(gap.source_sequence_end, 2);
+        assert_eq!(gap.dropped_bytes, Some(3));
+
+        assert!(try_queue_log(&sender, collected(4, b"four"), &mut dropped));
+        let next_gap = receiver.recv().await.expect("next collector gap");
+        assert!(next_gap.gap);
+        assert_eq!(next_gap.source_sequence_start, 3);
+        assert_eq!(next_gap.dropped_bytes, Some(5));
+    }
 }

@@ -480,6 +480,57 @@ test("contract exposes read-only Network Readiness results and remediation", () 
     "privilege",
     "checks",
   ]);
+});
+
+test("contract exposes bounded redacted log excerpts with reconnect metadata", () => {
+  const openapi = readJson("openapi.json");
+  const schemas = openapi.components.schemas;
+  const logs = openapi.paths["/v1/services/{id}/logs"].get;
+
+  assert.deepEqual(logs.security, [{ bearerAuth: [] }]);
+  assert.equal(
+    logs.responses["200"].content["application/json"].schema.$ref,
+    "#/components/schemas/LogPage"
+  );
+  assert.deepEqual(schemas.LogStream.enum, ["stdout", "stderr"]);
+  assert.deepEqual(schemas.LogGapReason.enum, [
+    "process-restart",
+    "relay-overflow",
+    "supervisor-restart",
+    "retention",
+    "collector-lag",
+  ]);
+  assert.deepEqual(schemas.LogExcerpt.required, [
+    "sequence",
+    "serviceId",
+    "stream",
+    "occurredAt",
+    "sourceGeneration",
+    "sourceSequenceStart",
+    "sourceSequenceEnd",
+    "text",
+    "truncated",
+    "hadInvalidUtf8",
+    "redactionVersion",
+    "gap",
+    "gapReason",
+    "droppedBytes",
+  ]);
+  assert.deepEqual(schemas.LogPage.required, [
+    "items",
+    "highWaterSequence",
+    "oldestRetainedSequence",
+    "prunedThroughSequence",
+    "gap",
+    "hasMore",
+    "retentionDays",
+    "retentionBytes",
+  ]);
+  const websocket = readJson("websocket.schema.json");
+  assert.equal(
+    websocket.properties.payload["x-contract-schemas"]["log.excerpt"],
+    "LogExcerpt"
+  );
 
   const rust = readText("generated/rust/operations_contract.rs");
   const dart = readText("dart/lib/operations_protocol.dart");
@@ -488,5 +539,7 @@ test("contract exposes read-only Network Readiness results and remediation", () 
     assert.match(source, /NetworkReadinessReport/);
     assert.match(source, /NetworkReadinessState/);
     assert.match(source, /NetworkReadinessAction/);
+    assert.match(source, /LogExcerpt/);
+    assert.match(source, /LogPage/);
   }
 });

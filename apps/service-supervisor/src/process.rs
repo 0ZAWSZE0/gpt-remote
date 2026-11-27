@@ -24,18 +24,20 @@ pub struct ManagedInstance {
     process: OwnedHandle,
     _job: OwnedHandle,
     control_pipe: OwnedHandle,
+    stdout: Option<OwnedHandle>,
+    stderr: Option<OwnedHandle>,
     identity: ProcessIdentity,
 }
+
+pub type OutputReader = Box<dyn tokio::io::AsyncRead + Unpin + Send>;
 
 #[cfg(windows)]
 impl ManagedInstance {
     pub fn spawn(definition: &ServiceDefinition) -> Result<Self> {
-        use std::ffi::{OsStr, c_void};
+        use std::ffi::c_void;
         use std::mem::{size_of, zeroed};
-        use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
         use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
-        use windows_sys::Win32::Storage::FileSystem::CreateFileW;
         use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, IsProcessInJob};
         use windows_sys::Win32::System::Pipes::CreatePipe;
         use windows_sys::Win32::System::Threading::{
@@ -65,22 +67,10 @@ impl ManagedInstance {
                 .context("restrict control pipe inheritance");
         }
 
-        let nul_path: Vec<u16> = OsStr::new("NUL").encode_wide().chain(Some(0)).collect();
-        let null_output = unsafe {
-            CreateFileW(
-                nul_path.as_ptr(),
-                0x4000_0000,
-                0x0000_0003,
-                &inheritable,
-                3,
-                0x0000_0080,
-                std::ptr::null_mut(),
-            )
-        };
-        if null_output.is_null() {
-            return Err(std::io::Error::last_os_error()).context("open NUL for Managed Instance");
-        }
-        let null_output = OwnedHandle::new(null_output);
+        let (stdout_read, stdout_write) =
+            create_output_pipe(&inheritable).context("create Managed Instance stdout pipe")?;
+        let (stderr_read, stderr_write) =
+            create_output_pipe(&inheritable).context("create Managed Instance stderr pipe")?;
 
         let mut command_line = build_command_line(definition)?;
         let environment = build_environment_block(definition, &instance_id)?;
@@ -88,8 +78,8 @@ impl ManagedInstance {
         startup.cb = size_of::<STARTUPINFOW>() as u32;
         startup.dwFlags = STARTF_USESTDHANDLES;
         startup.hStdInput = control_read.raw();
-        startup.hStdOutput = null_output.raw();
-        startup.hStdError = null_output.raw();
+        startup.hStdOutput = stdout_write.raw();
+        startup.hStdError = stderr_write.raw();
         let mut process_information: PROCESS_INFORMATION = unsafe { zeroed() };
         let created = unsafe {
             CreateProcessW(
@@ -111,6 +101,9 @@ impl ManagedInstance {
 
         let process = OwnedHandle::new(process_information.hProcess);
         let thread = OwnedHandle::new(process_information.hThread);
+        drop(control_read);
+        drop(stdout_write);
+        drop(stderr_write);
         let assigned = unsafe { AssignProcessToJobObject(job.raw(), process.raw()) };
         if assigned == 0 {
             unsafe { TerminateProcess(process.raw(), 1) };
@@ -144,12 +137,20 @@ impl ManagedInstance {
             process,
             _job: job,
             control_pipe: control_write,
+            stdout: Some(stdout_read),
+            stderr: Some(stderr_read),
             identity,
         })
     }
 
     pub fn identity(&self) -> &ProcessIdentity {
         &self.identity
+    }
+
+    pub fn take_output_readers(&mut self) -> (Option<OutputReader>, Option<OutputReader>) {
+        let stdout = self.stdout.take().map(OwnedHandle::into_async_reader);
+        let stderr = self.stderr.take().map(OwnedHandle::into_async_reader);
+        (stdout, stderr)
     }
 
     pub fn request_shutdown(&mut self) -> Result<()> {
@@ -232,6 +233,26 @@ impl ManagedInstance {
     }
 }
 
+#[cfg(windows)]
+fn create_output_pipe(
+    inheritable: &windows_sys::Win32::Security::SECURITY_ATTRIBUTES,
+) -> Result<(OwnedHandle, OwnedHandle)> {
+    use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
+    use windows_sys::Win32::System::Pipes::CreatePipe;
+
+    let mut read: HANDLE = std::ptr::null_mut();
+    let mut write: HANDLE = std::ptr::null_mut();
+    if unsafe { CreatePipe(&mut read, &mut write, inheritable, 0) } == 0 {
+        return Err(std::io::Error::last_os_error()).context("create output pipe");
+    }
+    let read = OwnedHandle::new(read);
+    let write = OwnedHandle::new(write);
+    if unsafe { SetHandleInformation(read.raw(), HANDLE_FLAG_INHERIT, 0) } == 0 {
+        return Err(std::io::Error::last_os_error())
+            .context("restrict output read pipe inheritance");
+    }
+    Ok((read, write))
+}
 #[cfg(windows)]
 fn create_job() -> Result<windows_sys::Win32::Foundation::HANDLE> {
     use std::ffi::c_void;
@@ -416,6 +437,19 @@ impl OwnedHandle {
     fn raw(&self) -> windows_sys::Win32::Foundation::HANDLE {
         self.0 as windows_sys::Win32::Foundation::HANDLE
     }
+
+    fn into_async_reader(self) -> OutputReader {
+        use std::os::windows::io::{FromRawHandle, RawHandle};
+        let raw = self.into_raw() as RawHandle;
+        let file = unsafe { std::fs::File::from_raw_handle(raw) };
+        Box::new(tokio::fs::File::from_std(file))
+    }
+
+    fn into_raw(self) -> usize {
+        let raw = self.0;
+        std::mem::forget(self);
+        raw
+    }
 }
 
 #[cfg(windows)]
@@ -443,7 +477,9 @@ impl ManagedInstance {
         command
             .env("GPT_REMOTE_SUPERVISED", "1")
             .env("GPT_REMOTE_INSTANCE_ID", &instance_id)
-            .stdin(Stdio::piped());
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         let child = command.spawn().context("create Managed Instance process")?;
         let identity = ProcessIdentity {
             instance_id,
@@ -457,6 +493,19 @@ impl ManagedInstance {
 
     pub fn identity(&self) -> &ProcessIdentity {
         &self.identity
+    }
+
+    pub fn take_output_readers(&mut self) -> (Option<OutputReader>, Option<OutputReader>) {
+        (
+            self.child
+                .stdout
+                .take()
+                .map(|reader| Box::new(reader) as OutputReader),
+            self.child
+                .stderr
+                .take()
+                .map(|reader| Box::new(reader) as OutputReader),
+        )
     }
 
     pub fn request_shutdown(&mut self) -> Result<()> {

@@ -44,7 +44,8 @@
         "operation": "ServiceOperation",
         "service.event": "ServiceEvent",
         "network.readiness": "NetworkReadinessReport",
-        "audit.entry": "AuditEntry"
+        "audit.entry": "AuditEntry",
+        "log.excerpt": "LogExcerpt"
       },
       "description": "Payload matching the OpenAPI schema named by type. Snapshot is always the first application envelope after connection."
     }

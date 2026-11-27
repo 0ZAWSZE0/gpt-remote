@@ -180,6 +180,23 @@ final class _ControlledObservationClient
   }
 
   @override
+  Future<LogPage> logs({
+    required ServiceId serviceId,
+    required int after,
+    required int limit,
+    required int maxBytes,
+  }) async => LogPage(
+    items: const <LogExcerpt>[],
+    highWaterSequence: 0,
+    oldestRetainedSequence: null,
+    prunedThroughSequence: 0,
+    gap: false,
+    hasMore: false,
+    retentionDays: 7,
+    retentionBytes: 2 * 1024 * 1024,
+  );
+
+  @override
   Stream<EventEnvelope> events({int? after}) {
     requestedAfter.add(after);
     final controller = StreamController<EventEnvelope>();

@@ -37,6 +37,8 @@ const enumNames = [
   "AuditOutcome",
   "EventType",
   "ServiceEventKind",
+  "LogStream",
+  "LogGapReason",
   "EventSeverity",
   "HealthProbeResult",
   "SettingEffectStatus",
@@ -111,6 +113,8 @@ pub const NETWORK_READINESS_CHECK_PATH: &str = "/v1/network-readiness/check";
 pub const NETWORK_READINESS_LATEST_PATH: &str = "/v1/network-readiness/latest";
 pub const SERVICE_EVENTS_PATH_SUFFIX: &str = "/events";
 pub const SERVICE_AUDIT_PATH_SUFFIX: &str = "/audit";
+pub const SERVICE_LOGS_PATH_SUFFIX: &str = "/logs";
+pub const HOST_AGENT_APP_SERVER_LOGS_PATH: &str = "/v1/app-server/logs";
 pub const HOST_AGENT_HEALTH_PATH: &str = "/v1/health";
 pub const HOST_AGENT_APP_SERVER_PATH: &str = "/v1/app-server";
 pub const HOST_AGENT_APP_SERVER_OPERATIONS_PATH: &str = "/v1/app-server/operations";
@@ -247,6 +251,62 @@ pub struct ServiceEvent {
     pub operation_id: Option<String>,
     pub client_operation_id: Option<String>,
     pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LogExcerpt {
+    pub sequence: u64,
+    pub service_id: ServiceId,
+    pub stream: LogStream,
+    pub occurred_at: String,
+    pub source_generation: String,
+    pub source_sequence_start: u64,
+    pub source_sequence_end: u64,
+    pub text: String,
+    pub truncated: bool,
+    pub had_invalid_utf8: bool,
+    pub redaction_version: u64,
+    pub gap: bool,
+    pub gap_reason: Option<LogGapReason>,
+    pub dropped_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LogPage {
+    pub items: Vec<LogExcerpt>,
+    pub high_water_sequence: u64,
+    pub oldest_retained_sequence: Option<u64>,
+    pub pruned_through_sequence: u64,
+    pub gap: bool,
+    pub has_more: bool,
+    pub retention_days: u8,
+    pub retention_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostAgentLogChunk {
+    pub sequence: u64,
+    pub generation: String,
+    pub bytes_base64: String,
+    pub occurred_at: String,
+    pub truncated: bool,
+    pub had_invalid_utf8: bool,
+    pub gap: bool,
+    pub gap_reason: Option<LogGapReason>,
+    pub dropped_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostAgentLogPage {
+    pub items: Vec<HostAgentLogChunk>,
+    pub high_water_sequence: u64,
+    pub oldest_retained_sequence: Option<u64>,
+    pub gap: bool,
+    pub dropped_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -529,6 +589,8 @@ const String operationsNetworkReadinessCheckPath = '/v1/network-readiness/check'
 const String operationsNetworkReadinessLatestPath = '/v1/network-readiness/latest';
 const String operationsServiceEventsPathSuffix = '/events';
 const String operationsServiceAuditPathSuffix = '/audit';
+const String operationsServiceLogsPathSuffix = '/logs';
+const String hostAgentAppServerLogsPath = '/v1/app-server/logs';
 const String hostAgentHealthPath = '/v1/health';
 const String hostAgentAppServerPath = '/v1/app-server';
 const String hostAgentServiceIdentity = 'gpt-remote-host-agent';
@@ -1069,6 +1131,222 @@ class ServiceEvent {
     'operationId': operationId,
     'clientOperationId': clientOperationId,
     'message': message,
+  };
+}
+
+class LogExcerpt {
+  const LogExcerpt({
+    required this.sequence,
+    required this.serviceId,
+    required this.stream,
+    required this.occurredAt,
+    required this.sourceGeneration,
+    required this.sourceSequenceStart,
+    required this.sourceSequenceEnd,
+    required this.text,
+    required this.truncated,
+    required this.hadInvalidUtf8,
+    required this.redactionVersion,
+    required this.gap,
+    required this.gapReason,
+    required this.droppedBytes,
+  });
+
+  factory LogExcerpt.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'sequence', 'serviceId', 'stream', 'occurredAt', 'sourceGeneration',
+      'sourceSequenceStart', 'sourceSequenceEnd', 'text', 'truncated',
+      'hadInvalidUtf8', 'redactionVersion', 'gap', 'gapReason', 'droppedBytes',
+    });
+    return LogExcerpt(
+      sequence: _requiredInt(json, 'sequence'),
+      serviceId: ServiceId.fromJson(_requiredValue(json, 'serviceId')),
+      stream: LogStream.fromJson(_requiredValue(json, 'stream')),
+      occurredAt: _requiredString(json, 'occurredAt'),
+      sourceGeneration: _requiredString(json, 'sourceGeneration'),
+      sourceSequenceStart: _requiredInt(json, 'sourceSequenceStart'),
+      sourceSequenceEnd: _requiredInt(json, 'sourceSequenceEnd'),
+      text: _requiredString(json, 'text'),
+      truncated: _requiredBool(json, 'truncated'),
+      hadInvalidUtf8: _requiredBool(json, 'hadInvalidUtf8'),
+      redactionVersion: _requiredInt(json, 'redactionVersion'),
+      gap: _requiredBool(json, 'gap'),
+      gapReason: _nullableValue(json, 'gapReason', LogGapReason.fromJson),
+      droppedBytes: _nullableInt(json, 'droppedBytes'),
+    );
+  }
+
+  final int sequence;
+  final ServiceId serviceId;
+  final LogStream stream;
+  final String occurredAt;
+  final String sourceGeneration;
+  final int sourceSequenceStart;
+  final int sourceSequenceEnd;
+  final String text;
+  final bool truncated;
+  final bool hadInvalidUtf8;
+  final int redactionVersion;
+  final bool gap;
+  final LogGapReason? gapReason;
+  final int? droppedBytes;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'sequence': sequence,
+    'serviceId': serviceId.wireValue,
+    'stream': stream.wireValue,
+    'occurredAt': occurredAt,
+    'sourceGeneration': sourceGeneration,
+    'sourceSequenceStart': sourceSequenceStart,
+    'sourceSequenceEnd': sourceSequenceEnd,
+    'text': text,
+    'truncated': truncated,
+    'hadInvalidUtf8': hadInvalidUtf8,
+    'redactionVersion': redactionVersion,
+    'gap': gap,
+    'gapReason': gapReason?.wireValue,
+    'droppedBytes': droppedBytes,
+  };
+}
+
+class LogPage {
+  const LogPage({
+    required this.items,
+    required this.highWaterSequence,
+    required this.oldestRetainedSequence,
+    required this.prunedThroughSequence,
+    required this.gap,
+    required this.hasMore,
+    required this.retentionDays,
+    required this.retentionBytes,
+  });
+
+  factory LogPage.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'items', 'highWaterSequence', 'oldestRetainedSequence',
+      'prunedThroughSequence', 'gap', 'hasMore', 'retentionDays', 'retentionBytes',
+    });
+    return LogPage(
+      items: _requiredObjectList(json, 'items', LogExcerpt.fromJson),
+      highWaterSequence: _requiredInt(json, 'highWaterSequence'),
+      oldestRetainedSequence: _nullableInt(json, 'oldestRetainedSequence'),
+      prunedThroughSequence: _requiredInt(json, 'prunedThroughSequence'),
+      gap: _requiredBool(json, 'gap'),
+      hasMore: _requiredBool(json, 'hasMore'),
+      retentionDays: _requiredInt(json, 'retentionDays'),
+      retentionBytes: _requiredInt(json, 'retentionBytes'),
+    );
+  }
+
+  final List<LogExcerpt> items;
+  final int highWaterSequence;
+  final int? oldestRetainedSequence;
+  final int prunedThroughSequence;
+  final bool gap;
+  final bool hasMore;
+  final int retentionDays;
+  final int retentionBytes;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'items': items.map((LogExcerpt item) => item.toJson()).toList(growable: false),
+    'highWaterSequence': highWaterSequence,
+    'oldestRetainedSequence': oldestRetainedSequence,
+    'prunedThroughSequence': prunedThroughSequence,
+    'gap': gap,
+    'hasMore': hasMore,
+    'retentionDays': retentionDays,
+    'retentionBytes': retentionBytes,
+  };
+}
+
+class HostAgentLogChunk {
+  const HostAgentLogChunk({
+    required this.sequence,
+    required this.generation,
+    required this.bytesBase64,
+    required this.occurredAt,
+    required this.truncated,
+    required this.hadInvalidUtf8,
+    required this.gap,
+    required this.gapReason,
+    required this.droppedBytes,
+  });
+
+  factory HostAgentLogChunk.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'sequence', 'generation', 'bytesBase64', 'occurredAt', 'truncated',
+      'hadInvalidUtf8', 'gap', 'gapReason', 'droppedBytes',
+    });
+    return HostAgentLogChunk(
+      sequence: _requiredInt(json, 'sequence'),
+      generation: _requiredString(json, 'generation'),
+      bytesBase64: _requiredString(json, 'bytesBase64'),
+      occurredAt: _requiredString(json, 'occurredAt'),
+      truncated: _requiredBool(json, 'truncated'),
+      hadInvalidUtf8: _requiredBool(json, 'hadInvalidUtf8'),
+      gap: _requiredBool(json, 'gap'),
+      gapReason: _nullableValue(json, 'gapReason', LogGapReason.fromJson),
+      droppedBytes: _nullableInt(json, 'droppedBytes'),
+    );
+  }
+
+  final int sequence;
+  final String generation;
+  final String bytesBase64;
+  final String occurredAt;
+  final bool truncated;
+  final bool hadInvalidUtf8;
+  final bool gap;
+  final LogGapReason? gapReason;
+  final int? droppedBytes;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'sequence': sequence,
+    'generation': generation,
+    'bytesBase64': bytesBase64,
+    'occurredAt': occurredAt,
+    'truncated': truncated,
+    'hadInvalidUtf8': hadInvalidUtf8,
+    'gap': gap,
+    'gapReason': gapReason?.wireValue,
+    'droppedBytes': droppedBytes,
+  };
+}
+
+class HostAgentLogPage {
+  const HostAgentLogPage({
+    required this.items,
+    required this.highWaterSequence,
+    required this.oldestRetainedSequence,
+    required this.gap,
+    required this.droppedBytes,
+  });
+
+  factory HostAgentLogPage.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'items', 'highWaterSequence', 'oldestRetainedSequence', 'gap', 'droppedBytes',
+    });
+    return HostAgentLogPage(
+      items: _requiredObjectList(json, 'items', HostAgentLogChunk.fromJson),
+      highWaterSequence: _requiredInt(json, 'highWaterSequence'),
+      oldestRetainedSequence: _nullableInt(json, 'oldestRetainedSequence'),
+      gap: _requiredBool(json, 'gap'),
+      droppedBytes: _requiredInt(json, 'droppedBytes'),
+    );
+  }
+
+  final List<HostAgentLogChunk> items;
+  final int highWaterSequence;
+  final int? oldestRetainedSequence;
+  final bool gap;
+  final int droppedBytes;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'items': items.map((HostAgentLogChunk item) => item.toJson()).toList(growable: false),
+    'highWaterSequence': highWaterSequence,
+    'oldestRetainedSequence': oldestRetainedSequence,
+    'gap': gap,
+    'droppedBytes': droppedBytes,
   };
 }
 
