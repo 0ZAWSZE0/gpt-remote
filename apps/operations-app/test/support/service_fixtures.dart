@@ -52,6 +52,7 @@ ServiceObservation testGatewayObservation({
   GatewayConnectivity? gatewayConnectivity,
   InstanceKind? instanceKind = InstanceKind.managed,
   HealthEvidence? healthEvidence,
+  String? currentOperationId,
 }) {
   return ServiceObservation(
     serviceId: serviceId,
@@ -77,7 +78,7 @@ ServiceObservation testGatewayObservation({
         ),
     restartPolicy: const RestartPolicy(automatic: true),
     lastTransitionAt: testStartedAt,
-    currentOperationId: null,
+    currentOperationId: currentOperationId,
   );
 }
 
@@ -203,11 +204,12 @@ final class _ControlledObservationClient
 ServiceOperation testOperation({
   String id = 'operation-1234',
   String clientOperationId = 'client-operation-1234',
-  ServiceId serviceId = ServiceId.gateway,
+  ServiceId? serviceId = ServiceId.gateway,
   OperationAction action = OperationAction.stop,
   OperationStatus status = OperationStatus.running,
   double progress = 0.25,
   String? message = 'Stopping Gateway.',
+  StackOperationView? stack,
 }) {
   return ServiceOperation(
     id: id,
@@ -219,12 +221,79 @@ ServiceOperation testOperation({
     message: message,
     createdAt: testStartedAt,
     updatedAt: testStartedAt,
+    stack: stack,
+  );
+}
+
+StackStep testStackStep({
+  required String stepId,
+  required ServiceId serviceId,
+  StackStepStatus status = StackStepStatus.pending,
+  bool forced = false,
+  String? reasonCode,
+  FailureCategory? failureCategory,
+  String? message,
+}) {
+  return StackStep(
+    stepId: stepId,
+    serviceId: serviceId,
+    status: status,
+    forced: forced,
+    reasonCode: reasonCode,
+    failureCategory: failureCategory,
+    message: message,
+    startedAt: status == StackStepStatus.pending ? null : testStartedAt,
+    finishedAt:
+        status == StackStepStatus.pending || status == StackStepStatus.running
+        ? null
+        : testStartedAt,
+  );
+}
+
+ServiceOperation testStackOperation({
+  String id = 'stack-operation-1234',
+  String clientOperationId = 'client-stack-operation-1234',
+  OperationAction action = OperationAction.stopAll,
+  OperationStatus status = OperationStatus.running,
+  double progress = 0.5,
+  String? message = 'Stopping the complete service stack.',
+  List<StackStep>? steps,
+  String? currentStepId,
+  StackChoicePrompt? choice,
+}) {
+  return testOperation(
+    id: id,
+    clientOperationId: clientOperationId,
+    serviceId: null,
+    action: action,
+    status: status,
+    progress: progress,
+    message: message,
+    stack: StackOperationView(
+      steps:
+          steps ??
+          <StackStep>[
+            testStackStep(
+              stepId: 'host-agent-stop',
+              serviceId: ServiceId.hostAgent,
+            ),
+            testStackStep(
+              stepId: 'codex-app-server-stop',
+              serviceId: ServiceId.codexAppServer,
+            ),
+            testStackStep(stepId: 'gateway-stop', serviceId: ServiceId.gateway),
+          ],
+      currentStepId: currentStepId,
+      choice: choice,
+    ),
   );
 }
 
 final class OperationClientDriver implements SupervisorOperationClient {
   OperationClientDriver({
     required this.onSubmit,
+    this.onSubmitStack,
+    this.onChoose,
     this.onGetOperation,
     this.onServiceEvents,
     this.onAuditEntries,
@@ -237,6 +306,18 @@ final class OperationClientDriver implements SupervisorOperationClient {
     String? confirmation,
   })
   onSubmit;
+  final Future<ServiceOperation> Function({
+    required OperationAction action,
+    required String clientOperationId,
+    String? confirmation,
+  })?
+  onSubmitStack;
+  final Future<ServiceOperation> Function({
+    required String operationId,
+    required StackChoice choice,
+    required String confirmation,
+  })?
+  onChoose;
   final Future<ServiceOperation> Function(String operationId)? onGetOperation;
   final Future<ServiceEventPage> Function({
     required ServiceId serviceId,
@@ -261,6 +342,8 @@ final class OperationClientDriver implements SupervisorOperationClient {
 
   final List<String> submittedClientOperationIds = <String>[];
   final List<OperationAction> submittedActions = <OperationAction>[];
+  final List<OperationAction> submittedStackActions = <OperationAction>[];
+  final List<StackChoice> chosenStackChoices = <StackChoice>[];
 
   SupervisorOperationClientFactory get factory =>
       (ConnectedSupervisorSession session) => this;
@@ -278,6 +361,43 @@ final class OperationClientDriver implements SupervisorOperationClient {
       serviceId: serviceId,
       action: action,
       clientOperationId: clientOperationId,
+      confirmation: confirmation,
+    );
+  }
+
+  @override
+  Future<ServiceOperation> submitStack({
+    required OperationAction action,
+    required String clientOperationId,
+    String? confirmation,
+  }) {
+    submittedClientOperationIds.add(clientOperationId);
+    submittedStackActions.add(action);
+    final submitter = onSubmitStack;
+    if (submitter == null) {
+      throw StateError('Stack Operation submission was not configured.');
+    }
+    return submitter(
+      action: action,
+      clientOperationId: clientOperationId,
+      confirmation: confirmation,
+    );
+  }
+
+  @override
+  Future<ServiceOperation> choose({
+    required String operationId,
+    required StackChoice choice,
+    required String confirmation,
+  }) {
+    chosenStackChoices.add(choice);
+    final chooser = onChoose;
+    if (chooser == null) {
+      throw StateError('Stack Operation choice was not configured.');
+    }
+    return chooser(
+      operationId: operationId,
+      choice: choice,
       confirmation: confirmation,
     );
   }

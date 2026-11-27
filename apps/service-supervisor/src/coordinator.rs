@@ -8,6 +8,7 @@ use crate::operations_contract::{
 };
 use crate::persistence::StateStore;
 use crate::runtime::RootServiceRuntime;
+use crate::stack::{StackOperationCoordinator, SubmittedStackOperation};
 use reqwest::Client;
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,6 +33,7 @@ pub struct ServiceRuntimeCoordinator {
     submission_gate: Arc<Mutex<()>>,
     host_management: crate::definition::ManagementEndpointSpec,
     operation_client: Client,
+    stack: StackOperationCoordinator,
 }
 
 impl ServiceRuntimeCoordinator {
@@ -52,15 +54,24 @@ impl ServiceRuntimeCoordinator {
         let host_agent = RootServiceRuntime::new(
             host_agent_definition,
             observations.clone(),
-            state_store,
+            state_store.clone(),
             config,
+        );
+        let submission_gate = Arc::new(Mutex::new(()));
+        let stack = StackOperationCoordinator::new(
+            gateway.clone(),
+            host_agent.clone(),
+            observations.clone(),
+            state_store,
+            submission_gate.clone(),
         );
         Self {
             gateway,
             host_agent,
             observations,
-            submission_gate: Arc::new(Mutex::new(())),
+            submission_gate,
             host_management,
+            stack,
             operation_client: Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
@@ -76,6 +87,26 @@ impl ServiceRuntimeCoordinator {
 
     pub fn host_agent_runtime(&self) -> RootServiceRuntime {
         self.host_agent.clone()
+    }
+
+    pub async fn choose_stack_operation(
+        &self,
+        operation_id: &str,
+        choice: crate::operations_contract::StackChoice,
+        confirmation: &str,
+    ) -> Result<ServiceOperation, OperationRejection> {
+        self.stack.choose(operation_id, choice, confirmation).await
+    }
+
+    pub async fn submit_stack_operation(
+        &self,
+        client_operation_id: &str,
+        action: OperationAction,
+        confirmation: Option<&str>,
+    ) -> Result<SubmittedStackOperation, OperationRejection> {
+        self.stack
+            .submit(client_operation_id, action, confirmation)
+            .await
     }
 
     pub async fn submit_operation(

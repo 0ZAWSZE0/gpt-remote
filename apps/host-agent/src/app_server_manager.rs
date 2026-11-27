@@ -223,6 +223,7 @@ impl AppServerManager {
             message: Some("Nested app-server operation accepted.".to_string()),
             created_at: timestamp(),
             updated_at: timestamp(),
+            stack: None,
         };
         state
             .client_operations

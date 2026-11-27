@@ -41,6 +41,32 @@ pub struct RootServiceRuntime {
 
 pub type GatewayRuntime = RootServiceRuntime;
 
+#[derive(Debug, Clone)]
+pub enum StackStartOutcome {
+    AlreadySatisfied,
+    Started,
+    Failed {
+        reason_code: &'static str,
+        message: String,
+        failure_category: Option<FailureCategory>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum StackStopOutcome {
+    AlreadyStopped,
+    Stopped,
+    TimedOut {
+        reason_code: &'static str,
+        message: String,
+    },
+    Failed {
+        reason_code: &'static str,
+        message: String,
+        failure_category: Option<FailureCategory>,
+    },
+}
+
 struct RootServiceRuntimeInner {
     definition: ServiceDefinition,
     observations: ObservationStore,
@@ -124,6 +150,10 @@ impl RootServiceRuntime {
 
     pub fn service_id(&self) -> ServiceId {
         self.inner.definition.service_id
+    }
+
+    pub fn start_timeout(&self) -> Duration {
+        self.inner.start_timeout
     }
 
     pub fn configuration_state(
@@ -698,6 +728,378 @@ impl RootServiceRuntime {
         }
     }
 
+    pub async fn ensure_healthy_for_stack(&self) -> StackStartOutcome {
+        let service_id = self.inner.definition.service_id;
+        if self.detect_unmanaged().await {
+            return StackStartOutcome::Failed {
+                reason_code: "unmanaged_instance_present",
+                message: "A matching process is running outside the Service Supervisor."
+                    .to_string(),
+                failure_category: None,
+            };
+        }
+        let Some(observation) = self.inner.observations.service(service_id) else {
+            return StackStartOutcome::Failed {
+                reason_code: "service_not_found",
+                message: "The required Managed Service is not registered.".to_string(),
+                failure_category: None,
+            };
+        };
+        if observation.lifecycle_state == LifecycleState::StopTimedOut {
+            return StackStartOutcome::Failed {
+                reason_code: "force_stop_required",
+                message: "The service previously timed out while stopping and requires Force Stop."
+                    .to_string(),
+                failure_category: None,
+            };
+        }
+
+        let mut generation = self
+            .inner
+            .observations
+            .current_generation(service_id)
+            .unwrap_or(0);
+        if observation.lifecycle_state == LifecycleState::Running
+            && observation.health_state == HealthState::Healthy
+        {
+            self.inner
+                .observations
+                .mark_start_succeeded(service_id, generation);
+            return StackStartOutcome::AlreadySatisfied;
+        }
+
+        let has_instance = self.inner.process.lock().await.instance.is_some();
+        let mut attempt_id = None;
+        if !has_instance
+            && matches!(
+                observation.lifecycle_state,
+                LifecycleState::Stopped | LifecycleState::Failed | LifecycleState::Unknown
+            )
+        {
+            let configuration_state = match self.inner.state_store.configuration(service_id, false)
+            {
+                Ok(state) => state,
+                Err(error) => {
+                    return StackStartOutcome::Failed {
+                        reason_code: "configuration_unavailable",
+                        message: format!(
+                            "The service configuration could not be loaded before Start all: {error:#}"
+                        ),
+                        failure_category: Some(FailureCategory::ConfigurationInvalid),
+                    };
+                }
+            };
+            let candidate = configuration_state
+                .pending
+                .clone()
+                .or_else(|| configuration_state.active.clone());
+            let Some(candidate) = candidate else {
+                return StackStartOutcome::Failed {
+                    reason_code: "configuration_unavailable",
+                    message: "Start all requires an active or pending service configuration."
+                        .to_string(),
+                    failure_category: Some(FailureCategory::ConfigurationInvalid),
+                };
+            };
+            let applied_revision_id = configuration_state
+                .applied
+                .as_ref()
+                .map(|revision| revision.revision_id);
+            attempt_id = if configuration_state.pending.is_some()
+                || applied_revision_id != Some(candidate.revision_id)
+            {
+                let pending_attempt_id = format!("configuration-attempt-{}", uuid::Uuid::new_v4());
+                if let Err(error) = self.inner.state_store.begin_configuration_attempt(
+                    service_id,
+                    &pending_attempt_id,
+                    candidate.revision_id,
+                ) {
+                    return StackStartOutcome::Failed {
+                        reason_code: "configuration_attempt_failed",
+                        message: format!(
+                            "The Stack Operation could not start a configuration attempt: {error:#}"
+                        ),
+                        failure_category: Some(FailureCategory::ConfigurationInvalid),
+                    };
+                }
+                Some(pending_attempt_id)
+            } else {
+                None
+            };
+            let configuration = match configuration_from_revision(&candidate) {
+                Ok(configuration) => configuration,
+                Err(error) => {
+                    if let Some(attempt_id) = attempt_id.as_deref() {
+                        let _ = self.inner.state_store.mark_configuration_attempt_failed(
+                            attempt_id,
+                            Some(FailureCategory::ConfigurationInvalid),
+                            &format!("invalid configuration revision: {error:#}"),
+                            true,
+                        );
+                    }
+                    return StackStartOutcome::Failed {
+                        reason_code: "configuration_invalid",
+                        message: format!("The service configuration is invalid: {error:#}"),
+                        failure_category: Some(FailureCategory::ConfigurationInvalid),
+                    };
+                }
+            };
+            generation = match self.spawn_instance(None, &candidate, &configuration).await {
+                Ok(generation) => generation,
+                Err(error) => {
+                    if let Some(attempt_id) = attempt_id.as_deref() {
+                        let _ = self.inner.state_store.mark_configuration_attempt_failed(
+                            attempt_id,
+                            Some(failure_category(service_id)),
+                            &format!("service process failed to start: {error:#}"),
+                            true,
+                        );
+                    }
+                    return StackStartOutcome::Failed {
+                        reason_code: "start_failed",
+                        message: format!("The service process failed to start: {error:#}"),
+                        failure_category: Some(failure_category(service_id)),
+                    };
+                }
+            };
+        }
+
+        let deadline = std::time::Instant::now() + self.inner.start_timeout;
+        loop {
+            if self.inner.observations.is_healthy(service_id, generation) {
+                if let Some(attempt_id) = attempt_id.as_deref()
+                    && let Err(error) = self
+                        .inner
+                        .state_store
+                        .mark_configuration_attempt_succeeded(attempt_id)
+                {
+                    return StackStartOutcome::Failed {
+                        reason_code: "configuration_attempt_failed",
+                        message: format!(
+                            "The healthy service configuration could not be committed: {error:#}"
+                        ),
+                        failure_category: Some(FailureCategory::ConfigurationInvalid),
+                    };
+                }
+                self.inner
+                    .observations
+                    .mark_start_succeeded(service_id, generation);
+                return StackStartOutcome::Started;
+            }
+            match self
+                .inner
+                .observations
+                .lifecycle_state(service_id, generation)
+            {
+                Some(
+                    LifecycleState::Stopped | LifecycleState::Failed | LifecycleState::Unknown,
+                ) => {
+                    if let Some(attempt_id) = attempt_id.as_deref() {
+                        let category = self
+                            .inner
+                            .observations
+                            .service(service_id)
+                            .and_then(|observation| observation.failure_category)
+                            .unwrap_or_else(|| failure_category(service_id));
+                        let _ = self.inner.state_store.mark_configuration_attempt_failed(
+                            attempt_id,
+                            Some(category),
+                            "the service exited before reaching healthy state",
+                            false,
+                        );
+                    }
+                    return StackStartOutcome::Failed {
+                        reason_code: "start_failed",
+                        message: "The service exited before reaching healthy state.".to_string(),
+                        failure_category: Some(failure_category(service_id)),
+                    };
+                }
+                _ if std::time::Instant::now() >= deadline => {
+                    if let Some(attempt_id) = attempt_id.as_deref() {
+                        let category = self
+                            .inner
+                            .observations
+                            .service(service_id)
+                            .and_then(|observation| observation.failure_category)
+                            .unwrap_or_else(|| failure_category(service_id));
+                        let _ = self.inner.state_store.mark_configuration_attempt_failed(
+                            attempt_id,
+                            Some(category),
+                            "the service did not become healthy within the health window",
+                            false,
+                        );
+                    }
+                    return StackStartOutcome::Failed {
+                        reason_code: "health_timeout",
+                        message: format!(
+                            "{} did not become healthy within {} seconds; the process was left running for inspection.",
+                            service_label(service_id),
+                            self.inner.start_timeout.as_secs_f32()
+                        ),
+                        failure_category: None,
+                    };
+                }
+                _ => tokio::time::sleep(OPERATION_POLL_INTERVAL).await,
+            }
+        }
+    }
+
+    pub async fn graceful_stop_for_stack(&self) -> StackStopOutcome {
+        let service_id = self.inner.definition.service_id;
+        let mut process = self.inner.process.lock().await;
+        let generation = process.generation;
+        let Some(instance) = process.instance.as_mut() else {
+            self.inner.observations.mark_stopped(
+                service_id,
+                generation,
+                DesiredState::Stopped,
+                "The service is already stopped.",
+            );
+            return StackStopOutcome::AlreadyStopped;
+        };
+        self.inner
+            .observations
+            .mark_stopping(service_id, generation, DesiredState::Stopped);
+        if let Err(error) = instance.request_shutdown() {
+            self.inner.observations.mark_stop_timed_out(
+                service_id,
+                generation,
+                DesiredState::Stopped,
+            );
+            return StackStopOutcome::TimedOut {
+                reason_code: "control_channel_failed",
+                message: format!(
+                    "The graceful shutdown control channel failed; Force Stop is required: {error:#}"
+                ),
+            };
+        }
+
+        let deadline = std::time::Instant::now() + self.inner.stop_timeout;
+        loop {
+            match instance.status() {
+                Ok(Some(_)) => {
+                    process.instance.take();
+                    process.abort_tasks();
+                    self.inner.observations.mark_stopped(
+                        service_id,
+                        generation,
+                        DesiredState::Stopped,
+                        "The service stopped after the graceful shutdown command.",
+                    );
+                    return StackStopOutcome::Stopped;
+                }
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    tokio::time::sleep(OPERATION_POLL_INTERVAL).await;
+                }
+                Ok(None) => {
+                    self.inner.observations.mark_stop_timed_out(
+                        service_id,
+                        generation,
+                        DesiredState::Stopped,
+                    );
+                    return StackStopOutcome::TimedOut {
+                        reason_code: "graceful_stop_timeout",
+                        message: format!(
+                            "{} did not stop within {} seconds; Force Stop is required.",
+                            service_label(service_id),
+                            self.inner.stop_timeout.as_secs_f32()
+                        ),
+                    };
+                }
+                Err(error) => {
+                    self.inner.observations.mark_stop_timed_out(
+                        service_id,
+                        generation,
+                        DesiredState::Stopped,
+                    );
+                    return StackStopOutcome::Failed {
+                        reason_code: "stop_verification_failed",
+                        message: format!(
+                            "Could not verify graceful stop for {}: {error:#}. Force Stop is required.",
+                            service_label(service_id)
+                        ),
+                        failure_category: Some(failure_category(service_id)),
+                    };
+                }
+            }
+        }
+    }
+
+    pub async fn force_stop_for_stack(&self) -> StackStopOutcome {
+        let service_id = self.inner.definition.service_id;
+        let mut process = self.inner.process.lock().await;
+        let generation = process.generation;
+        let Some(instance) = process.instance.as_mut() else {
+            self.inner.observations.mark_stopped(
+                service_id,
+                generation,
+                DesiredState::Stopped,
+                "The service is already stopped.",
+            );
+            return StackStopOutcome::AlreadyStopped;
+        };
+        self.inner
+            .observations
+            .mark_stopping(service_id, generation, DesiredState::Stopped);
+        if let Err(error) = instance.force_terminate().await {
+            self.inner.observations.mark_stop_timed_out(
+                service_id,
+                generation,
+                DesiredState::Stopped,
+            );
+            return StackStopOutcome::Failed {
+                reason_code: "force_stop_failed",
+                message: format!("Force Stop failed: {error:#}"),
+                failure_category: Some(failure_category(service_id)),
+            };
+        }
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match instance.status() {
+                Ok(Some(_)) => {
+                    process.instance.take();
+                    process.abort_tasks();
+                    self.inner.observations.mark_stopped(
+                        service_id,
+                        generation,
+                        DesiredState::Stopped,
+                        "The Managed Service and its process tree were force stopped.",
+                    );
+                    return StackStopOutcome::Stopped;
+                }
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    tokio::time::sleep(OPERATION_POLL_INTERVAL).await;
+                }
+                Ok(None) => {
+                    self.inner.observations.mark_stop_timed_out(
+                        service_id,
+                        generation,
+                        DesiredState::Stopped,
+                    );
+                    return StackStopOutcome::Failed {
+                        reason_code: "force_stop_did_not_exit",
+                        message: "Force Stop was requested but the process did not exit."
+                            .to_string(),
+                        failure_category: Some(failure_category(service_id)),
+                    };
+                }
+                Err(error) => {
+                    self.inner.observations.mark_stop_timed_out(
+                        service_id,
+                        generation,
+                        DesiredState::Stopped,
+                    );
+                    return StackStopOutcome::Failed {
+                        reason_code: "force_stop_verification_failed",
+                        message: format!("Could not verify Force Stop result: {error:#}"),
+                        failure_category: Some(failure_category(service_id)),
+                    };
+                }
+            }
+        }
+    }
+
     async fn spawn_instance(
         &self,
         operation_id: Option<&str>,
@@ -972,6 +1374,9 @@ impl RootServiceRuntime {
     }
 
     async fn detect_unmanaged(&self) -> bool {
+        if self.inner.process.lock().await.instance.is_some() {
+            return false;
+        }
         if self
             .inner
             .observations

@@ -30,6 +30,8 @@ const enumNames = [
   "InstanceKind",
   "OperationAction",
   "OperationStatus",
+  "StackStepStatus",
+  "StackChoice",
   "ConfigurationAttemptStatus",
   "AuditSeverity",
   "AuditOutcome",
@@ -251,6 +253,36 @@ pub struct ServiceOperation {
     pub message: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    pub stack: Option<StackOperationView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StackStep {
+    pub step_id: String,
+    pub service_id: ServiceId,
+    pub status: StackStepStatus,
+    pub forced: bool,
+    pub reason_code: Option<String>,
+    pub failure_category: Option<FailureCategory>,
+    pub message: Option<String>,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StackChoicePrompt {
+    pub reason: String,
+    pub options: Vec<StackChoice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StackOperationView {
+    pub steps: Vec<StackStep>,
+    pub current_step_id: Option<String>,
+    pub choice: Option<StackChoicePrompt>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -259,6 +291,13 @@ pub struct ServiceOperationRequest {
     pub client_operation_id: String,
     pub action: OperationAction,
     pub confirmation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StackChoiceRequest {
+    pub choice: StackChoice,
+    pub confirmation: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -959,6 +998,7 @@ class ServiceOperation {
     required this.message,
     required this.createdAt,
     required this.updatedAt,
+    required this.stack,
   });
 
   factory ServiceOperation.fromJson(Map<String, dynamic> json) {
@@ -972,6 +1012,7 @@ class ServiceOperation {
       'message',
       'createdAt',
       'updatedAt',
+      'stack',
     });
     return ServiceOperation(
       id: _requiredString(json, 'id'),
@@ -983,6 +1024,7 @@ class ServiceOperation {
       message: _nullableString(json, 'message'),
       createdAt: _requiredString(json, 'createdAt'),
       updatedAt: _requiredString(json, 'updatedAt'),
+      stack: _nullableObjectValue(json, 'stack', StackOperationView.fromJson),
     );
   }
 
@@ -995,6 +1037,7 @@ class ServiceOperation {
   final String? message;
   final String createdAt;
   final String updatedAt;
+  final StackOperationView? stack;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
     'id': id,
@@ -1006,6 +1049,119 @@ class ServiceOperation {
     'message': message,
     'createdAt': createdAt,
     'updatedAt': updatedAt,
+    'stack': stack?.toJson(),
+  };
+}
+
+class StackStep {
+  const StackStep({
+    required this.stepId,
+    required this.serviceId,
+    required this.status,
+    required this.forced,
+    required this.reasonCode,
+    required this.failureCategory,
+    required this.message,
+    required this.startedAt,
+    required this.finishedAt,
+  });
+
+  factory StackStep.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'stepId',
+      'serviceId',
+      'status',
+      'forced',
+      'reasonCode',
+      'failureCategory',
+      'message',
+      'startedAt',
+      'finishedAt',
+    });
+    return StackStep(
+      stepId: _requiredString(json, 'stepId'),
+      serviceId: ServiceId.fromJson(_requiredValue(json, 'serviceId')),
+      status: StackStepStatus.fromJson(_requiredValue(json, 'status')),
+      forced: _requiredBool(json, 'forced'),
+      reasonCode: _nullableString(json, 'reasonCode'),
+      failureCategory: _nullableValue(json, 'failureCategory', FailureCategory.fromJson),
+      message: _nullableString(json, 'message'),
+      startedAt: _nullableString(json, 'startedAt'),
+      finishedAt: _nullableString(json, 'finishedAt'),
+    );
+  }
+
+  final String stepId;
+  final ServiceId serviceId;
+  final StackStepStatus status;
+  final bool forced;
+  final String? reasonCode;
+  final FailureCategory? failureCategory;
+  final String? message;
+  final String? startedAt;
+  final String? finishedAt;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'stepId': stepId,
+    'serviceId': serviceId.wireValue,
+    'status': status.wireValue,
+    'forced': forced,
+    'reasonCode': reasonCode,
+    'failureCategory': failureCategory?.wireValue,
+    'message': message,
+    'startedAt': startedAt,
+    'finishedAt': finishedAt,
+  };
+}
+
+class StackChoicePrompt {
+  const StackChoicePrompt({required this.reason, required this.options});
+
+  factory StackChoicePrompt.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{'reason', 'options'});
+    return StackChoicePrompt(
+      reason: _requiredString(json, 'reason'),
+      options: _requiredDecodedList(json, 'options', StackChoice.fromJson),
+    );
+  }
+
+  final String reason;
+  final List<StackChoice> options;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'reason': reason,
+    'options': options.map((value) => value.wireValue).toList(growable: false),
+  };
+}
+
+class StackOperationView {
+  const StackOperationView({
+    required this.steps,
+    required this.currentStepId,
+    required this.choice,
+  });
+
+  factory StackOperationView.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'steps',
+      'currentStepId',
+      'choice',
+    });
+    return StackOperationView(
+      steps: _requiredObjectList(json, 'steps', StackStep.fromJson),
+      currentStepId: _nullableString(json, 'currentStepId'),
+      choice: _nullableObjectValue(json, 'choice', StackChoicePrompt.fromJson),
+    );
+  }
+
+  final List<StackStep> steps;
+  final String? currentStepId;
+  final StackChoicePrompt? choice;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'steps': steps.map((value) => value.toJson()).toList(growable: false),
+    'currentStepId': currentStepId,
+    'choice': choice?.toJson(),
   };
 }
 
@@ -1036,6 +1192,29 @@ class ServiceOperationRequest {
   Map<String, dynamic> toJson() => <String, dynamic>{
     'clientOperationId': clientOperationId,
     'action': action.wireValue,
+    'confirmation': confirmation,
+  };
+}
+
+class StackChoiceRequest {
+  const StackChoiceRequest({
+    required this.choice,
+    required this.confirmation,
+  });
+
+  factory StackChoiceRequest.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{'choice', 'confirmation'});
+    return StackChoiceRequest(
+      choice: StackChoice.fromJson(_requiredValue(json, 'choice')),
+      confirmation: _requiredString(json, 'confirmation'),
+    );
+  }
+
+  final StackChoice choice;
+  final String confirmation;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'choice': choice.wireValue,
     'confirmation': confirmation,
   };
 }
@@ -1579,6 +1758,18 @@ Object? _requiredValue(Map<String, dynamic> json, String key) {
   return json[key];
 }
 
+List<T> _requiredDecodedList<T>(
+  Map<String, dynamic> json,
+  String key,
+  T Function(Object? value) decode,
+) {
+  final value = json[key];
+  if (value is! List) {
+    throw FormatException('Missing or invalid list field: ' + key);
+  }
+  return value.map(decode).toList(growable: false);
+}
+
 String _requiredString(Map<String, dynamic> json, String key) {
   final Object? value = _requiredValue(json, key);
   if (value is! String || value.isEmpty) {
@@ -1617,6 +1808,20 @@ double _requiredDouble(Map<String, dynamic> json, String key) {
   return value.toDouble();
 }
 
+List<T> _requiredObjectList<T>(
+  Map<String, dynamic> json,
+  String key,
+  T Function(Map<String, dynamic>) decode,
+) {
+  final values = _requiredList(json, key);
+  return values.map((value) {
+    if (value is! Map<String, dynamic>) {
+      throw FormatException('Missing or invalid object list field: ' + key);
+    }
+    return decode(value);
+  }).toList(growable: false);
+}
+
 bool _requiredBool(Map<String, dynamic> json, String key) {
   final Object? value = _requiredValue(json, key);
   if (value is! bool) {
@@ -1631,6 +1836,17 @@ List<dynamic> _requiredList(Map<String, dynamic> json, String key) {
     throw FormatException('Missing or invalid list field: ' + key);
   }
   return value;
+}
+
+T? _nullableObjectValue<T>(
+  Map<String, dynamic> json,
+  String key,
+  T Function(Map<String, dynamic>) parse,
+) {
+  final value = _requiredValue(json, key);
+  if (value == null) return null;
+  if (value is Map<String, dynamic>) return parse(value);
+  throw FormatException('Missing or invalid nullable object field: ' + key);
 }
 
 Map<String, dynamic>? _nullableMap(Map<String, dynamic> json, String key) {

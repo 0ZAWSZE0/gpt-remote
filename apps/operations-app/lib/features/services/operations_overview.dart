@@ -14,6 +14,8 @@ typedef ServiceOperationRequest = Future<void> Function(
   OperationAction action, {
   String? confirmation,
 });
+typedef StackOperationRequest = Future<void> Function(OperationAction action);
+typedef StackOperationChoiceRequest = Future<void> Function(StackChoice choice);
 
 final class OperationsOverviewPage extends StatefulWidget {
   const OperationsOverviewPage({
@@ -89,8 +91,12 @@ final class _OperationsOverviewPageState extends State<OperationsOverviewPage> {
         if (_controller.phase == ServiceTreePhase.failed)
           _StreamFailureBanner(onRetry: _controller.retry),
         if (_controller.replayGap) const _ReplayGapBanner(),
-        if (_controller.activeOperation case final operation?)
-          _OperationStatusBanner(operation: operation),
+        for (final operation in _controller.activeOperations)
+          _OperationStatusBanner(
+            operation: operation,
+            choosing: _controller.choosing,
+            onChoice: _controller.chooseStack,
+          ),
         if (_controller.lastOperation case final operation?)
           _OperationResultBanner(operation: operation),
         if (_controller.controlError case final error?)
@@ -104,6 +110,8 @@ final class _OperationsOverviewPageState extends State<OperationsOverviewPage> {
           child: ServiceOverview(
             snapshot: snapshot,
             onOperation: _controller.submitOperation,
+            onStackOperation: _controller.submitStackOperation,
+            stackBusy: _controller.activeOperations.isNotEmpty,
             configurationWorkspace: ConfigurationWorkspace(
               gatewayConfiguration: _controller.configuration(
                 ServiceId.gateway,
@@ -233,45 +241,297 @@ final class _ReplayGapBanner extends StatelessWidget {
 }
 
 final class _OperationStatusBanner extends StatelessWidget {
-  const _OperationStatusBanner({required this.operation});
+  const _OperationStatusBanner({
+    required this.operation,
+    required this.choosing,
+    required this.onChoice,
+  });
 
   final ServiceOperation operation;
+  final bool choosing;
+  final StackOperationChoiceRequest onChoice;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final stack = operation.stack;
+    final foreground = scheme.onPrimaryContainer;
     return Container(
+      key: Key('operation-progress-${operation.id}'),
       width: double.infinity,
       color: scheme.primaryContainer,
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-      child: Row(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          SizedBox(
-            width: 18,
-            height: 18,
-            child: CircularProgressIndicator(
-              value: operation.progress,
-              strokeWidth: 2,
-            ),
+          Row(
+            children: <Widget>[
+              SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(
+                  value: operation.progress,
+                  strokeWidth: 2,
+                  color: foreground,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  '操作 ${operation.status.wireValue} · '
+                  '${_actionLabel(operation.action)} · '
+                  '${operation.message ?? operation.id}',
+                  style: TextStyle(
+                    color: foreground,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              Text(
+                '${(operation.progress * 100).round()}%',
+                style: TextStyle(
+                  color: foreground,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              '操作 ${operation.status.wireValue} · '
-              '${operation.action.wireValue} · '
-              '${operation.message ?? operation.id}',
-              style: TextStyle(color: scheme.onPrimaryContainer),
+          if (stack != null) ...<Widget>[
+            const SizedBox(height: 12),
+            Text(
+              '受影响服务：Gateway、Host Agent → Codex app-server',
+              key: const Key('stack-affected-services'),
+              style: TextStyle(color: foreground),
             ),
-          ),
-          Text(
-            '${(operation.progress * 100).round()}%',
-            style: TextStyle(
-              color: scheme.onPrimaryContainer,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
+            if (operation.action == OperationAction.stopAll) ...<Widget>[
+              const SizedBox(height: 6),
+              Text(
+                '正在进行的 Codex Turn 会随 Host Agent 停止而中断。',
+                key: const Key('stack-turn-risk'),
+                style: TextStyle(
+                  color: foreground,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+            _StackStepList(steps: stack.steps, foreground: foreground),
+            if (operation.status == OperationStatus.waitingForUserChoice &&
+                stack.choice != null) ...<Widget>[
+              const SizedBox(height: 12),
+              _StackChoicePanel(
+                prompt: stack.choice!,
+                choosing: choosing,
+                onChoice: onChoice,
+              ),
+            ],
+          ],
         ],
       ),
+    );
+  }
+}
+
+final class _StackStepList extends StatelessWidget {
+  const _StackStepList({required this.steps, required this.foreground});
+
+  final List<StackStep> steps;
+  final Color foreground;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      key: const Key('stack-step-list'),
+      children: <Widget>[
+        for (final step in steps)
+          Padding(
+            key: Key('stack-step-${step.stepId}'),
+            padding: const EdgeInsets.symmetric(vertical: 3),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Icon(_stackStepIcon(step.status), size: 18, color: foreground),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '${_serviceName(step.serviceId)} · '
+                    '${_stackStepLabel(step.status)}'
+                    '${step.forced ? ' · 已强制停止' : ''}'
+                    '${step.message == null ? '' : ' · ${step.message}'}',
+                    style: TextStyle(color: foreground),
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+final class _StackChoicePanel extends StatelessWidget {
+  const _StackChoicePanel({
+    required this.prompt,
+    required this.choosing,
+    required this.onChoice,
+  });
+
+  final StackChoicePrompt prompt;
+  final bool choosing;
+  final StackOperationChoiceRequest onChoice;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      key: const Key('stack-choice-panel'),
+      elevation: 0,
+      color: scheme.surfaceContainerHighest,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Text(
+              'Host Agent 未在 15 秒内停止。Gateway 尚未停止，操作会继续保持活动状态直到你作出选择。',
+              style: TextStyle(
+                color: scheme.onSurface,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: <Widget>[
+                FilledButton.icon(
+                  key: const Key('stack-choice-force-stop'),
+                  onPressed: choosing
+                      ? null
+                      : () async {
+                          final confirmed = await showDialog<bool>(
+                            context: context,
+                            builder: (context) => const _StackForceStopDialog(),
+                          );
+                          if (confirmed == true && context.mounted) {
+                            await onChoice(StackChoice.forceStop);
+                          }
+                        },
+                  icon: const Icon(Icons.power_settings_new),
+                  label: const Text('Force stop Host Agent 并继续'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: scheme.error,
+                    foregroundColor: scheme.onError,
+                  ),
+                ),
+                OutlinedButton.icon(
+                  key: const Key('stack-choice-continue'),
+                  onPressed: choosing
+                      ? null
+                      : () async {
+                          final confirmed = await showDialog<bool>(
+                            context: context,
+                            builder: (context) => AlertDialog(
+                              title: const Text('不停止 Gateway？'),
+                              content: const Text(
+                                'Host Agent 仍会保持运行，Gateway 不会被停止。'
+                                '本次 Stop all 将以 stop-timed-out 结束，'
+                                '之后需要单独的 Force Stop 才能清理 Host Agent。',
+                              ),
+                              actions: <Widget>[
+                                TextButton(
+                                  onPressed: () =>
+                                      Navigator.of(context).pop(false),
+                                  child: const Text('返回'),
+                                ),
+                                FilledButton(
+                                  key: const Key('confirm-stack-continue'),
+                                  onPressed: () =>
+                                      Navigator.of(context).pop(true),
+                                  child: const Text('继续且不停止 Gateway'),
+                                ),
+                              ],
+                            ),
+                          );
+                          if (confirmed == true && context.mounted) {
+                            await onChoice(StackChoice.continueWithoutGateway);
+                          }
+                        },
+                  icon: const Icon(Icons.call_split),
+                  label: const Text('不停止 Gateway'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+final class _StackForceStopDialog extends StatefulWidget {
+  const _StackForceStopDialog();
+
+  @override
+  State<_StackForceStopDialog> createState() => _StackForceStopDialogState();
+}
+
+final class _StackForceStopDialogState extends State<_StackForceStopDialog> {
+  final TextEditingController _controller = TextEditingController();
+  static const String _phrase = 'force-stop:host-agent';
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return AlertDialog(
+      title: const Text('强制停止 Host Agent？'),
+      content: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Text(
+              'Host Agent 的 Job Object 会终止其进程树，包括嵌套的 Codex app-server。'
+              '正在进行的 Turn 会中断。完成后 Stop all 才会继续停止 Gateway。',
+              style: TextStyle(color: scheme.onSurfaceVariant),
+            ),
+            const SizedBox(height: 12),
+            Text('输入 $_phrase 以确认：'),
+            const SizedBox(height: 8),
+            TextField(
+              key: const Key('stack-force-confirmation'),
+              controller: _controller,
+              autocorrect: false,
+              enableSuggestions: false,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(border: OutlineInputBorder()),
+            ),
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const Key('confirm-stack-force-stop'),
+          onPressed: _controller.text == _phrase
+              ? () => Navigator.of(context).pop(true)
+              : null,
+          style: FilledButton.styleFrom(
+            backgroundColor: scheme.error,
+            foregroundColor: scheme.onError,
+          ),
+          child: const Text('确认强制停止'),
+        ),
+      ],
     );
   }
 }
@@ -349,6 +609,165 @@ final class _ControlErrorBanner extends StatelessWidget {
             ),
         ],
       ),
+    );
+  }
+}
+
+final class _StackControlActions extends StatelessWidget {
+  const _StackControlActions({
+    required this.snapshot,
+    required this.onOperation,
+    required this.externallyBusy,
+  });
+
+  final ServiceTreeSnapshot snapshot;
+  final StackOperationRequest onOperation;
+  final bool externallyBusy;
+
+  @override
+  Widget build(BuildContext context) {
+    final activeServices = snapshot.services
+        .where((service) => service.currentOperationId != null)
+        .map((service) => _serviceName(service.serviceId))
+        .toList(growable: false);
+    final busy = externallyBusy || activeServices.isNotEmpty;
+    return Wrap(
+      spacing: 10,
+      runSpacing: 10,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: <Widget>[
+        if (busy)
+          Semantics(
+            label: activeServices.isEmpty
+                ? '活动操作：当前 Stack 正在进行'
+                : '活动操作：${activeServices.join('、')}',
+            child: Chip(
+              avatar: const Icon(Icons.sync, size: 18),
+              label: Text(
+                activeServices.isEmpty
+                    ? '活动操作：当前 Stack 正在进行'
+                    : '活动操作：${activeServices.join('、')}',
+              ),
+            ),
+          ),
+        FilledButton.tonalIcon(
+          key: const Key('stack-start-all'),
+          onPressed: busy
+              ? null
+              : () async {
+                  final confirmed = await showDialog<bool>(
+                    context: context,
+                    builder: (context) => _StackConfirmationDialog(
+                      snapshot: snapshot,
+                      action: OperationAction.startAll,
+                    ),
+                  );
+                  if (confirmed == true) {
+                    await onOperation(OperationAction.startAll);
+                  }
+                },
+          icon: const Icon(Icons.play_circle_outline),
+          label: const Text('全部启动'),
+        ),
+        OutlinedButton.icon(
+          key: const Key('stack-stop-all'),
+          onPressed: busy
+              ? null
+              : () async {
+                  final confirmed = await showDialog<bool>(
+                    context: context,
+                    builder: (context) => _StackConfirmationDialog(
+                      snapshot: snapshot,
+                      action: OperationAction.stopAll,
+                    ),
+                  );
+                  if (confirmed == true) {
+                    await onOperation(OperationAction.stopAll);
+                  }
+                },
+          icon: const Icon(Icons.stop_circle_outlined),
+          label: const Text('全部停止'),
+        ),
+      ],
+    );
+  }
+}
+
+final class _StackConfirmationDialog extends StatelessWidget {
+  const _StackConfirmationDialog({
+    required this.snapshot,
+    required this.action,
+  });
+
+  final ServiceTreeSnapshot snapshot;
+  final OperationAction action;
+
+  @override
+  Widget build(BuildContext context) {
+    final stopping = action == OperationAction.stopAll;
+    final activeOperations = snapshot.services
+        .where((service) => service.currentOperationId != null)
+        .map(
+          (service) =>
+              '${_serviceName(service.serviceId)}（${service.currentOperationId}）',
+        )
+        .toList(growable: false);
+    return AlertDialog(
+      title: Text(stopping ? '全部停止服务栈？' : '全部启动服务栈？'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Text(
+              stopping
+                  ? '停止顺序：Host Agent → Codex app-server → Gateway。'
+                        '只有 Gateway 会在这三步都完成后停止。'
+                  : '启动顺序：Gateway → Host Agent → Codex app-server。'
+                        'Gateway 未健康时不会启动 Host Agent。',
+              key: const Key('stack-confirmation-order'),
+            ),
+            const SizedBox(height: 10),
+            const Text(
+              '受影响服务：Gateway、Host Agent、Codex app-server。'
+              'Codex app-server 是 Host Agent 的活动子节点。',
+              key: Key('stack-confirmation-descendants'),
+            ),
+            if (stopping) ...<Widget>[
+              const SizedBox(height: 10),
+              Text(
+                '正在进行的 Codex Turn 会中断。若 Host Agent 在 15 秒内未停止，'
+                '操作会暂停并要求你选择 Force stop 或不停止 Gateway。',
+                key: const Key('stack-confirmation-turn-risk'),
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.error,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+            if (activeOperations.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 10),
+              Text(
+                '当前活动操作：${activeOperations.join('、')}',
+                key: const Key('stack-confirmation-active-operations'),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: Key(
+            stopping ? 'confirm-stack-stop-all' : 'confirm-stack-start-all',
+          ),
+          onPressed: () => Navigator.of(context).pop(true),
+          child: Text(stopping ? '确认全部停止' : '确认全部启动'),
+        ),
+      ],
     );
   }
 }
@@ -683,6 +1102,8 @@ final class ServiceOverview extends StatelessWidget {
     super.key,
     required this.snapshot,
     this.onOperation,
+    this.onStackOperation,
+    this.stackBusy = false,
     this.configurationWorkspace,
     this.loadEvents,
     this.loadAudit,
@@ -690,6 +1111,8 @@ final class ServiceOverview extends StatelessWidget {
 
   final ServiceTreeSnapshot snapshot;
   final ServiceOperationRequest? onOperation;
+  final StackOperationRequest? onStackOperation;
+  final bool stackBusy;
   final Widget? configurationWorkspace;
   final ServiceEventsLoader? loadEvents;
   final AuditEntriesLoader? loadAudit;
@@ -736,6 +1159,14 @@ final class ServiceOverview extends StatelessWidget {
                   _StackSummaryChip(summary: snapshot.summary),
                 ],
               ),
+              if (onStackOperation != null) ...<Widget>[
+                const SizedBox(height: 14),
+                _StackControlActions(
+                  snapshot: snapshot,
+                  onOperation: onStackOperation!,
+                  externallyBusy: stackBusy,
+                ),
+              ],
               const SizedBox(height: 24),
               if (roots.isEmpty)
                 const Card(
@@ -1211,3 +1642,34 @@ int _compareServices(ServiceObservation left, ServiceObservation right) {
   };
   return rank(left.serviceId).compareTo(rank(right.serviceId));
 }
+
+IconData _stackStepIcon(StackStepStatus status) => switch (status) {
+  StackStepStatus.pending => Icons.schedule,
+  StackStepStatus.running => Icons.sync,
+  StackStepStatus.succeeded => Icons.check_circle_outline,
+  StackStepStatus.failed => Icons.error_outline,
+  StackStepStatus.skipped => Icons.skip_next,
+  StackStepStatus.stopTimedOut => Icons.timer_off_outlined,
+  StackStepStatus.cancelled => Icons.cancel_outlined,
+};
+
+String _stackStepLabel(StackStepStatus status) => switch (status) {
+  StackStepStatus.pending => '等待',
+  StackStepStatus.running => '进行中',
+  StackStepStatus.succeeded => '已完成',
+  StackStepStatus.failed => '失败',
+  StackStepStatus.skipped => '已跳过',
+  StackStepStatus.stopTimedOut => '停止超时',
+  StackStepStatus.cancelled => '已取消',
+};
+
+String _actionLabel(OperationAction action) => switch (action) {
+  OperationAction.inspect => '检查',
+  OperationAction.start => '启动',
+  OperationAction.stop => '停止',
+  OperationAction.restart => '重新启动',
+  OperationAction.forceStop => '强制停止',
+  OperationAction.rollback => '回滚',
+  OperationAction.startAll => '全部启动',
+  OperationAction.stopAll => '全部停止',
+};

@@ -223,3 +223,24 @@ Goldens compare against committed images. Update them only for an intentional vi
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/flutter.ps1 -Tool flutter test --no-pub --update-goldens test/golden/connection_page_golden_test.dart
 ```
+
+## Stack Operations
+
+The Owner can submit dependency-ordered group operations through:
+
+```text
+POST /v1/stack/operations
+POST /v1/operations/{id}/choice
+GET  /v1/operations/{id}
+```
+
+Start all runs `Gateway -> Host Agent -> Codex app-server readiness`. Host Agent is not started until Gateway has three successful health probes and is observed healthy. Stop all runs `Host Agent -> Codex app-server outcome -> Gateway`; the app-server outcome is derived from Host Agent Job Object ownership, never from a PID selected by the Supervisor.
+
+A Host Agent graceful stop timeout moves the parent operation to `waiting-for-user-choice`. The operation retains all service claims and stays visible after the Operations App disconnects. The Owner must choose one of:
+
+- `force-stop` with `force-stop:host-agent`, then Stop all continues to Gateway;
+- `continue-without-gateway` with `continue-without-gateway`, which leaves Gateway running and ends the operation as `stop-timed-out`.
+
+Stack Operator/step outcomes, timestamps, and the waiting prompt are persisted in the Supervisor SQLite database. Migration `2` adds the additive `stack_operation` record; operation JSON is written through one `StateStore` transaction update so per-service outcomes survive restart. Unfinished Stack Operations are failed with `supervisor_restarted` before startup reconciliation. They are never resumed automatically, and a saved timeout choice is never applied after restart. Recovery requires a new client operation ID.
+
+The protocol extends `ServiceOperation` additively with a nullable `stack` view containing ordered steps, `currentStepId`, and the timeout-choice prompt. Gateway and Host Agent mutation claims are acquired non-blockingly as one group, so Stack Operations conflict with single-service operations, recovery, or another Stack Operation.

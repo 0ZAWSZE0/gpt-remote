@@ -14,6 +14,7 @@ pub mod redaction;
 pub mod runtime;
 pub mod security;
 pub mod server;
+pub mod stack;
 pub mod supervisor_recovery;
 pub mod task_scheduler;
 

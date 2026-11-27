@@ -33,6 +33,7 @@ pub const ERROR_CODES: &[&str] = &[
     "service_not_found",
     "stale_operation",
     "supervisor_unavailable",
+    "unmanaged_instance_present",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -194,6 +195,32 @@ pub enum OperationStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum StackStepStatus {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "running")]
+    Running,
+    #[serde(rename = "succeeded")]
+    Succeeded,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "skipped")]
+    Skipped,
+    #[serde(rename = "stop-timed-out")]
+    StopTimedOut,
+    #[serde(rename = "cancelled")]
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum StackChoice {
+    #[serde(rename = "force-stop")]
+    ForceStop,
+    #[serde(rename = "continue-without-gateway")]
+    ContinueWithoutGateway,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ConfigurationAttemptStatus {
     #[serde(rename = "awaiting-health")]
     AwaitingHealth,
@@ -295,6 +322,8 @@ pub enum ErrorCode {
     StaleOperation,
     #[serde(rename = "supervisor_unavailable")]
     SupervisorUnavailable,
+    #[serde(rename = "unmanaged_instance_present")]
+    UnmanagedInstancePresent,
 }
 
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -436,6 +465,36 @@ pub struct ServiceOperation {
     pub message: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    pub stack: Option<StackOperationView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StackStep {
+    pub step_id: String,
+    pub service_id: ServiceId,
+    pub status: StackStepStatus,
+    pub forced: bool,
+    pub reason_code: Option<String>,
+    pub failure_category: Option<FailureCategory>,
+    pub message: Option<String>,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StackChoicePrompt {
+    pub reason: String,
+    pub options: Vec<StackChoice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StackOperationView {
+    pub steps: Vec<StackStep>,
+    pub current_step_id: Option<String>,
+    pub choice: Option<StackChoicePrompt>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -444,6 +503,13 @@ pub struct ServiceOperationRequest {
     pub client_operation_id: String,
     pub action: OperationAction,
     pub confirmation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StackChoiceRequest {
+    pub choice: StackChoice,
+    pub confirmation: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
