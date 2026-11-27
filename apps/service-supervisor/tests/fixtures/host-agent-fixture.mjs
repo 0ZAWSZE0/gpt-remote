@@ -217,6 +217,22 @@ const server = http.createServer(async (request, response) => {
   response.setHeader("cache-control", "no-store");
   if (request.url === "/v1/health") {
     const activeMode = currentMode();
+    if (activeMode === "exit-once") {
+      if (controlFile) fs.writeFileSync(controlFile, "connected-healthy");
+      response.end(
+        JSON.stringify({
+          protocolVersion: "1.0.0",
+          protocolMajor: 1,
+          service: "gpt-remote-host-agent",
+          instanceId: advertisedInstanceId,
+          agentVersion: "fixture-1.0.0",
+          gatewayConnectivity: "connected",
+          checkedAt: new Date().toISOString(),
+        })
+      );
+      setTimeout(() => process.exit(19), 10);
+      return;
+    }
     response.end(
       JSON.stringify({
         protocolVersion: "1.0.0",
@@ -372,6 +388,20 @@ server.listen(port, "127.0.0.1", () => {
         null,
         2
       )
+    );
+  }
+
+  const launchLog = process.env.GPT_REMOTE_FIXTURE_HOST_LAUNCH_LOG;
+  if (launchLog) {
+    fs.appendFileSync(
+      launchLog,
+      `${JSON.stringify({
+        pid: process.pid,
+        instanceId,
+        managementPort: port,
+        startedAt: Date.now(),
+      })}
+`
     );
   }
   process.stdout.write(`host-agent fixture listening on 127.0.0.1:${port}\n`);

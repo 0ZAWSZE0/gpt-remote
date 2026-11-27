@@ -69,6 +69,24 @@ For fast Windows fixture tests, `GPT_REMOTE_OPERATIONS_START_TIMEOUT_MS` and `GP
 
 Operation records, Audit Entries, and the ordered event sequence are currently an in-memory journal behind the Supervisor observation store. Ticket 09 replaces the backing journal with durable storage without changing the control state machine or HTTP/WebSocket DTOs.
 
+## Desired State, Recovery, and Unmanaged Instances
+
+The Supervisor owns `%LOCALAPPDATA%\GPT Remote Operations\data\supervisor.db`. It opens and migrates this SQLite database before publishing the session descriptor. The database is separate from Gateway data and currently persists Desired State, recovery-attempt timestamps, the recovery-exhausted marker, and stable-health evidence. The `JournalPort` seam is in place for ticket 09; the full event/audit/log retention stream is not implemented here.
+
+`GPT_REMOTE_OPERATIONS_DATA_DIR` overrides the database directory. When `GPT_REMOTE_OPERATIONS_RUNTIME_DIR` is set without a data-directory override, the isolated `<runtime-dir>\data` directory is used for tests.
+
+At startup the Supervisor reconciles Gateway first. Host Agent starts only after Gateway is healthy, and both roots auto-start only when their persisted Desired State is `running`. Owner Stop persists `stopped` before sending the graceful shutdown command, so a Supervisor restart does not restart an owner-stopped service.
+
+Unexpected Gateway and Host Agent exits use the fixed 5, 15, and 30 second retry delays, with at most three attempts in a rolling ten-minute window. Ten continuous healthy minutes clear the window. Automatic recovery never changes Desired State and never applies to the nested Codex app-server. Fixture tests may override recovery timing with:
+
+```text
+GPT_REMOTE_OPERATIONS_RECOVERY_DELAYS_MS=5000,15000,30000
+GPT_REMOTE_OPERATIONS_RECOVERY_WINDOW_MS=600000
+GPT_REMOTE_OPERATIONS_RECOVERY_HEALTHY_RESET_MS=600000
+```
+
+A matching Gateway or Host Agent process that is already listening on the configured endpoint is marked `unmanaged`. The Supervisor observes it but does not adopt, stop, or duplicate it. Mutating controls are rejected with `unmanaged_instance_present`.
+
 ## Session Descriptor
 
 The Supervisor publishes:

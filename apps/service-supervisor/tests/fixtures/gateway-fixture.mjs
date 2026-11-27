@@ -39,6 +39,23 @@ fs.writeFileSync(
   )
 );
 
+const launchLog = process.env.GPT_REMOTE_FIXTURE_LAUNCH_LOG;
+if (launchLog) {
+  fs.appendFileSync(
+    launchLog,
+    `${JSON.stringify({
+      argv: process.argv.slice(1),
+      host,
+      port,
+      instanceId: process.env.GPT_REMOTE_INSTANCE_ID ?? null,
+      supervised: process.env.GPT_REMOTE_SUPERVISED ?? null,
+      pid: process.pid,
+      startedAt: Date.now(),
+    })}
+`
+  );
+}
+
 const controlFile = process.env.GPT_REMOTE_FIXTURE_CONTROL_FILE;
 let healthRequests = 0;
 

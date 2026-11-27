@@ -6,6 +6,7 @@ use crate::operations_contract::{
     OperationAction, OperationStatus, PROTOCOL_MAJOR, PROTOCOL_MAJOR_HEADER, ServiceEventKind,
     ServiceId, ServiceOperation, ServiceOperationRequest,
 };
+use crate::persistence::StateStore;
 use crate::runtime::RootServiceRuntime;
 use reqwest::Client;
 use std::sync::Arc;
@@ -37,27 +38,22 @@ impl ServiceRuntimeCoordinator {
     pub fn start(
         config: &SupervisorConfig,
         observations: ObservationStore,
+        state_store: StateStore,
         host_management_port: u16,
         host_management_token: &str,
     ) -> Self {
-        let gateway_definition = ServiceDefinition::gateway(config);
         let host_agent_definition =
             ServiceDefinition::host_agent(config, host_management_port, host_management_token);
         let host_management = host_agent_definition
             .management
             .clone()
             .expect("Host Agent definition must include management endpoint");
-        let gateway = RootServiceRuntime::start(
-            gateway_definition,
-            observations.clone(),
-            config.gateway.start_timeout,
-            config.gateway.stop_timeout,
-        );
-        let host_agent = RootServiceRuntime::start(
+        let gateway = RootServiceRuntime::start(config, observations.clone(), state_store.clone());
+        let host_agent = RootServiceRuntime::new(
             host_agent_definition,
             observations.clone(),
-            config.host_agent.start_timeout,
-            config.host_agent.stop_timeout,
+            state_store,
+            config,
         );
         Self {
             gateway,
@@ -72,6 +68,14 @@ impl ServiceRuntimeCoordinator {
                 .build()
                 .expect("build Host Agent operation client"),
         }
+    }
+
+    pub fn gateway_runtime(&self) -> RootServiceRuntime {
+        self.gateway.clone()
+    }
+
+    pub fn host_agent_runtime(&self) -> RootServiceRuntime {
+        self.host_agent.clone()
     }
 
     pub async fn submit_operation(

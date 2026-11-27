@@ -290,7 +290,10 @@ StackSummary _deriveSummary(List<ServiceObservation> services) {
         service.gatewayConnectivity == null ||
         service.gatewayConnectivity == GatewayConnectivity.connected,
   );
-  return allServicesHealthy && connectivityHealthy
+  final allInstancesManaged = services.every(
+    (service) => service.instanceKind != InstanceKind.unmanaged,
+  );
+  return allServicesHealthy && connectivityHealthy && allInstancesManaged
       ? StackSummary.healthy
       : StackSummary.degraded;
 }

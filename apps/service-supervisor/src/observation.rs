@@ -6,6 +6,7 @@ use crate::operations_contract::{
     OperationStatus, PROTOCOL_MAJOR, PROTOCOL_VERSION, ServiceEvent, ServiceEventKind, ServiceId,
     ServiceObservation, ServiceOperation, ServiceTreeSnapshot, StackSummary,
 };
+use crate::persistence::StateStore;
 use chrono::{SecondsFormat, Utc};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
@@ -21,6 +22,7 @@ const RECENT_ENVELOPE_CAPACITY: usize = 1024;
 pub struct ObservationStore {
     inner: Arc<Mutex<ObservationInner>>,
     sender: broadcast::Sender<EventEnvelope>,
+    state_store: Option<StateStore>,
 }
 
 struct ObservationInner {
@@ -45,15 +47,36 @@ struct ServiceRuntime {
 
 impl ObservationStore {
     pub fn new(definitions: Vec<ServiceDefinition>) -> Self {
+        Self::build(definitions, None)
+    }
+
+    pub fn with_state(definitions: Vec<ServiceDefinition>, state_store: StateStore) -> Self {
+        Self::build(definitions, Some(state_store))
+    }
+
+    fn build(definitions: Vec<ServiceDefinition>, state_store: Option<StateStore>) -> Self {
         let (sender, _) = broadcast::channel(EVENT_BUFFER_CAPACITY);
         let services = definitions
             .into_iter()
-            .map(|definition| ServiceRuntime {
-                observation: initial_observation(&definition),
-                generation: 0,
-                consecutive_successes: 0,
-                consecutive_failures: 0,
-                last_valid_result_at: Instant::now(),
+            .map(|definition| {
+                let desired_state = if definition.service_id == ServiceId::CodexAppServer {
+                    state_store
+                        .as_ref()
+                        .and_then(|store| store.desired(ServiceId::HostAgent).ok())
+                        .unwrap_or(DesiredState::Running)
+                } else {
+                    state_store
+                        .as_ref()
+                        .and_then(|store| store.desired(definition.service_id).ok())
+                        .unwrap_or_else(|| default_desired(definition.service_id))
+                };
+                ServiceRuntime {
+                    observation: initial_observation(&definition, desired_state),
+                    generation: 0,
+                    consecutive_successes: 0,
+                    consecutive_failures: 0,
+                    last_valid_result_at: Instant::now(),
+                }
             })
             .collect();
         Self {
@@ -67,6 +90,7 @@ impl ObservationStore {
                 sender: sender.clone(),
             })),
             sender,
+            state_store,
         }
     }
 
@@ -133,6 +157,7 @@ impl ObservationStore {
             return;
         };
         inner.services[index].observation.desired_state = DesiredState::Running;
+        self.persist_desired(service_id, DesiredState::Running);
         inner.publish_state_change(
             index,
             ServiceEventKind::Lifecycle,
@@ -159,6 +184,7 @@ impl ObservationStore {
         runtime.observation.health_state = HealthState::Unknown;
         runtime.observation.desired_state = desired_state;
         runtime.observation.failure_category = None;
+        self.persist_desired(service_id, desired_state);
         inner.publish_state_change(
             index,
             ServiceEventKind::Lifecycle,
@@ -187,6 +213,7 @@ impl ObservationStore {
         runtime.observation.desired_state = desired_state;
         runtime.observation.failure_category = None;
         runtime.observation.initialization_state = None;
+        self.persist_desired(service_id, desired_state);
         runtime.observation.instance_kind = None;
         runtime.observation.instance_id = None;
         runtime.observation.health_evidence = None;
@@ -215,6 +242,7 @@ impl ObservationStore {
         runtime.observation.health_state = HealthState::Unknown;
         runtime.observation.desired_state = desired_state;
         runtime.observation.failure_category = Some(FailureCategory::GatewayUnreachable);
+        self.persist_desired(service_id, desired_state);
         inner.publish_state_change(
             index,
             ServiceEventKind::Lifecycle,
@@ -639,15 +667,6 @@ impl ObservationStore {
         Some(updated)
     }
 
-    pub fn record_force_stop_audit(
-        &self,
-        operation: &ServiceOperation,
-        outcome: AuditOutcome,
-        message: impl Into<String>,
-    ) -> AuditEntry {
-        self.record_operation_audit(operation, outcome, message, AuditSeverity::High)
-    }
-
     pub fn record_operation_audit(
         &self,
         operation: &ServiceOperation,
@@ -678,6 +697,33 @@ impl ObservationStore {
         entry
     }
 
+    pub fn record_force_stop_audit(
+        &self,
+        operation: &ServiceOperation,
+        outcome: AuditOutcome,
+        message: impl Into<String>,
+    ) -> AuditEntry {
+        let mut inner = self.inner.lock().expect("observation store poisoned");
+        let entry = AuditEntry {
+            id: Uuid::new_v4().to_string(),
+            sequence: inner.sequence + 1,
+            service_id: operation.service_id.expect("force stop has a Service ID"),
+            operation_id: operation.id.clone(),
+            client_operation_id: operation.client_operation_id.clone(),
+            action: operation.action,
+            severity: AuditSeverity::High,
+            outcome,
+            occurred_at: timestamp(),
+            message: message.into(),
+        };
+        inner.audit_entries.push(entry.clone());
+        inner.publish(
+            EventType::AuditEntry,
+            serde_json::to_value(&entry).expect("serialize Audit Entry"),
+        );
+        entry
+    }
+
     pub fn record_service_event(
         &self,
         service_id: ServiceId,
@@ -688,6 +734,64 @@ impl ObservationStore {
         let mut inner = self.inner.lock().expect("observation store poisoned");
         if let Some(index) = inner.index(service_id) {
             inner.publish_state_change(index, kind, severity, message);
+        }
+    }
+
+    pub fn mark_unmanaged(
+        &self,
+        service_id: ServiceId,
+        health_state: HealthState,
+        failure_category: Option<FailureCategory>,
+        checked_at: Option<String>,
+    ) {
+        let mut inner = self.inner.lock().expect("observation store poisoned");
+        let Some(index) = inner.index(service_id) else {
+            return;
+        };
+        let runtime = &mut inner.services[index];
+        runtime.generation = runtime.generation.wrapping_add(1);
+        runtime.observation.lifecycle_state = LifecycleState::Running;
+        runtime.observation.health_state = health_state;
+        runtime.observation.failure_category = failure_category;
+        runtime.observation.instance_kind = Some(InstanceKind::Unmanaged);
+        runtime.observation.instance_id = None;
+        runtime.observation.health_evidence = match health_state {
+            HealthState::Healthy => checked_at.map(|checked_at| HealthEvidence {
+                result: HealthProbeResult::Healthy,
+                checked_at,
+                consecutive_successes: 1,
+                consecutive_failures: 0,
+                failure_category: None,
+            }),
+            HealthState::Unhealthy => checked_at.map(|checked_at| HealthEvidence {
+                result: HealthProbeResult::Unhealthy,
+                checked_at,
+                consecutive_successes: 0,
+                consecutive_failures: 1,
+                failure_category,
+            }),
+            HealthState::Unknown => None,
+        };
+        inner.publish_state_change(
+            index,
+            ServiceEventKind::Process,
+            if health_state == HealthState::Healthy {
+                EventSeverity::Warning
+            } else {
+                EventSeverity::Error
+            },
+            &format!(
+                "{} is running as an Unmanaged Instance and will not be adopted or controlled.",
+                service_label(service_id)
+            ),
+        );
+    }
+
+    fn persist_desired(&self, service_id: ServiceId, desired_state: DesiredState) {
+        if let Some(store) = &self.state_store
+            && let Err(error) = store.set_desired(service_id, desired_state)
+        {
+            tracing::error!(%error, ?service_id, ?desired_state, "could not persist Desired State");
         }
     }
 
@@ -841,13 +945,16 @@ impl OperationStatus {
     }
 }
 
-fn initial_observation(definition: &ServiceDefinition) -> ServiceObservation {
+fn initial_observation(
+    definition: &ServiceDefinition,
+    desired_state: DesiredState,
+) -> ServiceObservation {
     ServiceObservation {
         service_id: definition.service_id,
         parent_service_id: definition.parent_service_id,
         lifecycle_state: LifecycleState::Stopped,
         health_state: HealthState::Unknown,
-        desired_state: DesiredState::Running,
+        desired_state,
         gateway_connectivity: None,
         failure_category: None,
         initialization_state: None,
@@ -899,12 +1006,21 @@ fn stack_summary(observations: &[ServiceObservation]) -> StackSummary {
             None | Some(GatewayConnectivity::Connected)
         )
     });
-    if all_services_healthy && connectivity_healthy {
+    if all_services_healthy
+        && connectivity_healthy
+        && observations
+            .iter()
+            .all(|service| service.instance_kind != Some(InstanceKind::Unmanaged))
+    {
         return StackSummary::Healthy;
     }
 
     // Healthy root processes with an impaired nested service or dependency are degraded.
     StackSummary::Degraded
+}
+
+fn default_desired(_service_id: ServiceId) -> DesiredState {
+    DesiredState::Running
 }
 
 fn service_label(service_id: ServiceId) -> &'static str {

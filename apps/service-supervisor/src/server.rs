@@ -8,6 +8,8 @@ use crate::operations_contract::{
     ApiError, ErrorEnvelope, EventEnvelope, EventType, PROTOCOL_MAJOR, PROTOCOL_MAJOR_HEADER,
     PROTOCOL_VERSION, ServiceId, ServiceOperationRequest, SessionDescriptor, SessionHandshake,
 };
+use crate::persistence::StateStore;
+use crate::runtime::RuntimeTasks;
 use anyhow::{Context, Result};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -47,6 +49,7 @@ struct EventsQuery {
 
 pub async fn run(config: SupervisorConfig) -> Result<()> {
     let _instance = InstanceGuard::acquire(&config.runtime_dir)?;
+    let state_store = StateStore::open(&config.data_dir)?;
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
@@ -81,14 +84,18 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
         None => free_loopback_port()?,
     };
     let host_management_token = generate_session_token();
-    let observations = ObservationStore::new(vec![
-        ServiceDefinition::gateway(&config),
-        ServiceDefinition::host_agent(&config, host_management_port, &host_management_token),
-        ServiceDefinition::observed_app_server(),
-    ]);
+    let observations = ObservationStore::with_state(
+        vec![
+            ServiceDefinition::gateway(&config),
+            ServiceDefinition::host_agent(&config, host_management_port, &host_management_token),
+            ServiceDefinition::observed_app_server(),
+        ],
+        state_store.clone(),
+    );
     let runtime = ServiceRuntimeCoordinator::start(
         &config,
         observations.clone(),
+        state_store.clone(),
         host_management_port,
         &host_management_token,
     );
@@ -96,9 +103,18 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
         token: Arc::from(token),
         handshake,
         observations: observations.clone(),
-        runtime,
+        runtime: runtime.clone(),
     };
     let router = router(state);
+    let _runtime_tasks = RuntimeTasks::start(
+        &config,
+        observations,
+        state_store,
+        runtime.gateway_runtime(),
+        runtime.host_agent_runtime(),
+    )
+    .await;
+
     info!(
         address = %address,
         descriptor = %config.runtime_dir.join(crate::descriptor::DESCRIPTOR_FILE_NAME).display(),
