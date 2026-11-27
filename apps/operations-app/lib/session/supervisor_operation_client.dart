@@ -15,6 +15,18 @@ abstract interface class SupervisorOperationClient {
     String? confirmation,
   });
 
+  Future<ServiceOperation> submitStack({
+    required OperationAction action,
+    required String clientOperationId,
+    String? confirmation,
+  });
+
+  Future<ServiceOperation> choose({
+    required String operationId,
+    required StackChoice choice,
+    required String confirmation,
+  });
+
   Future<ServiceOperation> getOperation(String operationId);
 }
 
@@ -74,6 +86,39 @@ final class LoopbackSupervisorOperationClient
       body: <String, dynamic>{
         'clientOperationId': clientOperationId,
         'action': action.wireValue,
+        'confirmation': confirmation,
+      },
+    );
+  }
+
+  @override
+  Future<ServiceOperation> submitStack({
+    required OperationAction action,
+    required String clientOperationId,
+    String? confirmation,
+  }) {
+    return _request(
+      method: 'POST',
+      path: '/v1/stack/operations',
+      body: <String, dynamic>{
+        'clientOperationId': clientOperationId,
+        'action': action.wireValue,
+        'confirmation': confirmation,
+      },
+    );
+  }
+
+  @override
+  Future<ServiceOperation> choose({
+    required String operationId,
+    required StackChoice choice,
+    required String confirmation,
+  }) {
+    return _request(
+      method: 'POST',
+      path: '$operationsOperationPathPrefix$operationId/choice',
+      body: <String, dynamic>{
+        'choice': choice.wireValue,
         'confirmation': confirmation,
       },
     );

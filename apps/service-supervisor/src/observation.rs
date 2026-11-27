@@ -570,6 +570,73 @@ impl ObservationStore {
         );
     }
 
+    pub fn current_generation(&self, service_id: ServiceId) -> Option<u64> {
+        let inner = self.inner.lock().expect("observation store poisoned");
+        inner
+            .services
+            .get(inner.index(service_id)?)
+            .map(|service| service.generation)
+    }
+
+    pub fn register_stack_operation(&self, operation: ServiceOperation) {
+        let affected = stack_service_ids(&operation);
+        let mut inner = self.inner.lock().expect("observation store poisoned");
+        inner
+            .client_operations
+            .insert(operation.client_operation_id.clone(), operation.id.clone());
+        inner
+            .operations
+            .insert(operation.id.clone(), operation.clone());
+        for service_id in &affected {
+            if let Some(index) = inner.index(*service_id) {
+                inner.services[index].observation.current_operation_id = Some(operation.id.clone());
+            }
+        }
+        inner.publish_operation(&operation);
+        for service_id in affected {
+            if let Some(index) = inner.index(service_id) {
+                inner.publish_observation(index);
+            }
+        }
+    }
+
+    pub fn update_stack_operation(&self, operation: ServiceOperation) {
+        let affected = stack_service_ids(&operation);
+        let terminal = operation.status.is_terminal();
+        let mut inner = self.inner.lock().expect("observation store poisoned");
+        inner
+            .client_operations
+            .insert(operation.client_operation_id.clone(), operation.id.clone());
+        inner
+            .operations
+            .insert(operation.id.clone(), operation.clone());
+        inner.publish_operation(&operation);
+        if terminal {
+            for service_id in affected {
+                if let Some(index) = inner.index(service_id)
+                    && inner.services[index]
+                        .observation
+                        .current_operation_id
+                        .as_deref()
+                        == Some(operation.id.as_str())
+                {
+                    inner.services[index].observation.current_operation_id = None;
+                    inner.publish_observation(index);
+                }
+            }
+        }
+    }
+
+    pub fn load_stack_operations(&self, operations: Vec<ServiceOperation>) {
+        let mut inner = self.inner.lock().expect("observation store poisoned");
+        for operation in operations {
+            inner
+                .client_operations
+                .insert(operation.client_operation_id.clone(), operation.id.clone());
+            inner.operations.insert(operation.id.clone(), operation);
+        }
+    }
+
     pub fn operation_for_client(&self, client_operation_id: &str) -> Option<ServiceOperation> {
         let inner = self.inner.lock().expect("observation store poisoned");
         inner
@@ -607,6 +674,7 @@ impl ObservationStore {
             message: Some("Service Operation started.".to_string()),
             created_at: now.clone(),
             updated_at: now,
+            stack: None,
         };
         inner
             .client_operations
@@ -681,6 +749,35 @@ impl ObservationStore {
             service_id: operation
                 .service_id
                 .expect("audited operation has a Service ID"),
+            operation_id: operation.id.clone(),
+            client_operation_id: operation.client_operation_id.clone(),
+            action: operation.action,
+            severity,
+            outcome,
+            occurred_at: timestamp(),
+            message: message.into(),
+        };
+        inner.audit_entries.push(entry.clone());
+        inner.publish(
+            EventType::AuditEntry,
+            serde_json::to_value(&entry).expect("serialize Audit Entry"),
+        );
+        entry
+    }
+
+    pub fn record_stack_operation_audit(
+        &self,
+        operation: &ServiceOperation,
+        service_id: ServiceId,
+        outcome: AuditOutcome,
+        message: impl Into<String>,
+        severity: AuditSeverity,
+    ) -> AuditEntry {
+        let mut inner = self.inner.lock().expect("observation store poisoned");
+        let entry = AuditEntry {
+            id: Uuid::new_v4().to_string(),
+            sequence: inner.sequence + 1,
+            service_id,
             operation_id: operation.id.clone(),
             client_operation_id: operation.client_operation_id.clone(),
             action: operation.action,
@@ -1021,6 +1118,14 @@ fn stack_summary(observations: &[ServiceObservation]) -> StackSummary {
 
 fn default_desired(_service_id: ServiceId) -> DesiredState {
     DesiredState::Running
+}
+
+fn stack_service_ids(operation: &ServiceOperation) -> Vec<ServiceId> {
+    operation
+        .stack
+        .as_ref()
+        .map(|stack| stack.steps.iter().map(|step| step.service_id).collect())
+        .unwrap_or_default()
 }
 
 fn service_label(service_id: ServiceId) -> &'static str {

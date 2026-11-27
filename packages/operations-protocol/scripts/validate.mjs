@@ -145,6 +145,16 @@ const expectedEnums = {
     "cancelled",
     "stop-timed-out",
   ],
+  StackStepStatus: [
+    "pending",
+    "running",
+    "succeeded",
+    "failed",
+    "skipped",
+    "stop-timed-out",
+    "cancelled",
+  ],
+  StackChoice: ["force-stop", "continue-without-gateway"],
 };
 for (const [name, expected] of Object.entries(expectedEnums)) {
   assert(

@@ -161,6 +161,7 @@ fn service<'a>(snapshot: &'a Value, id: &str) -> &'a Value {
 }
 
 async fn wait_ready(client: &reqwest::Client, port: u16, token: &str) -> Value {
+    let mut consecutive_ready = 0;
     for _ in 0..240 {
         let snapshot = get_services(client, port, token).await;
         let host = service(&snapshot, "host-agent");
@@ -169,7 +170,12 @@ async fn wait_ready(client: &reqwest::Client, port: u16, token: &str) -> Value {
             && host["gatewayConnectivity"] == "connected"
             && app["healthState"] == "healthy"
         {
-            return snapshot;
+            consecutive_ready += 1;
+            if consecutive_ready >= 3 {
+                return snapshot;
+            }
+        } else {
+            consecutive_ready = 0;
         }
         sleep(Duration::from_millis(25)).await;
     }

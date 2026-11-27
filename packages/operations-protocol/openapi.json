@@ -829,6 +829,205 @@
           }
         }
       }
+    },
+    "/v1/stack/operations": {
+      "post": {
+        "operationId": "submitStackOperation",
+        "summary": "Submit an idempotent dependency-ordered Stack Operation",
+        "parameters": [
+          {
+            "name": "X-Operations-Protocol-Major",
+            "in": "header",
+            "required": true,
+            "description": "Major version implemented by the Operations App.",
+            "schema": {
+              "type": "integer",
+              "const": 1
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceOperationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Idempotent duplicate returns the original Stack Operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceOperation"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Stack Operation accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceOperation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or unconfirmed Stack Operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Untrusted browser Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Required Managed Service is absent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting operation or unresolved Managed Instance state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Unsupported operations protocol major",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/operations/{id}/choice": {
+      "post": {
+        "operationId": "chooseStackOperationTimeoutAction",
+        "summary": "Resolve a waiting Stack Operation stop timeout",
+        "parameters": [
+          {
+            "name": "X-Operations-Protocol-Major",
+            "in": "header",
+            "required": true,
+            "description": "Major version implemented by the Operations App.",
+            "schema": {
+              "type": "integer",
+              "const": 1
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StackChoiceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Choice accepted or idempotently repeated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceOperation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or unconfirmed timeout choice",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Operation is not waiting for this choice",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Unsupported operations protocol major",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -941,7 +1140,8 @@
           "rollback_unavailable",
           "service_not_found",
           "stale_operation",
-          "supervisor_unavailable"
+          "supervisor_unavailable",
+          "unmanaged_instance_present"
         ]
       },
       "ApiError": {
@@ -1200,7 +1400,8 @@
           "progress",
           "message",
           "createdAt",
-          "updatedAt"
+          "updatedAt",
+          "stack"
         ],
         "properties": {
           "id": {
@@ -1242,6 +1443,16 @@
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "stack": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StackOperationView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -1564,6 +1775,138 @@
             "format": "date-time"
           }
         }
+      },
+      "StackStepStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "running",
+          "succeeded",
+          "failed",
+          "skipped",
+          "stop-timed-out",
+          "cancelled"
+        ]
+      },
+      "StackStep": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "stepId",
+          "serviceId",
+          "status",
+          "forced",
+          "reasonCode",
+          "failureCategory",
+          "message",
+          "startedAt",
+          "finishedAt"
+        ],
+        "properties": {
+          "stepId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "serviceId": {
+            "$ref": "#/components/schemas/ServiceId"
+          },
+          "status": {
+            "$ref": "#/components/schemas/StackStepStatus"
+          },
+          "forced": {
+            "type": "boolean"
+          },
+          "reasonCode": {
+            "type": ["string", "null"]
+          },
+          "failureCategory": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FailureCategory"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "message": {
+            "type": ["string", "null"]
+          },
+          "startedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "finishedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          }
+        }
+      },
+      "StackChoicePrompt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["reason", "options"],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "enum": ["host-agent-stop-timeout"]
+          },
+          "options": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/components/schemas/StackChoice"
+            }
+          }
+        }
+      },
+      "StackOperationView": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["steps", "currentStepId", "choice"],
+        "properties": {
+          "steps": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 3,
+            "items": {
+              "$ref": "#/components/schemas/StackStep"
+            }
+          },
+          "currentStepId": {
+            "type": ["string", "null"]
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StackChoicePrompt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "StackChoiceRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["choice", "confirmation"],
+        "properties": {
+          "choice": {
+            "$ref": "#/components/schemas/StackChoice"
+          },
+          "confirmation": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "StackChoice": {
+        "type": "string",
+        "enum": ["force-stop", "continue-without-gateway"]
       }
     }
   }

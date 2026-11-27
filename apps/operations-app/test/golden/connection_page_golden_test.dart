@@ -177,6 +177,89 @@ void main() {
       matchesGoldenFile('goldens/disconnected-light-1024x720.png'),
     );
   });
+  testWidgets('Stop all confirmation at 1440x900 light', (tester) async {
+    final driver = _healthyDriver();
+    addTearDown(driver.dispose);
+    await _pumpGolden(
+      tester,
+      size: const Size(1440, 900),
+      brightness: Brightness.light,
+      connector: _FixedConnector(testConnectedSession()),
+      observationFactory: driver.factory,
+    );
+    await tester.tap(find.byKey(const Key('stack-stop-all')));
+    await tester.pumpAndSettle();
+    await expectLater(
+      find.byType(MaterialApp),
+      matchesGoldenFile('goldens/stack-stop-confirmation-light-1440x900.png'),
+    );
+  });
+
+  testWidgets('Stop all confirmation at 1024x720 light', (tester) async {
+    final driver = _healthyDriver();
+    addTearDown(driver.dispose);
+    await _pumpGolden(
+      tester,
+      size: const Size(1024, 720),
+      brightness: Brightness.light,
+      connector: _FixedConnector(testConnectedSession()),
+      observationFactory: driver.factory,
+    );
+    await tester.tap(find.byKey(const Key('stack-stop-all')));
+    await tester.pumpAndSettle();
+    await expectLater(
+      find.byType(MaterialApp),
+      matchesGoldenFile('goldens/stack-stop-confirmation-light-1024x720.png'),
+    );
+  });
+
+  testWidgets('Stop all waiting choice at 1440x900 light', (tester) async {
+    final driver = _waitingStackDriver();
+    addTearDown(driver.dispose);
+    await _pumpGolden(
+      tester,
+      size: const Size(1440, 900),
+      brightness: Brightness.light,
+      connector: _FixedConnector(testConnectedSession()),
+      observationFactory: driver.factory,
+    );
+    await expectLater(
+      find.byType(Scaffold),
+      matchesGoldenFile('goldens/stack-stop-waiting-light-1440x900.png'),
+    );
+  });
+
+  testWidgets('Stop all waiting choice at 1440x900 dark', (tester) async {
+    final driver = _waitingStackDriver();
+    addTearDown(driver.dispose);
+    await _pumpGolden(
+      tester,
+      size: const Size(1440, 900),
+      brightness: Brightness.dark,
+      connector: _FixedConnector(testConnectedSession()),
+      observationFactory: driver.factory,
+    );
+    await expectLater(
+      find.byType(Scaffold),
+      matchesGoldenFile('goldens/stack-stop-waiting-dark-1440x900.png'),
+    );
+  });
+
+  testWidgets('Stop all waiting choice at 1024x720 light', (tester) async {
+    final driver = _waitingStackDriver();
+    addTearDown(driver.dispose);
+    await _pumpGolden(
+      tester,
+      size: const Size(1024, 720),
+      brightness: Brightness.light,
+      connector: _FixedConnector(testConnectedSession()),
+      observationFactory: driver.factory,
+    );
+    await expectLater(
+      find.byType(Scaffold),
+      matchesGoldenFile('goldens/stack-stop-waiting-light-1024x720.png'),
+    );
+  });
 }
 
 ObservationStreamDriver _healthyDriver() {
@@ -229,4 +312,61 @@ final class _FixedConnector implements SupervisorConnector {
 
   @override
   Future<SupervisorConnectionResult> connect() async => result;
+}
+
+ObservationStreamDriver _waitingStackDriver() {
+  final snapshot = testSnapshot(<ServiceObservation>[
+    testGatewayObservation(),
+    testGatewayObservation(
+      serviceId: ServiceId.hostAgent,
+      gatewayConnectivity: GatewayConnectivity.connected,
+    ),
+    testGatewayObservation(
+      serviceId: ServiceId.codexAppServer,
+      parentServiceId: ServiceId.hostAgent,
+      initializationState: AppServerInitializationState.initialized,
+    ),
+  ]);
+  final operation = testStackOperation(
+    status: OperationStatus.waitingForUserChoice,
+    progress: 0.5,
+    message: 'Host Agent did not stop gracefully.',
+    currentStepId: 'host-agent-stop',
+    choice: const StackChoicePrompt(
+      reason: 'host-agent-stop-timeout',
+      options: <StackChoice>[
+        StackChoice.forceStop,
+        StackChoice.continueWithoutGateway,
+      ],
+    ),
+    steps: <StackStep>[
+      testStackStep(
+        stepId: 'host-agent-stop',
+        serviceId: ServiceId.hostAgent,
+        status: StackStepStatus.stopTimedOut,
+        reasonCode: 'graceful_stop_timeout',
+        message: 'Host Agent did not stop within 15 seconds.',
+      ),
+      testStackStep(
+        stepId: 'codex-app-server-stop',
+        serviceId: ServiceId.codexAppServer,
+        status: StackStepStatus.stopTimedOut,
+        reasonCode: 'host_agent_stop_timeout',
+        message: 'The nested process remains owned by Host Agent.',
+      ),
+      testStackStep(stepId: 'gateway-stop', serviceId: ServiceId.gateway),
+    ],
+  );
+  return ObservationStreamDriver(<EventEnvelope>[
+    testEnvelope(
+      eventType: EventType.snapshot,
+      sequence: 0,
+      payload: snapshot.toJson(),
+    ),
+    testEnvelope(
+      eventType: EventType.operation,
+      sequence: 1,
+      payload: operation.toJson(),
+    ),
+  ]);
 }

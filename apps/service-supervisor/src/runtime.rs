@@ -33,6 +33,32 @@ pub struct RootServiceRuntime {
 
 pub type GatewayRuntime = RootServiceRuntime;
 
+#[derive(Debug, Clone)]
+pub enum StackStartOutcome {
+    AlreadySatisfied,
+    Started,
+    Failed {
+        reason_code: &'static str,
+        message: String,
+        failure_category: Option<FailureCategory>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum StackStopOutcome {
+    AlreadyStopped,
+    Stopped,
+    TimedOut {
+        reason_code: &'static str,
+        message: String,
+    },
+    Failed {
+        reason_code: &'static str,
+        message: String,
+        failure_category: Option<FailureCategory>,
+    },
+}
+
 struct RootServiceRuntimeInner {
     definition: ServiceDefinition,
     observations: ObservationStore,
@@ -116,6 +142,10 @@ impl RootServiceRuntime {
 
     pub fn service_id(&self) -> ServiceId {
         self.inner.definition.service_id
+    }
+
+    pub fn start_timeout(&self) -> Duration {
+        self.inner.start_timeout
     }
 
     pub fn try_operation_gate(&self) -> Result<OwnedMutexGuard<()>, OperationRejection> {
@@ -465,6 +495,259 @@ impl RootServiceRuntime {
         }
     }
 
+    pub async fn ensure_healthy_for_stack(&self) -> StackStartOutcome {
+        let service_id = self.inner.definition.service_id;
+        if self.detect_unmanaged().await {
+            return StackStartOutcome::Failed {
+                reason_code: "unmanaged_instance_present",
+                message: "A matching process is running outside the Service Supervisor."
+                    .to_string(),
+                failure_category: None,
+            };
+        }
+        let Some(observation) = self.inner.observations.service(service_id) else {
+            return StackStartOutcome::Failed {
+                reason_code: "service_not_found",
+                message: "The required Managed Service is not registered.".to_string(),
+                failure_category: None,
+            };
+        };
+        if observation.lifecycle_state == LifecycleState::StopTimedOut {
+            return StackStartOutcome::Failed {
+                reason_code: "force_stop_required",
+                message: "The service previously timed out while stopping and requires Force Stop."
+                    .to_string(),
+                failure_category: None,
+            };
+        }
+
+        let mut generation = self
+            .inner
+            .observations
+            .current_generation(service_id)
+            .unwrap_or(0);
+        if observation.lifecycle_state == LifecycleState::Running
+            && observation.health_state == HealthState::Healthy
+        {
+            self.inner
+                .observations
+                .mark_start_succeeded(service_id, generation);
+            return StackStartOutcome::AlreadySatisfied;
+        }
+
+        let has_instance = self.inner.process.lock().await.instance.is_some();
+        if !has_instance
+            && matches!(
+                observation.lifecycle_state,
+                LifecycleState::Stopped | LifecycleState::Failed | LifecycleState::Unknown
+            )
+        {
+            generation = match self.spawn_instance(None).await {
+                Ok(generation) => generation,
+                Err(error) => {
+                    return StackStartOutcome::Failed {
+                        reason_code: "start_failed",
+                        message: format!("The service process failed to start: {error:#}"),
+                        failure_category: Some(failure_category(service_id)),
+                    };
+                }
+            };
+        }
+
+        let deadline = std::time::Instant::now() + self.inner.start_timeout;
+        loop {
+            if self.inner.observations.is_healthy(service_id, generation) {
+                self.inner
+                    .observations
+                    .mark_start_succeeded(service_id, generation);
+                return StackStartOutcome::Started;
+            }
+            match self
+                .inner
+                .observations
+                .lifecycle_state(service_id, generation)
+            {
+                Some(
+                    LifecycleState::Stopped | LifecycleState::Failed | LifecycleState::Unknown,
+                ) => {
+                    return StackStartOutcome::Failed {
+                        reason_code: "start_failed",
+                        message: "The service exited before reaching healthy state.".to_string(),
+                        failure_category: Some(failure_category(service_id)),
+                    };
+                }
+                _ if std::time::Instant::now() >= deadline => {
+                    return StackStartOutcome::Failed {
+                        reason_code: "health_timeout",
+                        message: format!(
+                            "{} did not become healthy within {} seconds; the process was left running for inspection.",
+                            service_label(service_id),
+                            self.inner.start_timeout.as_secs_f32()
+                        ),
+                        failure_category: None,
+                    };
+                }
+                _ => tokio::time::sleep(OPERATION_POLL_INTERVAL).await,
+            }
+        }
+    }
+
+    pub async fn graceful_stop_for_stack(&self) -> StackStopOutcome {
+        let service_id = self.inner.definition.service_id;
+        let mut process = self.inner.process.lock().await;
+        let generation = process.generation;
+        let Some(instance) = process.instance.as_mut() else {
+            self.inner.observations.mark_stopped(
+                service_id,
+                generation,
+                DesiredState::Stopped,
+                "The service is already stopped.",
+            );
+            return StackStopOutcome::AlreadyStopped;
+        };
+        self.inner
+            .observations
+            .mark_stopping(service_id, generation, DesiredState::Stopped);
+        if let Err(error) = instance.request_shutdown() {
+            self.inner.observations.mark_stop_timed_out(
+                service_id,
+                generation,
+                DesiredState::Stopped,
+            );
+            return StackStopOutcome::TimedOut {
+                reason_code: "control_channel_failed",
+                message: format!(
+                    "The graceful shutdown control channel failed; Force Stop is required: {error:#}"
+                ),
+            };
+        }
+
+        let deadline = std::time::Instant::now() + self.inner.stop_timeout;
+        loop {
+            match instance.status() {
+                Ok(Some(_)) => {
+                    process.instance.take();
+                    process.abort_tasks();
+                    self.inner.observations.mark_stopped(
+                        service_id,
+                        generation,
+                        DesiredState::Stopped,
+                        "The service stopped after the graceful shutdown command.",
+                    );
+                    return StackStopOutcome::Stopped;
+                }
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    tokio::time::sleep(OPERATION_POLL_INTERVAL).await;
+                }
+                Ok(None) => {
+                    self.inner.observations.mark_stop_timed_out(
+                        service_id,
+                        generation,
+                        DesiredState::Stopped,
+                    );
+                    return StackStopOutcome::TimedOut {
+                        reason_code: "graceful_stop_timeout",
+                        message: format!(
+                            "{} did not stop within {} seconds; Force Stop is required.",
+                            service_label(service_id),
+                            self.inner.stop_timeout.as_secs_f32()
+                        ),
+                    };
+                }
+                Err(error) => {
+                    self.inner.observations.mark_stop_timed_out(
+                        service_id,
+                        generation,
+                        DesiredState::Stopped,
+                    );
+                    return StackStopOutcome::Failed {
+                        reason_code: "stop_verification_failed",
+                        message: format!(
+                            "Could not verify graceful stop for {}: {error:#}. Force Stop is required.",
+                            service_label(service_id)
+                        ),
+                        failure_category: Some(failure_category(service_id)),
+                    };
+                }
+            }
+        }
+    }
+
+    pub async fn force_stop_for_stack(&self) -> StackStopOutcome {
+        let service_id = self.inner.definition.service_id;
+        let mut process = self.inner.process.lock().await;
+        let generation = process.generation;
+        let Some(instance) = process.instance.as_mut() else {
+            self.inner.observations.mark_stopped(
+                service_id,
+                generation,
+                DesiredState::Stopped,
+                "The service is already stopped.",
+            );
+            return StackStopOutcome::AlreadyStopped;
+        };
+        self.inner
+            .observations
+            .mark_stopping(service_id, generation, DesiredState::Stopped);
+        if let Err(error) = instance.force_terminate().await {
+            self.inner.observations.mark_stop_timed_out(
+                service_id,
+                generation,
+                DesiredState::Stopped,
+            );
+            return StackStopOutcome::Failed {
+                reason_code: "force_stop_failed",
+                message: format!("Force Stop failed: {error:#}"),
+                failure_category: Some(failure_category(service_id)),
+            };
+        }
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match instance.status() {
+                Ok(Some(_)) => {
+                    process.instance.take();
+                    process.abort_tasks();
+                    self.inner.observations.mark_stopped(
+                        service_id,
+                        generation,
+                        DesiredState::Stopped,
+                        "The Managed Service and its process tree were force stopped.",
+                    );
+                    return StackStopOutcome::Stopped;
+                }
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    tokio::time::sleep(OPERATION_POLL_INTERVAL).await;
+                }
+                Ok(None) => {
+                    self.inner.observations.mark_stop_timed_out(
+                        service_id,
+                        generation,
+                        DesiredState::Stopped,
+                    );
+                    return StackStopOutcome::Failed {
+                        reason_code: "force_stop_did_not_exit",
+                        message: "Force Stop was requested but the process did not exit."
+                            .to_string(),
+                        failure_category: Some(failure_category(service_id)),
+                    };
+                }
+                Err(error) => {
+                    self.inner.observations.mark_stop_timed_out(
+                        service_id,
+                        generation,
+                        DesiredState::Stopped,
+                    );
+                    return StackStopOutcome::Failed {
+                        reason_code: "force_stop_verification_failed",
+                        message: format!("Could not verify Force Stop result: {error:#}"),
+                        failure_category: Some(failure_category(service_id)),
+                    };
+                }
+            }
+        }
+    }
+
     async fn spawn_instance(&self, operation_id: Option<&str>) -> anyhow::Result<u64> {
         let mut process = self.inner.process.lock().await;
         if process.instance.is_some() {
@@ -714,6 +997,9 @@ impl RootServiceRuntime {
     }
 
     async fn detect_unmanaged(&self) -> bool {
+        if self.inner.process.lock().await.instance.is_some() {
+            return false;
+        }
         if self
             .inner
             .observations

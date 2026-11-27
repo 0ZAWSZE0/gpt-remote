@@ -280,3 +280,44 @@ test("generator check accepts Windows checkout line endings", () => {
     rmSync(fixture, { recursive: true, force: true });
   }
 });
+
+test("stack operations expose ordered steps and an explicit timeout choice", () => {
+  const contract = readJson("openapi.json");
+  const schemas = contract.components.schemas;
+
+  assert.deepEqual(schemas.StackStepStatus.enum, [
+    "pending",
+    "running",
+    "succeeded",
+    "failed",
+    "skipped",
+    "stop-timed-out",
+    "cancelled",
+  ]);
+  assert.ok(schemas.ServiceOperation.required.includes("stack"));
+  assert.equal(
+    schemas.ServiceOperation.properties.stack.anyOf[0].$ref,
+    "#/components/schemas/StackOperationView"
+  );
+  assert.equal(
+    schemas.StackChoicePrompt.properties.options.items.$ref,
+    "#/components/schemas/StackChoice"
+  );
+  assert.equal(
+    schemas.StackChoiceRequest.properties.choice.$ref,
+    "#/components/schemas/StackChoice"
+  );
+  assert.ok(schemas.ErrorCode.enum.includes("unmanaged_instance_present"));
+  assert.ok(contract.paths["/v1/stack/operations"].post);
+  assert.ok(contract.paths["/v1/operations/{id}/choice"].post);
+  assert.equal(contract.paths["/v1/operations/{id}/cancel"], undefined);
+  assert.equal(schemas.OperationCancelRequest, undefined);
+
+  const rust = readText("generated/rust/operations_contract.rs");
+  const dart = readText("dart/lib/operations_protocol.dart");
+  for (const source of [rust, dart]) {
+    assert.match(source, /StackStepStatus/);
+    assert.match(source, /StackOperationView/);
+    assert.match(source, /StackChoiceRequest/);
+  }
+});

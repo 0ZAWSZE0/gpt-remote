@@ -6,7 +6,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::operations_contract::{DesiredState, ServiceId};
+use crate::operations_contract::{
+    DesiredState, OperationAction, OperationStatus, ServiceId, ServiceOperation, StackStepStatus,
+};
 
 pub trait JournalPort: Send + Sync {
     fn append(&self, record: &JournalRecord) -> Result<()>;
@@ -37,9 +39,10 @@ impl JournalPort for NoopJournal {
     }
 }
 
-const MIGRATIONS: &[(i64, &str)] = &[(
-    1,
-    "CREATE TABLE IF NOT EXISTS service_desired_state (
+const MIGRATIONS: &[(i64, &str)] = &[
+    (
+        1,
+        "CREATE TABLE IF NOT EXISTS service_desired_state (
          service_id TEXT PRIMARY KEY,
          desired_state TEXT NOT NULL,
          updated_at_ms INTEGER NOT NULL
@@ -55,7 +58,21 @@ const MIGRATIONS: &[(i64, &str)] = &[(
          exhausted INTEGER NOT NULL DEFAULT 0,
          updated_at_ms INTEGER NOT NULL
      );",
-)];
+    ),
+    (
+        2,
+        "CREATE TABLE IF NOT EXISTS stack_operation (
+             operation_id TEXT PRIMARY KEY,
+             client_operation_id TEXT NOT NULL UNIQUE,
+             status TEXT NOT NULL,
+             operation_json TEXT NOT NULL,
+             created_at_ms INTEGER NOT NULL,
+             updated_at_ms INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS stack_operation_status
+             ON stack_operation(status, updated_at_ms);",
+    ),
+];
 
 #[derive(Clone)]
 pub struct StateStore {
@@ -262,6 +279,123 @@ impl StateStore {
         )
     }
 
+    pub fn upsert_stack_operation(&self, operation: &ServiceOperation) -> Result<()> {
+        if !matches!(
+            operation.action,
+            OperationAction::StartAll | OperationAction::StopAll
+        ) || operation.service_id.is_some()
+        {
+            anyhow::bail!("stack_operation rows require a stack action with no service ID");
+        }
+        if operation.stack.is_none() {
+            anyhow::bail!("stack_operation rows require an ordered stack view");
+        }
+        let operation_json = serde_json::to_string(operation)?;
+        self.inner.lock().expect("state store poisoned").execute(
+            "INSERT INTO stack_operation(
+                 operation_id, client_operation_id, status, operation_json,
+                 created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(operation_id) DO UPDATE SET
+               client_operation_id = excluded.client_operation_id,
+               status = excluded.status,
+               operation_json = excluded.operation_json,
+               updated_at_ms = excluded.updated_at_ms",
+            params![
+                operation.id,
+                operation.client_operation_id,
+                operation_status_key(operation.status),
+                operation_json,
+                i64::try_from(now_ms()).unwrap_or(i64::MAX),
+                i64::try_from(now_ms()).unwrap_or(i64::MAX),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn stack_operations(&self) -> Result<Vec<ServiceOperation>> {
+        let connection = self.inner.lock().expect("state store poisoned");
+        let mut statement = connection.prepare(
+            "SELECT operation_json FROM stack_operation
+             ORDER BY created_at_ms ASC, operation_id ASC",
+        )?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let mut operations = Vec::new();
+        for row in rows {
+            operations.push(serde_json::from_str::<ServiceOperation>(&row?)?);
+        }
+        Ok(operations)
+    }
+
+    pub fn stack_operation_for_client(
+        &self,
+        client_operation_id: &str,
+    ) -> Result<Option<ServiceOperation>> {
+        let value = self
+            .inner
+            .lock()
+            .expect("state store poisoned")
+            .query_row(
+                "SELECT operation_json FROM stack_operation WHERE client_operation_id = ?1",
+                params![client_operation_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        value
+            .map(|json| serde_json::from_str::<ServiceOperation>(&json).map_err(Into::into))
+            .transpose()
+    }
+
+    pub fn fail_interrupted_stack_operations(&self) -> Result<Vec<ServiceOperation>> {
+        let mut interrupted = Vec::new();
+        for mut operation in self.stack_operations()? {
+            if !matches!(
+                operation.status,
+                OperationStatus::Queued
+                    | OperationStatus::Running
+                    | OperationStatus::WaitingForUserChoice
+            ) {
+                continue;
+            }
+            let now = timestamp();
+            operation.status = OperationStatus::Failed;
+            operation.progress = 1.0;
+            operation.message =
+                Some("Supervisor restarted before the Stack Operation completed.".to_string());
+            operation.updated_at = now.clone();
+            if let Some(stack) = operation.stack.as_mut() {
+                stack.current_step_id = None;
+                stack.choice = None;
+                for step in &mut stack.steps {
+                    match step.status {
+                        StackStepStatus::Running => {
+                            step.status = StackStepStatus::Failed;
+                            step.reason_code = Some("supervisor_restarted".to_string());
+                            step.message = Some(
+                                "The step was interrupted when the Supervisor restarted."
+                                    .to_string(),
+                            );
+                            step.finished_at = Some(now.clone());
+                        }
+                        StackStepStatus::Pending => {
+                            step.status = StackStepStatus::Skipped;
+                            step.reason_code = Some("supervisor_restarted".to_string());
+                            step.message = Some(
+                                "The step was not resumed after the Supervisor restart."
+                                    .to_string(),
+                            );
+                            step.finished_at = Some(now.clone());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            self.upsert_stack_operation(&operation)?;
+            interrupted.push(operation);
+        }
+        Ok(interrupted)
+    }
+
     pub fn reset_recovery_after_stable_health_for(
         &self,
         service_id: ServiceId,
@@ -323,6 +457,22 @@ fn service_key(service_id: ServiceId) -> &'static str {
         ServiceId::HostAgent => "host-agent",
         ServiceId::CodexAppServer => "codex-app-server",
     }
+}
+
+fn operation_status_key(status: OperationStatus) -> &'static str {
+    match status {
+        OperationStatus::Queued => "queued",
+        OperationStatus::Running => "running",
+        OperationStatus::WaitingForUserChoice => "waiting-for-user-choice",
+        OperationStatus::Succeeded => "succeeded",
+        OperationStatus::Failed => "failed",
+        OperationStatus::Cancelled => "cancelled",
+        OperationStatus::StopTimedOut => "stop-timed-out",
+    }
+}
+
+fn timestamp() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 fn desired_state_key(state: DesiredState) -> &'static str {

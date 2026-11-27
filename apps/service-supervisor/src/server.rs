@@ -7,9 +7,11 @@ use crate::observation::ObservationStore;
 use crate::operations_contract::{
     ApiError, ErrorEnvelope, EventEnvelope, EventType, PROTOCOL_MAJOR, PROTOCOL_MAJOR_HEADER,
     PROTOCOL_VERSION, ServiceId, ServiceOperationRequest, SessionDescriptor, SessionHandshake,
+    StackChoiceRequest,
 };
 use crate::persistence::StateStore;
 use crate::runtime::RuntimeTasks;
+use crate::stack::SubmittedStackOperation;
 use anyhow::{Context, Result};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -50,6 +52,7 @@ struct EventsQuery {
 pub async fn run(config: SupervisorConfig) -> Result<()> {
     let _instance = InstanceGuard::acquire(&config.runtime_dir)?;
     let state_store = StateStore::open(&config.data_dir)?;
+    state_store.fail_interrupted_stack_operations()?;
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
@@ -92,6 +95,7 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
         ],
         state_store.clone(),
     );
+    observations.load_stack_operations(state_store.stack_operations()?);
     let runtime = ServiceRuntimeCoordinator::start(
         &config,
         observations.clone(),
@@ -139,6 +143,8 @@ fn router(state: ApiState) -> Router {
             post(submit_service_operation),
         )
         .route("/v1/operations/{id}", get(get_operation))
+        .route("/v1/operations/{id}/choice", post(choose_stack_operation))
+        .route("/v1/stack/operations", post(submit_stack_operation))
         .route("/v1/events", get(events_socket))
         .fallback(not_found)
         .with_state(state.clone())
@@ -273,6 +279,72 @@ async fn submit_service_operation(
         }
         Ok(SubmittedOperation::Duplicate(operation)) => json_no_store(operation),
         Err(rejection) => operation_rejection_response(rejection),
+    }
+}
+
+async fn submit_stack_operation(
+    State(state): State<ApiState>,
+    request: Result<Json<ServiceOperationRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(_rejection) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_operation",
+                "The Stack Operation request body is invalid.",
+                Some("Use the ServiceOperationRequest schema and retry."),
+            );
+        }
+    };
+    if !valid_client_operation_id(&request.client_operation_id) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_operation",
+            "clientOperationId must be 1-128 ASCII letters, digits, '.', '_', ':' or '-'.",
+            Some("Generate a new client operation ID and retry."),
+        );
+    }
+    match state
+        .runtime
+        .submit_stack_operation(
+            &request.client_operation_id,
+            request.action,
+            request.confirmation.as_deref(),
+        )
+        .await
+    {
+        Ok(SubmittedStackOperation::Accepted(operation)) => {
+            json_no_store_status(StatusCode::ACCEPTED, operation)
+        }
+        Ok(SubmittedStackOperation::Duplicate(operation)) => json_no_store(operation),
+        Err(rejection) => operation_rejection_response(rejection),
+    }
+}
+
+async fn choose_stack_operation(
+    Path(id): Path<String>,
+    State(state): State<ApiState>,
+    request: Result<Json<StackChoiceRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(_rejection) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_operation",
+                "The Stack Operation choice body is invalid.",
+                Some("Use the StackChoiceRequest schema and retry."),
+            );
+        }
+    };
+    match state
+        .runtime
+        .choose_stack_operation(&id, request.choice, &request.confirmation)
+        .await
+    {
+        Ok(operation) => json_no_store(operation),
+        Err(rejection) => stack_operation_rejection_response(rejection),
     }
 }
 
@@ -414,6 +486,14 @@ fn validate_confirmation(
     service_id: ServiceId,
     request: &ServiceOperationRequest,
 ) -> Option<Response> {
+    if matches!(
+        request.action,
+        crate::operations_contract::OperationAction::StartAll
+            | crate::operations_contract::OperationAction::StopAll
+    ) {
+        // The coordinator owns the stable route-specific unsupported-action explanation.
+        return None;
+    }
     if service_id == ServiceId::CodexAppServer
         && !matches!(
             request.action,
@@ -456,6 +536,22 @@ fn validate_confirmation(
 fn operation_rejection_response(rejection: OperationRejection) -> Response {
     let status = match rejection.code {
         "operation_in_progress" => StatusCode::CONFLICT,
+        "service_not_found" => StatusCode::NOT_FOUND,
+        _ => StatusCode::BAD_REQUEST,
+    };
+    error_response(
+        status,
+        rejection.code,
+        &rejection.message,
+        Some(rejection.remediation),
+    )
+}
+
+fn stack_operation_rejection_response(rejection: OperationRejection) -> Response {
+    let status = match rejection.code {
+        "operation_in_progress" | "force_stop_required" | "unmanaged_instance_present" => {
+            StatusCode::CONFLICT
+        }
         "service_not_found" => StatusCode::NOT_FOUND,
         _ => StatusCode::BAD_REQUEST,
     };

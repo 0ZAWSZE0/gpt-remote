@@ -11,6 +11,7 @@ pub mod recovery;
 pub mod runtime;
 pub mod security;
 pub mod server;
+pub mod stack;
 
 #[path = "../../../packages/operations-protocol/generated/rust/operations_contract.rs"]
 pub mod operations_contract;

@@ -27,7 +27,9 @@ final class ServiceTreeController extends ChangeNotifier {
   int? _lastSequence;
   bool _disposed = false;
   bool _submitting = false;
-  ServiceOperation? _activeOperation;
+  bool _choosing = false;
+  final Map<String, ServiceOperation> _activeOperations =
+      <String, ServiceOperation>{};
   ServiceOperation? _lastOperation;
   String? _controlError;
   _PendingSubmission? _pendingSubmission;
@@ -36,7 +38,19 @@ final class ServiceTreeController extends ChangeNotifier {
   ServiceTreePhase get phase => _phase;
   String? get error => _error;
   bool get submitting => _submitting;
-  ServiceOperation? get activeOperation => _activeOperation;
+  bool get choosing => _choosing;
+  List<ServiceOperation> get activeOperations =>
+      _activeOperations.values.toList(growable: false);
+  ServiceOperation? get activeOperation {
+    for (final operation in _activeOperations.values) {
+      if (operation.action == OperationAction.startAll ||
+          operation.action == OperationAction.stopAll) {
+        return operation;
+      }
+    }
+    return _activeOperations.isEmpty ? null : _activeOperations.values.first;
+  }
+
   ServiceOperation? get lastOperation => _lastOperation;
   String? get controlError => _controlError;
   bool get canRetrySubmission => _pendingSubmission != null;
@@ -84,6 +98,7 @@ final class ServiceTreeController extends ChangeNotifier {
       switch (envelope.eventType) {
         case EventType.snapshot:
           _snapshot = ServiceTreeSnapshot.fromJson(envelope.payload);
+          unawaited(_hydrateCurrentOperations());
         case EventType.serviceObservation:
           final observation = ServiceObservation.fromJson(envelope.payload);
           _replaceObservation(observation);
@@ -129,23 +144,50 @@ final class ServiceTreeController extends ChangeNotifier {
     );
   }
 
+  Future<void> _hydrateCurrentOperations() async {
+    final snapshot = _snapshot;
+    if (snapshot == null) return;
+    final operationIds = <String>{};
+    for (final service in snapshot.services) {
+      final operationId = service.currentOperationId;
+      if (operationId != null) operationIds.add(operationId);
+    }
+    for (final operationId in operationIds) {
+      if (_activeOperations.containsKey(operationId) ||
+          _lastOperation?.id == operationId) {
+        continue;
+      }
+      try {
+        final operation = await _operationClient.getOperation(operationId);
+        if (_disposed) return;
+        _applyOperation(operation);
+        _notify();
+      } on SupervisorOperationException catch (error) {
+        if (error.code == 'stale_operation') continue;
+        if (_disposed) return;
+        _controlError = error.remediation == null
+            ? '${error.code}：${error.message}'
+            : '${error.code}：${error.message} ${error.remediation}';
+        _notify();
+      }
+    }
+  }
+
   void _applyOperation(ServiceOperation operation) {
-    final knownOperation = _activeOperation?.id == operation.id
-        ? _activeOperation
-        : _lastOperation?.id == operation.id
-        ? _lastOperation
-        : null;
+    final knownOperation =
+        _activeOperations[operation.id] ??
+        (_lastOperation?.id == operation.id ? _lastOperation : null);
     if (knownOperation != null &&
         _isTerminal(knownOperation.status) &&
         !_isTerminal(operation.status)) {
       return;
     }
     if (_isTerminal(operation.status)) {
-      _activeOperation = null;
+      _activeOperations.remove(operation.id);
       _lastOperation = operation;
       return;
     }
-    _activeOperation = operation;
+    _activeOperations[operation.id] = operation;
     _lastOperation = null;
   }
 
@@ -166,6 +208,56 @@ final class ServiceTreeController extends ChangeNotifier {
     );
   }
 
+  Future<void> submitStackOperation(OperationAction action) async {
+    if (_submitting ||
+        (action != OperationAction.startAll &&
+            action != OperationAction.stopAll)) {
+      return;
+    }
+    final clientOperationId = _newStackClientOperationId(action);
+    await _submit(
+      _PendingSubmission(
+        serviceId: null,
+        action: action,
+        confirmation: action.wireValue,
+        clientOperationId: clientOperationId,
+      ),
+    );
+  }
+
+  Future<void> chooseStack(StackChoice choice) async {
+    if (_choosing) return;
+    final operation = activeOperation;
+    if (operation == null ||
+        operation.status != OperationStatus.waitingForUserChoice) {
+      return;
+    }
+    final confirmation = switch (choice) {
+      StackChoice.forceStop => 'force-stop:host-agent',
+      StackChoice.continueWithoutGateway => 'continue-without-gateway',
+    };
+    _choosing = true;
+    _controlError = null;
+    _notify();
+    try {
+      final updated = await _operationClient.choose(
+        operationId: operation.id,
+        choice: choice,
+        confirmation: confirmation,
+      );
+      _applyOperation(updated);
+    } on SupervisorOperationException catch (error) {
+      _controlError = error.remediation == null
+          ? '${error.code}：${error.message}'
+          : '${error.code}：${error.message} ${error.remediation}';
+    } on Object catch (error) {
+      _controlError = 'choice_failed：$error';
+    } finally {
+      _choosing = false;
+      _notify();
+    }
+  }
+
   Future<void> retryLastSubmission() async {
     final pending = _pendingSubmission;
     if (pending == null || _submitting) return;
@@ -179,12 +271,19 @@ final class ServiceTreeController extends ChangeNotifier {
     _pendingSubmission = pending;
     _notify();
     try {
-      final operation = await _operationClient.submit(
-        serviceId: pending.serviceId,
-        action: pending.action,
-        clientOperationId: pending.clientOperationId,
-        confirmation: pending.confirmation,
-      );
+      final serviceId = pending.serviceId;
+      final operation = serviceId == null
+          ? await _operationClient.submitStack(
+              action: pending.action,
+              clientOperationId: pending.clientOperationId,
+              confirmation: pending.confirmation,
+            )
+          : await _operationClient.submit(
+              serviceId: serviceId,
+              action: pending.action,
+              clientOperationId: pending.clientOperationId,
+              confirmation: pending.confirmation,
+            );
       _applyOperation(operation);
       _pendingSubmission = null;
     } on SupervisorOperationException catch (error) {
@@ -239,6 +338,12 @@ String _newClientOperationId(ServiceId serviceId, OperationAction action) {
   return 'flutter-${serviceId.wireValue}-${action.wireValue}-$micros-$random';
 }
 
+String _newStackClientOperationId(OperationAction action) {
+  final random = Random.secure().nextInt(1 << 32).toRadixString(16);
+  final micros = DateTime.now().microsecondsSinceEpoch;
+  return 'flutter-stack-${action.wireValue}-$micros-$random';
+}
+
 final class _PendingSubmission {
   const _PendingSubmission({
     required this.serviceId,
@@ -247,7 +352,7 @@ final class _PendingSubmission {
     required this.clientOperationId,
   });
 
-  final ServiceId serviceId;
+  final ServiceId? serviceId;
   final OperationAction action;
   final String? confirmation;
   final String clientOperationId;
