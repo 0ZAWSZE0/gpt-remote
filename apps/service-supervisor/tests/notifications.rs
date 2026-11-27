@@ -272,7 +272,7 @@ fn wait_for_toast_count(port: &RecordingToastPort, expected: usize) {
 }
 
 #[test]
-fn notification_suppression_and_log_retention_apply_migrations_five_and_six() {
+fn all_migrations_include_notifications_logs_and_readiness_storage() {
     let directory = tempfile::tempdir().expect("state directory");
     let store = StateStore::open(directory.path()).expect("state store");
     let connection = rusqlite::Connection::open(directory.path().join("supervisor.db"))
@@ -285,8 +285,13 @@ fn notification_suppression_and_log_retention_apply_migrations_five_and_six() {
         .expect("query migrations")
         .collect::<rusqlite::Result<Vec<_>>>()
         .expect("read migrations");
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6]);
-    for table in ["notification_suppression", "service_log_retention"] {
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7]);
+    for table in [
+        "notification_suppression",
+        "service_log_retention",
+        "network_readiness_result",
+        "network_readiness_latest",
+    ] {
         let table_count = connection
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
