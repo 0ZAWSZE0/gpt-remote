@@ -5,13 +5,14 @@ use crate::descriptor::DescriptorGuard;
 use crate::instance::InstanceGuard;
 use crate::observation::ObservationStore;
 use crate::operations_contract::{
-    ApiError, ErrorEnvelope, EventEnvelope, EventType, PROTOCOL_MAJOR, PROTOCOL_MAJOR_HEADER,
-    PROTOCOL_VERSION, ServiceId, ServiceOperationRequest, SessionDescriptor, SessionHandshake,
+    ApiError, AuditOutcome, AuditSeverity, ErrorEnvelope, EventEnvelope, EventSeverity, EventType,
+    FailureCategory, OperationAction, PROTOCOL_MAJOR, PROTOCOL_MAJOR_HEADER, PROTOCOL_VERSION,
+    ServiceEventKind, ServiceId, ServiceOperationRequest, SessionDescriptor, SessionHandshake,
 };
-use crate::persistence::StateStore;
+use crate::persistence::{AuditEntryQuery, ServiceEventQuery, StateStore};
 use crate::runtime::RuntimeTasks;
 use anyhow::{Context, Result};
-use axum::extract::rejection::JsonRejection;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::StatusCode;
@@ -45,6 +46,28 @@ struct ApiState {
 #[derive(Deserialize)]
 struct EventsQuery {
     after: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServiceEventHistoryQuery {
+    after: Option<u64>,
+    limit: Option<usize>,
+    severity: Option<EventSeverity>,
+    failure_category: Option<FailureCategory>,
+    kind: Option<ServiceEventKind>,
+    operation_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AuditHistoryQuery {
+    after: Option<u64>,
+    limit: Option<usize>,
+    severity: Option<AuditSeverity>,
+    outcome: Option<AuditOutcome>,
+    action: Option<OperationAction>,
+    operation_id: Option<String>,
 }
 
 pub async fn run(config: SupervisorConfig) -> Result<()> {
@@ -139,6 +162,8 @@ fn router(state: ApiState) -> Router {
             post(submit_service_operation),
         )
         .route("/v1/operations/{id}", get(get_operation))
+        .route("/v1/services/{id}/events", get(get_service_events))
+        .route("/v1/services/{id}/audit", get(get_audit_entries))
         .route("/v1/events", get(events_socket))
         .fallback(not_found)
         .with_state(state.clone())
@@ -288,6 +313,66 @@ async fn get_operation(Path(id): Path<String>, State(state): State<ApiState>) ->
     }
 }
 
+async fn get_service_events(
+    Path(id): Path<String>,
+    State(state): State<ApiState>,
+    query: Result<Query<ServiceEventHistoryQuery>, QueryRejection>,
+) -> Response {
+    let Some(service_id) = parse_service_id(&id) else {
+        return service_not_found_response();
+    };
+    let Query(query) = match query {
+        Ok(query) => query,
+        Err(_) => return invalid_history_query_response(),
+    };
+    let Some(limit) = history_limit(query.limit) else {
+        return invalid_history_limit_response();
+    };
+    let request = ServiceEventQuery {
+        service_id,
+        after: query.after.unwrap_or(0),
+        limit,
+        severity: query.severity,
+        failure_category: query.failure_category,
+        kind: query.kind,
+        operation_id: query.operation_id,
+    };
+    match state.observations.service_events_page(&request) {
+        Ok(page) => json_no_store(page),
+        Err(error) => history_failure_response(error),
+    }
+}
+
+async fn get_audit_entries(
+    Path(id): Path<String>,
+    State(state): State<ApiState>,
+    query: Result<Query<AuditHistoryQuery>, QueryRejection>,
+) -> Response {
+    let Some(service_id) = parse_service_id(&id) else {
+        return service_not_found_response();
+    };
+    let Query(query) = match query {
+        Ok(query) => query,
+        Err(_) => return invalid_history_query_response(),
+    };
+    let Some(limit) = history_limit(query.limit) else {
+        return invalid_history_limit_response();
+    };
+    let request = AuditEntryQuery {
+        service_id,
+        after: query.after.unwrap_or(0),
+        limit,
+        severity: query.severity,
+        outcome: query.outcome,
+        action: query.action,
+        operation_id: query.operation_id,
+    };
+    match state.observations.audit_entries_page(&request) {
+        Ok(page) => json_no_store(page),
+        Err(error) => history_failure_response(error),
+    }
+}
+
 async fn events_socket(
     websocket: WebSocketUpgrade,
     Query(query): Query<EventsQuery>,
@@ -297,11 +382,11 @@ async fn events_socket(
 }
 
 async fn stream_events(socket: WebSocket, state: ApiState, after: Option<u64>) {
-    let (snapshot, sequence, replay, mut receiver) = state.observations.subscribe(after);
+    let (snapshot, _sequence, replay, mut receiver) = state.observations.subscribe(after);
     let snapshot = EventEnvelope {
         protocol_version: PROTOCOL_VERSION.to_string(),
         protocol_major: PROTOCOL_MAJOR,
-        sequence: after.unwrap_or(sequence),
+        sequence: 0,
         event_type: EventType::Snapshot,
         payload: serde_json::to_value(snapshot).expect("serialize Service Tree snapshot"),
     };
@@ -324,7 +409,7 @@ async fn stream_events(socket: WebSocket, state: ApiState, after: Option<u64>) {
                         break;
                     }
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }
@@ -391,6 +476,48 @@ fn error_response(
         axum::http::HeaderValue::from_static("no-store"),
     );
     response
+}
+
+fn history_limit(limit: Option<usize>) -> Option<usize> {
+    let limit = limit.unwrap_or(50);
+    (1..=200).contains(&limit).then_some(limit)
+}
+
+fn invalid_history_limit_response() -> Response {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        "invalid_operation",
+        "History limit must be between 1 and 200.",
+        Some("Choose a page size between 1 and 200 and retry."),
+    )
+}
+
+fn invalid_history_query_response() -> Response {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        "invalid_operation",
+        "The history query contains an unsupported filter value.",
+        Some("Use values from the operations protocol and retry."),
+    )
+}
+
+fn history_failure_response(error: anyhow::Error) -> Response {
+    tracing::error!(%error, "operations history query failed");
+    error_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "supervisor_unavailable",
+        "The Service Supervisor could not read durable operations history.",
+        Some("Retry after confirming the local Supervisor data directory is writable."),
+    )
+}
+
+fn service_not_found_response() -> Response {
+    error_response(
+        StatusCode::NOT_FOUND,
+        "service_not_found",
+        "The requested Managed Service does not exist.",
+        Some("Use a Managed Service ID from GET /v1/services."),
+    )
 }
 
 fn parse_service_id(value: &str) -> Option<ServiceId> {
