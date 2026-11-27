@@ -1,6 +1,13 @@
 #include "flutter_window.h"
 
+#include <flutter/standard_method_codec.h>
+#include <shellapi.h>
+#include <windows.h>
+
 #include <optional>
+#include <string>
+#include <variant>
+#include <vector>
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -25,6 +32,50 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  recovery_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "gpt_remote/recovery",
+          &flutter::StandardMethodCodec::GetInstance());
+  recovery_channel_->SetMethodCallHandler(
+      [](const flutter::MethodCall<flutter::EncodableValue>& call,
+         std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+             result) {
+        if (call.method_name() != "launch") {
+          result->NotImplemented();
+          return;
+        }
+        const auto* uri = std::get_if<std::string>(call.arguments());
+        if (uri == nullptr) {
+          result->Error("invalid_recovery_uri", "Recovery URI must be a string.");
+          return;
+        }
+        if (*uri != "gptremote-recovery://start" &&
+            *uri != "gptremote-recovery://restart") {
+          result->Error("invalid_recovery_uri",
+                        "Only fixed recovery actions are allowed.");
+          return;
+        }
+
+        const int wide_length = MultiByteToWideChar(
+            CP_UTF8, MB_ERR_INVALID_CHARS, uri->c_str(), -1, nullptr, 0);
+        if (wide_length == 0) {
+          result->Error("invalid_recovery_uri",
+                        "Recovery URI is not valid UTF-8.");
+          return;
+        }
+        std::vector<wchar_t> wide_uri(static_cast<size_t>(wide_length));
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, uri->c_str(), -1,
+                            wide_uri.data(), wide_length);
+        const HINSTANCE launch_result =
+            ShellExecuteW(nullptr, L"open", wide_uri.data(), nullptr, nullptr,
+                          SW_SHOWNORMAL);
+        if (reinterpret_cast<INT_PTR>(launch_result) <= 32) {
+          result->Error("recovery_launch_failed",
+                        "The fixed recovery URI handler is not registered.");
+          return;
+        }
+        result->Success(flutter::EncodableValue("launched"));
+      });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -40,6 +91,10 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (recovery_channel_) {
+    recovery_channel_->SetMethodCallHandler(nullptr);
+    recovery_channel_ = nullptr;
+  }
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

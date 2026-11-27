@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'features/connection/connection_page.dart';
+import 'session/recovery_launcher.dart';
+import 'session/recovery_status_store.dart';
 import 'session/supervisor_connector.dart';
 import 'session/supervisor_observation_client.dart';
 import 'session/supervisor_operation_client.dart';
@@ -11,12 +13,16 @@ final class OperationsApp extends StatelessWidget {
     required this.connector,
     this.observationClientFactory = createLoopbackObservationClient,
     this.operationClientFactory = createLoopbackOperationClient,
+    this.recoveryLauncher = const MethodChannelSupervisorRecoveryLauncher(),
+    this.recoveryStatusReader,
     this.themeMode = ThemeMode.system,
   });
 
   final SupervisorConnector connector;
   final SupervisorObservationClientFactory observationClientFactory;
   final SupervisorOperationClientFactory operationClientFactory;
+  final SupervisorRecoveryLauncher recoveryLauncher;
+  final SupervisorRecoveryStatusReader? recoveryStatusReader;
   final ThemeMode themeMode;
 
   @override
@@ -34,6 +40,8 @@ final class OperationsApp extends StatelessWidget {
         connector: connector,
         observationClientFactory: observationClientFactory,
         operationClientFactory: operationClientFactory,
+        recoveryLauncher: recoveryLauncher,
+        recoveryStatusReader: recoveryStatusReader,
       ),
     );
   }

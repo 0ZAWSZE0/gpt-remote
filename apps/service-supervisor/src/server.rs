@@ -1,4 +1,5 @@
 use crate::config::SupervisorConfig;
+use crate::control::{ControlAction, start_control_server_for_runtime};
 use crate::coordinator::{OperationRejection, ServiceRuntimeCoordinator, SubmittedOperation};
 use crate::definition::ServiceDefinition;
 use crate::descriptor::DescriptorGuard;
@@ -31,7 +32,7 @@ use std::net::{Ipv4Addr, TcpListener as StdTcpListener};
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
-use tracing::info;
+use tracing::{info, warn};
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -70,6 +71,8 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
         started_at: started_at.clone(),
     };
     let _descriptor = DescriptorGuard::publish(&config.runtime_dir, &descriptor)?;
+    let (_control_server, control_actions) =
+        start_control_server_for_runtime(descriptor.instance_id.clone(), &config.runtime_dir)?;
 
     let handshake = SessionHandshake {
         protocol_version: descriptor.protocol_version.clone(),
@@ -122,7 +125,7 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
     );
 
     axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(shutdown_signal(control_actions))
         .await
         .context("serve Service Supervisor API")?;
 
@@ -482,6 +485,17 @@ fn generate_session_token() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
+async fn shutdown_signal(mut control_actions: tokio::sync::mpsc::UnboundedReceiver<ControlAction>) {
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {
+            info!("Service Supervisor received Ctrl+C");
+        }
+        action = control_actions.recv() => {
+            match action {
+                Some(ControlAction::Shutdown) => info!("Service Supervisor received fixed shutdown control request"),
+                Some(ControlAction::Restart) => info!("Service Supervisor received fixed restart control request"),
+                None => warn!("Service Supervisor control pipe closed before a shutdown request"),
+            }
+        }
+    }
 }

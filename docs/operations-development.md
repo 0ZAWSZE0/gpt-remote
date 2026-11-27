@@ -87,6 +87,22 @@ GPT_REMOTE_OPERATIONS_RECOVERY_HEALTHY_RESET_MS=600000
 
 A matching Gateway or Host Agent process that is already listening on the configured endpoint is marked `unmanaged`. The Supervisor observes it but does not adopt, stop, or duplicate it. Mutating controls are rejected with `unmanaged_instance_present`.
 
+## Login Startup and Supervisor Recovery
+
+The Service Supervisor and fixed recovery helper are Windows GUI-subsystem release binaries. The current-user Task Scheduler adapter registers `Service Supervisor` under the current SID's `GPT Remote Operations` folder with an AtLogOn trigger, a ten-second delay, `IgnoreNew`, unlimited runtime, and `InteractiveToken` logon. It never stores a Windows password and never requests elevation. The task action is the absolute installed Supervisor executable with no arguments; the task remains manually runnable when startup is disabled by a later settings ticket.
+
+The fixed control endpoint is a current-user-only named pipe:
+
+```text
+\\.\pipe\GPTRemoteOperations.<current-user-SID>.supervisor-control
+```
+
+It accepts only the fixed JSON verbs `status`, `shutdown`, and `restart`; restart and shutdown must include the exact current instance ID. Unknown fields, unknown verbs, oversized frames, stale instance IDs, and invalid identities fail closed. The pipe is independent of the loopback HTTP API, so confirmed recovery can proceed while the API is unresponsive. It never exposes PID, process name, shell, or arbitrary command control. A control-pipe timeout or Supervisor shutdown timeout is returned without force-terminating the process.
+
+`gpt-remote-operations-recovery.exe` provides the fixed `register`, `remove`, `start`, `restart`, and `status` verbs. The release installer will register the stable `gptremote-recovery://` URI to this helper; the Operations App only launches that fixed URI and never starts a process directly. Test adapters use a unique task name and temporary runtime directory. The `GPT_REMOTE_OPERATIONS_RUNTIME_DIR` test override also isolates named pipes and named mutexes between process-fixture tests; production uses fixed current-user names.
+
+After a controlled restart, Supervisor startup opens and migrates SQLite, acquires the current-user mutex, publishes a fresh descriptor, reconciles Gateway first, waits for Gateway health, and only then starts Host Agent. The previous Supervisor's Job Objects close with the process, so managed descendants do not survive the restart. The Operations App shows a confirmed Restart Supervisor action for stale or unavailable sessions, a Start Supervisor action when no session exists, and polls the fixed recovery status file for actionable task failures.
+
 ## Session Descriptor
 
 The Supervisor publishes:
