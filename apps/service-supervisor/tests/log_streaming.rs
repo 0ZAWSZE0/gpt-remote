@@ -88,14 +88,18 @@ impl Harness {
                 .expect("logs request");
             if response.status().is_success() {
                 let page = response.json::<Value>().await.expect("log page json");
-                if page["items"].as_array().is_some_and(|items| {
+                let items = page["items"].as_array();
+                let has_listening = items.is_some_and(|items| {
                     items.iter().any(|item| {
                         item["text"].as_str().is_some_and(|text| {
                             text.contains("gateway fixture listening")
                                 && !text.contains("fixture-bearer-secret")
                         })
                     })
-                }) {
+                });
+                let has_invalid_utf8 = items
+                    .is_some_and(|items| items.iter().any(|item| item["hadInvalidUtf8"] == true));
+                if has_listening && has_invalid_utf8 {
                     return page;
                 }
             }
@@ -156,6 +160,13 @@ async fn gateway_output_is_redacted_and_replayed_over_the_log_stream() {
                 .is_some_and(|text| text.contains("invalid"))
     }));
 
+    let first_log_sequence = page["items"]
+        .as_array()
+        .expect("log items")
+        .iter()
+        .filter_map(|item| item["sequence"].as_u64())
+        .min()
+        .expect("at least one log sequence");
     let request = format!("ws://127.0.0.1:{port}/v1/events?after=0")
         .into_client_request()
         .expect("ws request");
@@ -168,7 +179,7 @@ async fn gateway_output_is_redacted_and_replayed_over_the_log_stream() {
         .insert(PROTOCOL_HEADER, "1".parse().unwrap());
     let (mut socket, _) = connect_async(request).await.expect("websocket");
     let mut saw_snapshot = false;
-    let mut first_log_sequence = None;
+    let mut saw_initial_log = false;
     for _ in 0..50 {
         let Some(Ok(Message::Text(text))) = socket.next().await else {
             break;
@@ -178,16 +189,16 @@ async fn gateway_output_is_redacted_and_replayed_over_the_log_stream() {
             saw_snapshot = true;
         }
         if envelope["type"] == "log.excerpt"
-            && envelope["payload"]["text"]
-                .as_str()
-                .is_some_and(|text| text.contains("gateway fixture listening"))
+            && envelope["sequence"].as_u64() == Some(first_log_sequence)
         {
-            first_log_sequence = Some(envelope["sequence"].as_u64().unwrap());
+            saw_initial_log = true;
+        }
+        if saw_snapshot && saw_initial_log {
             break;
         }
     }
-    let first_log_sequence = first_log_sequence.expect("initial log replay");
     assert!(saw_snapshot);
+    assert!(saw_initial_log);
     drop(socket);
 
     let request = format!("ws://127.0.0.1:{port}/v1/events?after={first_log_sequence}")
