@@ -1,5 +1,6 @@
 pub mod config;
 pub mod configuration;
+pub mod control;
 pub mod coordinator;
 pub mod definition;
 pub mod descriptor;
@@ -14,6 +15,8 @@ pub mod runtime;
 pub mod security;
 pub mod server;
 pub mod stack;
+pub mod supervisor_recovery;
+pub mod task_scheduler;
 
 #[path = "../../../packages/operations-protocol/generated/rust/operations_contract.rs"]
 pub mod operations_contract;
