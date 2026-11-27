@@ -5,7 +5,6 @@ use crate::observation::ObservationStore;
 use crate::operations_contract::{
     AuditOutcome, DesiredState, FailureCategory, GatewayConnectivity, HealthProbeResult,
     HealthState, InstanceKind, LifecycleState, OperationAction, OperationStatus, ServiceId,
-    ServiceOperation,
 };
 use crate::persistence::StateStore;
 use crate::process::ManagedInstance;
@@ -40,7 +39,6 @@ struct RootServiceRuntimeInner {
     state_store: StateStore,
     process: Arc<Mutex<RootProcess>>,
     operation_gate: Arc<Mutex<()>>,
-    submission_gate: Arc<Mutex<()>>,
     start_timeout: Duration,
     stop_timeout: Duration,
     recovery_policy: RecoveryPolicy,
@@ -61,12 +59,6 @@ pub struct OperationRejection {
     pub code: &'static str,
     pub message: String,
     pub remediation: &'static str,
-}
-
-#[derive(Debug, Clone)]
-pub enum SubmittedOperation {
-    Accepted(ServiceOperation),
-    Duplicate(ServiceOperation),
 }
 
 impl RootServiceRuntime {
@@ -111,7 +103,6 @@ impl RootServiceRuntime {
                 state_store,
                 process: Arc::new(Mutex::new(RootProcess::default())),
                 operation_gate: Arc::new(Mutex::new(())),
-                submission_gate: Arc::new(Mutex::new(())),
                 start_timeout,
                 stop_timeout,
                 recovery_policy,
@@ -166,91 +157,6 @@ impl RootServiceRuntime {
         let gate = self.inner.operation_gate.clone().lock_owned().await;
         self.start_and_wait(None, gate).await
     }
-    pub async fn submit_operation(
-        &self,
-        service_id: ServiceId,
-        client_operation_id: &str,
-        action: OperationAction,
-    ) -> Result<SubmittedOperation, OperationRejection> {
-        let _submission = self.inner.submission_gate.lock().await;
-        if let Some(existing) = self
-            .inner
-            .observations
-            .operation_for_client(client_operation_id)
-        {
-            if existing.service_id == Some(service_id) && existing.action == action {
-                return Ok(SubmittedOperation::Duplicate(existing));
-            }
-            return Err(OperationRejection {
-                code: "invalid_operation",
-                message: "The client operation ID was already used for a different request."
-                    .to_string(),
-                remediation: "Generate a new client operation ID for each distinct request.",
-            });
-        }
-
-        if action == OperationAction::Inspect {
-            let operation =
-                self.inner
-                    .observations
-                    .create_operation(client_operation_id, service_id, action);
-            let completed = self
-                .inner
-                .observations
-                .update_operation(
-                    &operation.id,
-                    OperationStatus::Succeeded,
-                    1.0,
-                    "Service Observation is available from GET /v1/services/{id}.",
-                )
-                .expect("inspect operation exists");
-            return Ok(SubmittedOperation::Accepted(completed));
-        }
-
-        self.validate_action(action)?;
-
-        let gate = self
-            .inner
-            .operation_gate
-            .clone()
-            .try_lock_owned()
-            .map_err(|_| OperationRejection {
-                code: "operation_in_progress",
-                message: "A conflicting Service Operation is already in progress.".to_string(),
-                remediation: "Wait for the current operation to finish before retrying.",
-            })?;
-
-        let operation =
-            self.inner
-                .observations
-                .create_operation(client_operation_id, service_id, action);
-        let accepted = operation.clone();
-        let runtime = self.clone();
-        tokio::spawn(async move {
-            let action = operation.action;
-            let operation_id = operation.id.clone();
-            let result: anyhow::Result<()> = match action {
-                OperationAction::Start => runtime.run_start(&operation_id, gate).await,
-                OperationAction::Stop => runtime.run_stop(&operation_id, gate).await,
-                OperationAction::Restart => runtime.run_restart(&operation_id, gate).await,
-                OperationAction::ForceStop => runtime.run_force_stop(&operation_id, gate).await,
-                OperationAction::Inspect | OperationAction::StartAll | OperationAction::StopAll => {
-                    Err(anyhow::anyhow!("unsupported operation action"))
-                }
-            };
-            if let Err(error) = result {
-                error!(%error, operation_id = %operation_id, "Service Operation failed");
-                runtime.inner.observations.update_operation(
-                    &operation_id,
-                    OperationStatus::Failed,
-                    1.0,
-                    format!("Service Operation failed: {error:#}"),
-                );
-            }
-        });
-        Ok(SubmittedOperation::Accepted(accepted))
-    }
-
     pub fn validate_action(&self, action: OperationAction) -> Result<(), OperationRejection> {
         let service_id = self.inner.definition.service_id;
         let Some(observation) = self.inner.observations.service(service_id) else {
