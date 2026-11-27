@@ -5,13 +5,13 @@ use crate::log_ingest::{LogCoalescer, RawLineDecoder};
 use crate::observation::ObservationStore;
 use crate::operations_contract::{
     AuditOutcome, AuditSeverity, DesiredState, FailureCategory, GatewayConnectivity,
-    GlobalSettings, GlobalSettingsState, HealthProbeResult, HealthState, HostAgentLogPage,
-    InstanceKind, LifecycleState, LogGapReason, LogStream, OperationAction, OperationStatus,
-    ServiceConfigurationState, ServiceId,
+    HealthProbeResult, HealthState, HostAgentLogPage, InstanceKind, LifecycleState, LogGapReason,
+    LogStream, OperationAction, OperationStatus, ServiceConfigurationState, ServiceId,
 };
 use crate::persistence::{NewLogExcerpt, RetentionLimits, ServiceConfiguration, StateStore};
 use crate::process::{ManagedInstance, OutputReader};
 use crate::recovery::{RecoveryDecision, RecoveryPolicy};
+use crate::settings::HealthSchedule;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use reqwest::Client;
@@ -82,6 +82,7 @@ struct RootServiceRuntimeInner {
     stop_timeout: Duration,
     recovery_policy: RecoveryPolicy,
     healthy_reset: Duration,
+    health_schedule: HealthSchedule,
     recovery_scheduled: AtomicBool,
 }
 
@@ -221,12 +222,14 @@ impl RootServiceRuntime {
         config: &SupervisorConfig,
         observations: ObservationStore,
         state_store: StateStore,
+        health_schedule: HealthSchedule,
     ) -> Self {
         Self::new(
             ServiceDefinition::gateway(config),
             observations,
             state_store,
             config,
+            health_schedule,
         )
     }
 
@@ -235,6 +238,7 @@ impl RootServiceRuntime {
         observations: ObservationStore,
         state_store: StateStore,
         config: &SupervisorConfig,
+        health_schedule: HealthSchedule,
     ) -> Self {
         let recovery_policy = RecoveryPolicy::new(
             config.recovery.delays,
@@ -262,6 +266,7 @@ impl RootServiceRuntime {
                 stop_timeout,
                 recovery_policy,
                 healthy_reset: config.recovery.healthy_reset,
+                health_schedule,
                 recovery_scheduled: AtomicBool::new(false),
             }),
         };
@@ -303,17 +308,6 @@ impl RootServiceRuntime {
         self.inner
             .state_store
             .save_pending_configuration(configuration, service_running)
-    }
-
-    pub fn global_settings(&self) -> anyhow::Result<GlobalSettingsState> {
-        self.inner.state_store.global_settings()
-    }
-
-    pub fn save_global_settings(
-        &self,
-        settings: GlobalSettings,
-    ) -> anyhow::Result<GlobalSettingsState> {
-        self.inner.state_store.save_global_settings(settings)
     }
 
     pub fn try_operation_gate(&self) -> Result<OwnedMutexGuard<()>, OperationRejection> {
@@ -1361,6 +1355,7 @@ impl RootServiceRuntime {
         let service_id = self.inner.definition.service_id;
         let management = definition.management.clone();
         let healthy_reset = self.inner.healthy_reset;
+        let mut schedule = self.inner.health_schedule.subscribe();
         let expected_instance_id = expected_instance_id.to_string();
         let health_task = tokio::spawn(async move {
             tokio::time::sleep(health.startup_interval).await;
@@ -1436,24 +1431,37 @@ impl RootServiceRuntime {
                 }
 
                 let next_interval = if health_store.is_healthy(service_id, generation) {
-                    health.interval
+                    schedule.borrow().probe_interval
                 } else {
                     health.startup_interval
                 };
-                tokio::time::sleep(next_interval).await;
+                tokio::select! {
+                    () = tokio::time::sleep(next_interval) => {}
+                    changed = schedule.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                    }
+                }
             }
         });
 
-        let stale_after = definition.health.stale_after;
-        let stale_interval = stale_interval(stale_after);
         let stale_store = self.inner.observations.clone();
         let stale_service_id = self.inner.definition.service_id;
+        let mut stale_schedule = self.inner.health_schedule.subscribe();
         let stale_task = tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(stale_interval);
-            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                ticker.tick().await;
-                stale_store.mark_stale(stale_service_id, generation, stale_after);
+                let stale_after = stale_schedule.borrow().stale_after;
+                tokio::select! {
+                    () = tokio::time::sleep(stale_interval(stale_after)) => {
+                        stale_store.mark_stale(stale_service_id, generation, stale_after);
+                    }
+                    changed = stale_schedule.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                    }
+                }
             }
         });
         (health_task, stale_task)

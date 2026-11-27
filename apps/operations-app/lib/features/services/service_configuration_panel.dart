@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:operations_protocol/operations_protocol.dart';
 
@@ -9,6 +11,7 @@ typedef SaveHostAgentConfiguration = Future<void> Function(
 );
 typedef SaveGlobalSettings = Future<void> Function(GlobalSettings settings);
 typedef RollbackConfiguration = Future<void> Function(ServiceId serviceId);
+typedef RunNetworkReadinessCheck = Future<void> Function();
 
 final class ConfigurationWorkspace extends StatelessWidget {
   const ConfigurationWorkspace({
@@ -16,22 +19,30 @@ final class ConfigurationWorkspace extends StatelessWidget {
     required this.gatewayConfiguration,
     required this.hostAgentConfiguration,
     required this.globalSettings,
+    required this.networkReadiness,
+    required this.checkingNetwork,
+    required this.networkError,
     required this.saving,
     required this.error,
     required this.onSaveGateway,
     required this.onSaveHostAgent,
     required this.onSaveGlobalSettings,
+    required this.onRunNetworkReadiness,
     required this.onRollback,
   });
 
   final ServiceConfigurationState? gatewayConfiguration;
   final ServiceConfigurationState? hostAgentConfiguration;
   final GlobalSettingsState? globalSettings;
+  final NetworkReadinessState? networkReadiness;
+  final bool checkingNetwork;
+  final String? networkError;
   final bool saving;
   final String? error;
   final SaveGatewayConfiguration onSaveGateway;
   final SaveHostAgentConfiguration onSaveHostAgent;
   final SaveGlobalSettings onSaveGlobalSettings;
+  final RunNetworkReadinessCheck onRunNetworkReadiness;
   final RollbackConfiguration onRollback;
 
   @override
@@ -79,6 +90,14 @@ final class ConfigurationWorkspace extends StatelessWidget {
           )
         else
           const _ConfigurationLoading(label: '全局设置加载中…'),
+        const SizedBox(height: 14),
+        NetworkReadinessPanel(
+          state: networkReadiness,
+          checking: checkingNetwork,
+          error: networkError,
+          lanAddress: globalSettings?.settings.lanAddress,
+          onCheck: onRunNetworkReadiness,
+        ),
       ],
     );
   }
@@ -361,6 +380,7 @@ final class _GlobalSettingsEditorState extends State<_GlobalSettingsEditor> {
   final _logRetention = TextEditingController();
   final _lanAddress = TextEditingController();
   bool _supervisorLoginStart = true;
+  bool _operationsAppLoginStart = false;
   int? _loadedRevision;
 
   @override
@@ -382,6 +402,7 @@ final class _GlobalSettingsEditorState extends State<_GlobalSettingsEditor> {
     _logRetention.text = settings.logRetentionDays.toString();
     _lanAddress.text = settings.lanAddress ?? '';
     _supervisorLoginStart = settings.supervisorLoginStart;
+    _operationsAppLoginStart = settings.operationsAppLoginStart;
   }
 
   @override
@@ -419,7 +440,7 @@ final class _GlobalSettingsEditorState extends State<_GlobalSettingsEditor> {
               ),
               const SizedBox(height: 8),
               Text(
-                '这些是热设置，不属于服务配置的 Pending / Last Known Good 指针。Task Scheduler 和 Network Readiness 效果由设置阶段接线。',
+                '这些是热设置，不属于服务配置的 Pending / Last Known Good 指针。启动项只切换当前用户登录触发器；凭据不会保存，Network Readiness 只读。',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
@@ -477,6 +498,7 @@ final class _GlobalSettingsEditorState extends State<_GlobalSettingsEditor> {
                         helperText: '例如 192.168.1.20；不接受公网地址',
                         border: OutlineInputBorder(),
                       ),
+                      validator: _validateLanAddress,
                     ),
                   ),
                 ],
@@ -490,8 +512,20 @@ final class _GlobalSettingsEditorState extends State<_GlobalSettingsEditor> {
                 },
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Supervisor 登录后自动启动'),
-                subtitle: const Text('仅保存设置；注销与登录任务由后续安装/启动阶段接线。'),
+                subtitle: const Text('切换固定当前用户任务的登录触发器；不会保存 Windows 密码。'),
               ),
+              CheckboxListTile(
+                key: const Key('operations-app-login-start'),
+                value: _operationsAppLoginStart,
+                onChanged: (value) {
+                  setState(() => _operationsAppLoginStart = value ?? false);
+                },
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Operations App 登录后启动（可选）'),
+                subtitle: const Text('默认关闭；启用时同样只切换登录触发器。'),
+              ),
+              const SizedBox(height: 8),
+              _SettingsEffects(effects: widget.state.effects),
               const SizedBox(height: 10),
               Align(
                 alignment: Alignment.centerRight,
@@ -518,9 +552,428 @@ final class _GlobalSettingsEditorState extends State<_GlobalSettingsEditor> {
         logRetentionDays: int.parse(_logRetention.text),
         lanAddress: lanAddress.isEmpty ? null : lanAddress,
         supervisorLoginStart: _supervisorLoginStart,
+        operationsAppLoginStart: _operationsAppLoginStart,
       ),
     );
   }
+}
+
+String? _validateLanAddress(String? value) {
+  final text = value?.trim() ?? '';
+  if (text.isEmpty) return null;
+  final address = InternetAddress.tryParse(text);
+  if (address == null || address.type != InternetAddressType.IPv4) {
+    return 'LAN 地址必须是 RFC1918 私有 IPv4 地址。';
+  }
+  final bytes = address.rawAddress;
+  final isPrivate =
+      bytes[0] == 10 ||
+      (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
+      (bytes[0] == 192 && bytes[1] == 168);
+  return isPrivate ? null : 'LAN 地址必须是 RFC1918 私有 IPv4 地址。';
+}
+
+final class _SettingsEffects extends StatelessWidget {
+  const _SettingsEffects({required this.effects});
+
+  final GlobalSettingsEffects effects;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Text('设置效果', style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: <Widget>[
+                _EffectBadge(
+                  label: '健康间隔',
+                  status: effects.healthInterval.status,
+                  detail: effects.healthInterval.message,
+                ),
+                _EffectBadge(
+                  label: '日志保留',
+                  status: effects.logRetention.status,
+                  detail: effects.logRetention.message,
+                ),
+                _EffectBadge(
+                  label: 'Supervisor 启动',
+                  status: effects.supervisorLoginStart.status,
+                  detail:
+                      '请求 ${effects.supervisorLoginStart.requested ? '启用' : '禁用'}'
+                      '；观察 ${effects.supervisorLoginStart.observed == null
+                          ? '未知'
+                          : effects.supervisorLoginStart.observed!
+                          ? '启用'
+                          : '禁用'}。'
+                      '${effects.supervisorLoginStart.message}',
+                ),
+                _EffectBadge(
+                  label: 'App 启动',
+                  status: effects.operationsAppLoginStart.status,
+                  detail:
+                      '请求 ${effects.operationsAppLoginStart.requested ? '启用' : '禁用'}'
+                      '；观察 ${effects.operationsAppLoginStart.observed == null
+                          ? '未知'
+                          : effects.operationsAppLoginStart.observed!
+                          ? '启用'
+                          : '禁用'}。'
+                      '${effects.operationsAppLoginStart.message}',
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+final class _EffectBadge extends StatelessWidget {
+  const _EffectBadge({
+    required this.label,
+    required this.status,
+    required this.detail,
+  });
+
+  final String label;
+  final SettingEffectStatus status;
+  final String detail;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = switch (status) {
+      SettingEffectStatus.applied => Colors.green.shade700,
+      SettingEffectStatus.failed => Theme.of(context).colorScheme.error,
+      SettingEffectStatus.unsupported => Theme.of(context).colorScheme.tertiary,
+    };
+    final icon = switch (status) {
+      SettingEffectStatus.applied => Icons.check_circle_outline,
+      SettingEffectStatus.failed => Icons.error_outline,
+      SettingEffectStatus.unsupported => Icons.info_outline,
+    };
+    final labelText = switch (status) {
+      SettingEffectStatus.applied => '已应用',
+      SettingEffectStatus.failed => '失败',
+      SettingEffectStatus.unsupported => '未生效',
+    };
+    return SizedBox(
+      width: 250,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Icon(icon, size: 18, color: color),
+          const SizedBox(width: 7),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  '$label · $labelText',
+                  style: Theme.of(context).textTheme.labelLarge
+                      ?.copyWith(color: color, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 2),
+                Text(detail, style: Theme.of(context).textTheme.bodySmall),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+final class NetworkReadinessPanel extends StatelessWidget {
+  const NetworkReadinessPanel({
+    super.key,
+    required this.state,
+    required this.checking,
+    required this.error,
+    required this.lanAddress,
+    required this.onCheck,
+  });
+
+  final NetworkReadinessState? state;
+  final bool checking;
+  final String? error;
+  final String? lanAddress;
+  final RunNetworkReadinessCheck onCheck;
+
+  @override
+  Widget build(BuildContext context) {
+    final report = state?.result;
+    final addressConfigured = lanAddress != null && lanAddress!.isNotEmpty;
+    return Card(
+      elevation: 0,
+      color: Theme.of(context).colorScheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                const Icon(Icons.lan_outlined),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        'Network Readiness（只读）',
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        '使用已保存的明确 LAN 地址执行现有预检；不猜测网卡，不修改防火墙，不自动提权。',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                FilledButton.tonalIcon(
+                  key: const Key('run-network-readiness'),
+                  onPressed: addressConfigured && !checking ? onCheck : null,
+                  icon: checking
+                      ? const SizedBox.square(
+                          dimension: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.play_arrow_outlined),
+                  label: Text(checking ? '检查中…' : '运行检查'),
+                ),
+              ],
+            ),
+            if (!addressConfigured) ...<Widget>[
+              const SizedBox(height: 12),
+              Text(
+                '先在全局设置中填写并保存一个明确的 RFC1918 LAN 地址。',
+                style: TextStyle(color: Theme.of(context).colorScheme.tertiary),
+              ),
+            ],
+            if (error case final message?) ...<Widget>[
+              const SizedBox(height: 12),
+              _ConfigurationError(message: message),
+            ],
+            if (state?.stale == true) ...<Widget>[
+              const SizedBox(height: 12),
+              Text(
+                '输入已变化：当前 LAN 地址或 Gateway 端口与最近结果不同。请重新运行检查。',
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: Theme.of(context).colorScheme.tertiary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+            if (report == null) ...<Widget>[
+              const SizedBox(height: 12),
+              Text(
+                '尚无 Network Readiness 结果。',
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ] else ...<Widget>[
+              const SizedBox(height: 14),
+              _NetworkOverallBanner(report: report),
+              const SizedBox(height: 12),
+              for (final check in report.checks) ...<Widget>[
+                _NetworkCheckTile(check: check),
+                const SizedBox(height: 8),
+              ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+final class _NetworkOverallBanner extends StatelessWidget {
+  const _NetworkOverallBanner({required this.report});
+
+  final NetworkReadinessReport report;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = switch (report.overall) {
+      NetworkReadinessOverall.pass => 'PASS',
+      NetworkReadinessOverall.partial => 'PARTIAL EVIDENCE',
+      NetworkReadinessOverall.insufficientPrivileges =>
+        'INSUFFICIENT_PRIVILEGES',
+      NetworkReadinessOverall.fail => 'FAIL',
+    };
+    final color = _networkOverallColor(context, report.overall);
+    final icon = switch (report.overall) {
+      NetworkReadinessOverall.pass => Icons.verified_outlined,
+      NetworkReadinessOverall.partial => Icons.incomplete_circle_outlined,
+      NetworkReadinessOverall.insufficientPrivileges =>
+        Icons.admin_panel_settings_outlined,
+      NetworkReadinessOverall.fail => Icons.cancel_outlined,
+    };
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        border: Border.all(color: color),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          children: <Widget>[
+            Icon(icon, color: color),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    label,
+                    style: Theme.of(context).textTheme.titleMedium
+                        ?.copyWith(color: color, fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    '检查时间 ${report.checkedAt} · 权限 '
+                    '${report.privilege == NetworkReadinessPrivilege.elevated ? 'elevated' : 'standard'}',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+final class _NetworkCheckTile extends StatelessWidget {
+  const _NetworkCheckTile({required this.check});
+
+  final NetworkReadinessCheck check;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = _networkCheckColor(context, check.status);
+    final label = switch (check.status) {
+      NetworkReadinessCheckStatus.pass => 'PASS',
+      NetworkReadinessCheckStatus.partial => 'PARTIAL',
+      NetworkReadinessCheckStatus.insufficientPrivileges =>
+        'INSUFFICIENT_PRIVILEGES',
+      NetworkReadinessCheckStatus.fail => 'FAIL',
+    };
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Container(
+                  width: 9,
+                  height: 9,
+                  margin: const EdgeInsets.only(top: 5),
+                  decoration: BoxDecoration(
+                    color: color,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '${check.id} · $label',
+                    style: Theme.of(context).textTheme.labelLarge
+                        ?.copyWith(color: color, fontWeight: FontWeight.w700),
+                  ),
+                ),
+                if (check.failureCategory case final category?)
+                  Text(
+                    category.wireValue,
+                    style: Theme.of(context).textTheme.labelSmall
+                        ?.copyWith(color: color),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 5),
+            Text(check.summary),
+            for (final action in check.nextActions) ...<Widget>[
+              const SizedBox(height: 8),
+              Text(
+                'Next: ${action.text}',
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(fontWeight: FontWeight.w600),
+              ),
+              if (action.command case final command?) ...<Widget>[
+                const SizedBox(height: 4),
+                SelectableText(
+                  command,
+                  style: Theme.of(context).textTheme.bodySmall
+                      ?.copyWith(fontFamily: 'NotoSansSC'),
+                ),
+              ],
+              if (action.requiresElevation)
+                Text(
+                  '需要手动在管理员 PowerShell 中执行；应用不会自动提权。',
+                  style: Theme.of(context).textTheme.bodySmall
+                      ?.copyWith(color: Theme.of(context).colorScheme.tertiary),
+                ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+Color _networkOverallColor(
+  BuildContext context,
+  NetworkReadinessOverall overall,
+) {
+  return switch (overall) {
+    NetworkReadinessOverall.pass => Colors.green.shade700,
+    NetworkReadinessOverall.partial => Colors.orange.shade800,
+    NetworkReadinessOverall.insufficientPrivileges => Colors.orange.shade900,
+    NetworkReadinessOverall.fail => Theme.of(context).colorScheme.error,
+  };
+}
+
+Color _networkCheckColor(
+  BuildContext context,
+  NetworkReadinessCheckStatus status,
+) {
+  return switch (status) {
+    NetworkReadinessCheckStatus.pass => Colors.green.shade700,
+    NetworkReadinessCheckStatus.partial => Colors.orange.shade800,
+    NetworkReadinessCheckStatus.insufficientPrivileges =>
+      Colors.orange.shade900,
+    NetworkReadinessCheckStatus.fail => Theme.of(context).colorScheme.error,
+  };
 }
 
 final class _ConfigurationCard extends StatelessWidget {

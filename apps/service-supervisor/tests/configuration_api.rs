@@ -244,6 +244,7 @@ async fn global_settings_api_rejects_public_lan_address_and_persists_only_allowl
             "logRetentionDays": 7,
             "lanAddress": "192.168.1.20",
             "supervisorLoginStart": true,
+            "operationsAppLoginStart": false,
             "environment": {"ARBITRARY": "value"}
         }))
         .send()
@@ -259,7 +260,8 @@ async fn global_settings_api_rejects_public_lan_address_and_persists_only_allowl
             "healthIntervalSeconds": 30,
             "logRetentionDays": 3,
             "lanAddress": "8.8.8.8",
-            "supervisorLoginStart": false
+            "supervisorLoginStart": false,
+            "operationsAppLoginStart": false
         }))
         .send()
         .await
@@ -276,7 +278,8 @@ async fn global_settings_api_rejects_public_lan_address_and_persists_only_allowl
             "healthIntervalSeconds": 30,
             "logRetentionDays": 3,
             "lanAddress": "192.168.1.20",
-            "supervisorLoginStart": false
+            "supervisorLoginStart": false,
+            "operationsAppLoginStart": true
         }))
         .send()
         .await
@@ -286,6 +289,14 @@ async fn global_settings_api_rejects_public_lan_address_and_persists_only_allowl
     assert_eq!(saved["revision"], 2);
     assert_eq!(saved["settings"]["healthIntervalSeconds"], 30);
     assert_eq!(saved["settings"]["lanAddress"], "192.168.1.20");
+    assert_eq!(saved["settings"]["operationsAppLoginStart"], true);
+    assert_eq!(saved["effects"]["healthInterval"]["status"], "unsupported");
+    assert_eq!(saved["effects"]["logRetention"]["status"], "applied");
+    assert!(
+        saved["effects"]["logRetention"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("3 days"))
+    );
 
     let persisted: Value = client
         .get(&base)

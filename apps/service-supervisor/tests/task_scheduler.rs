@@ -63,12 +63,25 @@ fn registers_fixed_current_user_login_task_without_credentials() {
     assert_eq!(task.restart_interval, "PT1M");
     assert_eq!(task.trigger_type, 9, "must use an AtLogOn trigger");
     assert_eq!(task.trigger_delay, "PT10S");
+    assert!(task.trigger_enabled, "logon trigger must start enabled");
     assert_eq!(task.action_path, supervisor.to_string_lossy());
     assert_eq!(task.action_arguments, "");
     assert_eq!(
         task.action_working_directory,
         working_directory.to_string_lossy()
     );
+
+    let disabled = cleanup
+        .scheduler
+        .set_logon_trigger_enabled(false)
+        .expect("disable disposable logon trigger");
+    assert!(!disabled.trigger_enabled);
+    assert!(disabled.enabled, "task must remain manually runnable");
+    let enabled = cleanup
+        .scheduler
+        .set_logon_trigger_enabled(true)
+        .expect("re-enable disposable logon trigger");
+    assert!(enabled.trigger_enabled);
 
     cleanup.scheduler.remove().expect("remove disposable task");
     cleanup.registered = false;

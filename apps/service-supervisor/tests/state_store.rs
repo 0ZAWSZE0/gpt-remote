@@ -137,7 +137,7 @@ fn version_two_appends_stack_storage_without_renumbering_core_migrations() {
         .expect("query migrations")
         .collect::<Result<Vec<_>, _>>()
         .expect("read migrations");
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7]);
     for table in ["service_desired_state", "stack_operation"] {
         let exists: i64 = connection
             .query_row(

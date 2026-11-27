@@ -220,6 +220,16 @@ impl TaskSchedulerPort for FakeScheduler {
     fn query(&self) -> anyhow::Result<Option<TaskSnapshot>> {
         Ok(self.state.lock().unwrap().task.clone())
     }
+
+    fn set_logon_trigger_enabled(&self, enabled: bool) -> anyhow::Result<TaskSnapshot> {
+        let mut state = self.state.lock().unwrap();
+        let task = state
+            .task
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("task is missing"))?;
+        task.trigger_enabled = enabled;
+        Ok(task.clone())
+    }
 }
 
 fn enabled_task() -> TaskSnapshot {
@@ -239,6 +249,7 @@ fn enabled_task() -> TaskSnapshot {
         restart_interval: "PT1M".to_string(),
         trigger_type: 9,
         trigger_delay: "PT10S".to_string(),
+        trigger_enabled: true,
         action_path: "C:\\Program Files\\GPT Remote Operations\\supervisor.exe".to_string(),
         action_arguments: String::new(),
         action_working_directory: "C:\\Program Files\\GPT Remote Operations".to_string(),

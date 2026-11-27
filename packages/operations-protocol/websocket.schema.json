@@ -43,6 +43,7 @@
         "service.observation": "ServiceObservation",
         "operation": "ServiceOperation",
         "service.event": "ServiceEvent",
+        "network.readiness": "NetworkReadinessReport",
         "audit.entry": "AuditEntry",
         "log.excerpt": "LogExcerpt"
       },

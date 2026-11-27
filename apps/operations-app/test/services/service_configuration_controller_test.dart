@@ -80,4 +80,68 @@ void main() {
     expect(controller.globalSettings?.revision, 2);
     expect(configurations.lastGlobalSettingsSave?.healthIntervalSeconds, 30);
   });
+
+  test('applies Network Readiness events and runs a bounded check', () async {
+    final readiness = testNetworkReadinessReport(
+      overall: NetworkReadinessOverall.fail,
+      checks: <NetworkReadinessCheck>[
+        testNetworkReadinessCheck(
+          id: 'firewall',
+          status: NetworkReadinessCheckStatus.fail,
+          failureCategory:
+              NetworkReadinessFailureCategory.firewallMisconfigured,
+          summary: 'Private inbound access is missing.',
+          nextActions: <NetworkReadinessAction>[testNetworkReadinessAction()],
+        ),
+      ],
+    );
+    final observations = ObservationStreamDriver(<EventEnvelope>[
+      testEnvelope(
+        eventType: EventType.snapshot,
+        payload: testSnapshot(<ServiceObservation>[testGatewayObservation()])
+            .toJson(),
+      ),
+      testEnvelope(
+        eventType: EventType.networkReadiness,
+        sequence: 7,
+        payload: readiness.toJson(),
+      ),
+    ]);
+    final configurations = ConfigurationClientDriver();
+    final operations = OperationClientDriver(
+      onSubmit: ({
+        required serviceId,
+        required action,
+        required clientOperationId,
+        confirmation,
+      }) async => testOperation(),
+    );
+    final controller = ServiceTreeController(
+      session: testConnectedSession(),
+      clientFactory: observations.factory,
+      operationClientFactory: operations.factory,
+      configurationClientFactory: configurations.factory,
+    );
+    addTearDown(() async {
+      controller.dispose();
+      await observations.dispose();
+    });
+
+    controller.start();
+    await Future<void>.delayed(Duration.zero);
+    await Future<void>.delayed(Duration.zero);
+
+    expect(
+      controller.networkReadiness?.result?.overall,
+      NetworkReadinessOverall.fail,
+    );
+    expect(controller.networkReadiness?.sequence, 7);
+
+    await controller.runNetworkReadinessCheck();
+    expect(configurations.networkReadinessChecks, 1);
+    expect(
+      controller.networkReadiness?.result?.overall,
+      NetworkReadinessOverall.pass,
+    );
+  });
 }

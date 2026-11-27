@@ -562,23 +562,131 @@ GlobalSettings testGlobalSettings({
   int logRetentionDays = 7,
   String? lanAddress,
   bool supervisorLoginStart = true,
+  bool operationsAppLoginStart = false,
 }) {
   return GlobalSettings(
     healthIntervalSeconds: healthIntervalSeconds,
     logRetentionDays: logRetentionDays,
     lanAddress: lanAddress,
     supervisorLoginStart: supervisorLoginStart,
+    operationsAppLoginStart: operationsAppLoginStart,
+  );
+}
+
+GlobalSettingsEffects testGlobalSettingsEffects({
+  SettingEffectStatus healthIntervalStatus = SettingEffectStatus.applied,
+  SettingEffectStatus logRetentionStatus = SettingEffectStatus.applied,
+  SettingEffectStatus supervisorLoginStatus = SettingEffectStatus.applied,
+  SettingEffectStatus operationsAppLoginStatus = SettingEffectStatus.applied,
+}) {
+  return GlobalSettingsEffects(
+    healthInterval: SettingEffect(
+      status: healthIntervalStatus,
+      message: 'Health interval applied.',
+    ),
+    logRetention: SettingEffect(
+      status: logRetentionStatus,
+      message: 'Redacted logs are retained for 7 days and pruned hourly.',
+    ),
+    supervisorLoginStart: StartupSettingEffect(
+      requested: true,
+      observed: true,
+      status: supervisorLoginStatus,
+      message: 'Supervisor login trigger is enabled.',
+    ),
+    operationsAppLoginStart: StartupSettingEffect(
+      requested: false,
+      observed: false,
+      status: operationsAppLoginStatus,
+      message: 'Operations App login trigger is disabled.',
+    ),
   );
 }
 
 GlobalSettingsState testGlobalSettingsState({
   int revision = 1,
   GlobalSettings? settings,
+  GlobalSettingsEffects? effects,
 }) {
   return GlobalSettingsState(
     revision: revision,
     updatedAt: testStartedAt,
     settings: settings ?? testGlobalSettings(),
+    effects: effects ?? testGlobalSettingsEffects(),
+  );
+}
+
+NetworkReadinessAction testNetworkReadinessAction({
+  String actionId = 'inspect-firewall-elevated',
+  NetworkReadinessActionKind kind = NetworkReadinessActionKind.instruction,
+  String text =
+      'Inspect firewall evidence from a separate elevated PowerShell.',
+  String? command,
+  bool requiresElevation = true,
+}) {
+  return NetworkReadinessAction(
+    actionId: actionId,
+    kind: kind,
+    text: text,
+    command: command,
+    requiresElevation: requiresElevation,
+  );
+}
+
+NetworkReadinessCheck testNetworkReadinessCheck({
+  String id = 'lan-address',
+  NetworkReadinessCheckStatus status = NetworkReadinessCheckStatus.pass,
+  NetworkReadinessFailureCategory? failureCategory,
+  String summary = 'LAN readiness evidence is available.',
+  Map<String, dynamic> evidence = const <String, dynamic>{},
+  List<NetworkReadinessAction> nextActions = const <NetworkReadinessAction>[],
+}) {
+  return NetworkReadinessCheck(
+    id: id,
+    status: status,
+    failureCategory: failureCategory,
+    summary: summary,
+    evidence: evidence,
+    nextActions: nextActions,
+  );
+}
+
+NetworkReadinessReport testNetworkReadinessReport({
+  int schemaVersion = 1,
+  String checkedAt = testStartedAt,
+  String lanAddress = '192.168.1.20',
+  int gatewayPort = 8787,
+  NetworkReadinessOverall overall = NetworkReadinessOverall.pass,
+  NetworkReadinessPrivilege privilege = NetworkReadinessPrivilege.standard,
+  List<NetworkReadinessCheck>? checks,
+}) {
+  return NetworkReadinessReport(
+    schemaVersion: schemaVersion,
+    checkedAt: checkedAt,
+    input: NetworkReadinessInput(
+      lanAddress: lanAddress,
+      gatewayPort: gatewayPort,
+    ),
+    overall: overall,
+    privilege: privilege,
+    checks: checks ?? <NetworkReadinessCheck>[testNetworkReadinessCheck()],
+  );
+}
+
+NetworkReadinessState testNetworkReadinessState({
+  NetworkReadinessReport? result,
+  int? sequence,
+  String? inputHash,
+  bool stale = false,
+}) {
+  final hasResult = result != null;
+  return NetworkReadinessState(
+    result: result,
+    sequence: hasResult ? (sequence ?? 42) : sequence,
+    inputHash: hasResult
+        ? (inputHash ?? 'test-readiness-input-hash')
+        : inputHash,
+    stale: stale,
   );
 }
 
@@ -587,16 +695,20 @@ final class ConfigurationClientDriver implements SupervisorConfigurationClient {
     ServiceConfigurationState? gatewayConfiguration,
     ServiceConfigurationState? hostAgentConfiguration,
     GlobalSettingsState? globalSettings,
+    NetworkReadinessState? networkReadiness,
   }) : gatewayConfiguration = gatewayConfiguration ?? testConfigurationState(),
        hostAgentConfiguration =
            hostAgentConfiguration ??
            testConfigurationState(serviceId: ServiceId.hostAgent),
-       globalSettings = globalSettings ?? testGlobalSettingsState();
+       globalSettings = globalSettings ?? testGlobalSettingsState(),
+       networkReadiness = networkReadiness ?? testNetworkReadinessState();
 
   ServiceConfigurationState gatewayConfiguration;
   ServiceConfigurationState hostAgentConfiguration;
   GlobalSettingsState globalSettings;
+  NetworkReadinessState networkReadiness;
   int configurationReads = 0;
+  int networkReadinessChecks = 0;
   GatewayConfiguration? lastGatewaySave;
   HostAgentConfiguration? lastHostAgentSave;
   GlobalSettings? lastGlobalSettingsSave;
@@ -651,7 +763,26 @@ final class ConfigurationClientDriver implements SupervisorConfigurationClient {
     GlobalSettings settings,
   ) async {
     lastGlobalSettingsSave = settings;
-    globalSettings = testGlobalSettingsState(revision: 2, settings: settings);
+    globalSettings = testGlobalSettingsState(
+      revision: 2,
+      settings: settings,
+      effects: globalSettings.effects,
+    );
     return globalSettings;
+  }
+
+  @override
+  Future<NetworkReadinessState> getLatestNetworkReadiness() async {
+    return networkReadiness;
+  }
+
+  @override
+  Future<NetworkReadinessState> checkNetworkReadiness() async {
+    networkReadinessChecks += 1;
+    networkReadiness = testNetworkReadinessState(
+      result: testNetworkReadinessReport(),
+      sequence: 43,
+    );
+    return networkReadiness;
   }
 }

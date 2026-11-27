@@ -3,6 +3,7 @@ use std::env;
 use std::path::PathBuf;
 
 pub const TASK_NAME: &str = "Service Supervisor";
+pub const OPERATIONS_APP_TASK_NAME: &str = "Operations App";
 pub const TASK_FOLDER_ROOT: &str = "GPT Remote Operations";
 pub const TASK_TRIGGER_DELAY: &str = "PT10S";
 pub const TASK_EXECUTION_TIME_LIMIT: &str = "PT0S";
@@ -14,6 +15,7 @@ pub struct TaskSpec {
     pub task_name: String,
     pub supervisor_path: PathBuf,
     pub working_directory: PathBuf,
+    pub logon_trigger_enabled: bool,
 }
 
 impl TaskSpec {
@@ -26,23 +28,32 @@ impl TaskSpec {
             task_name: task_name.into(),
             supervisor_path,
             working_directory,
+            logon_trigger_enabled: true,
         }
     }
 
     pub fn production() -> Result<Self> {
-        let install_root = env::var_os("GPT_REMOTE_OPERATIONS_INSTALL_ROOT")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::current_exe()
-                    .ok()
-                    .and_then(|path| path.parent().map(PathBuf::from))
-            })
-            .context("could not determine the installed Operations root")?;
+        let install_root = install_root()?;
         Ok(Self::new(
             TASK_NAME,
             install_root.join("gpt-remote-service-supervisor.exe"),
             install_root,
         ))
+    }
+
+    pub fn operations_app_production() -> Result<Self> {
+        let install_root = install_root()?;
+        let app_path = env::var_os("GPT_REMOTE_OPERATIONS_APP_PATH")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| install_root.join("gpt_remote_operations.exe"));
+        Ok(Self::new(OPERATIONS_APP_TASK_NAME, app_path, install_root)
+            .with_logon_trigger_enabled(false))
+    }
+
+    pub fn with_logon_trigger_enabled(mut self, enabled: bool) -> Self {
+        self.logon_trigger_enabled = enabled;
+        self
     }
 
     fn validate(&self) -> Result<()> {
@@ -63,6 +74,17 @@ impl TaskSpec {
     }
 }
 
+fn install_root() -> Result<PathBuf> {
+    env::var_os("GPT_REMOTE_OPERATIONS_INSTALL_ROOT")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|path| path.parent().map(PathBuf::from))
+        })
+        .context("could not determine the installed Operations root")
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TaskSnapshot {
     pub task_path: String,
@@ -80,6 +102,7 @@ pub struct TaskSnapshot {
     pub restart_interval: String,
     pub trigger_type: i32,
     pub trigger_delay: String,
+    pub trigger_enabled: bool,
     pub action_path: String,
     pub action_arguments: String,
     pub action_working_directory: String,
@@ -90,6 +113,7 @@ pub trait TaskSchedulerPort: Send + Sync {
     fn remove(&self) -> Result<()>;
     fn run(&self) -> Result<()>;
     fn query(&self) -> Result<Option<TaskSnapshot>>;
+    fn set_logon_trigger_enabled(&self, enabled: bool) -> Result<TaskSnapshot>;
 }
 
 pub fn current_user_sid() -> Result<String> {
@@ -128,6 +152,10 @@ impl TaskSchedulerPort for WindowsTaskScheduler {
     fn query(&self) -> Result<Option<TaskSnapshot>> {
         bail!("Task Scheduler registration is only available on Windows")
     }
+
+    fn set_logon_trigger_enabled(&self, _enabled: bool) -> Result<TaskSnapshot> {
+        bail!("Task Scheduler registration is only available on Windows")
+    }
 }
 
 #[cfg(not(windows))]
@@ -152,8 +180,8 @@ mod platform {
         CoUninitialize,
     };
     use windows::Win32::System::TaskScheduler::{
-        IExecAction, ILogonTrigger, ITaskDefinition, ITaskFolder, ITaskService, TASK_ACTION_EXEC,
-        TASK_CREATE_OR_UPDATE, TASK_INSTANCES_IGNORE_NEW, TASK_INSTANCES_POLICY,
+        IExecAction, ILogonTrigger, ITaskDefinition, ITaskFolder, ITaskService, ITrigger,
+        TASK_ACTION_EXEC, TASK_CREATE_OR_UPDATE, TASK_INSTANCES_IGNORE_NEW, TASK_INSTANCES_POLICY,
         TASK_LOGON_INTERACTIVE_TOKEN, TASK_LOGON_TYPE, TASK_RUNLEVEL_LUA, TASK_RUNLEVEL_TYPE,
         TASK_TRIGGER_LOGON, TASK_TRIGGER_TYPE2, TaskScheduler as TASK_SCHEDULER_CLSID,
     };
@@ -282,6 +310,9 @@ mod platform {
                 trigger
                     .SetDelay(&BSTR::from(TASK_TRIGGER_DELAY))
                     .context("set Task Scheduler logon delay")?;
+                trigger
+                    .SetEnabled(VARIANT_BOOL::from(self.spec.logon_trigger_enabled))
+                    .context("set Task Scheduler logon trigger state")?;
             }
 
             let actions = unsafe {
@@ -363,6 +394,58 @@ mod platform {
             Ok(())
         }
 
+        fn set_logon_trigger_enabled(&self, enabled: bool) -> Result<TaskSnapshot> {
+            let context = self.com_context()?;
+            let task_path = BSTR::from(self.task_path()?);
+            let task = unsafe {
+                context
+                    .root()
+                    .GetTask(&task_path)
+                    .context("open current-user Task Scheduler task")?
+            };
+            let definition = unsafe {
+                task.Definition()
+                    .context("open Task Scheduler definition for trigger update")?
+            };
+            let triggers = unsafe {
+                definition
+                    .Triggers()
+                    .context("open Task Scheduler triggers for update")?
+            };
+            let trigger = unsafe {
+                triggers
+                    .get_Item(1)
+                    .context("open Task Scheduler logon trigger for update")?
+            };
+            unsafe {
+                trigger
+                    .SetEnabled(VARIANT_BOOL::from(enabled))
+                    .context("update Task Scheduler logon trigger state")?;
+            }
+            let empty = VARIANT::default();
+            unsafe {
+                context
+                    .root()
+                    .RegisterTaskDefinition(
+                        &task_path,
+                        &definition,
+                        TASK_CREATE_OR_UPDATE.0,
+                        &empty,
+                        &empty,
+                        TASK_LOGON_INTERACTIVE_TOKEN,
+                        &empty,
+                    )
+                    .context("persist Task Scheduler logon trigger state")?;
+            }
+            drop(trigger);
+            drop(triggers);
+            drop(definition);
+            drop(task);
+            drop(context);
+            let snapshot = self.query()?.context("updated task disappeared")?;
+            Ok(snapshot)
+        }
+
         fn query(&self) -> Result<Option<TaskSnapshot>> {
             let context = self.com_context()?;
             let task_path = self.task_path()?;
@@ -429,6 +512,12 @@ mod platform {
             let mut trigger_delay = BSTR::new();
             unsafe { logon_trigger.Delay(&mut trigger_delay) }
                 .context("read task logon trigger delay")?;
+            let trigger_base: ITrigger = trigger
+                .cast()
+                .context("cast Task Scheduler trigger state for query")?;
+            let mut trigger_enabled_value = VARIANT_BOOL::from(false);
+            unsafe { trigger_base.Enabled(&mut trigger_enabled_value) }
+                .context("read task logon trigger state")?;
 
             let actions = unsafe {
                 definition
@@ -452,12 +541,13 @@ mod platform {
                 exec_action.WorkingDirectory(&mut action_working_directory)?;
             }
 
-            Ok(Some(TaskSnapshot {
+            let enabled = unsafe { task.Enabled() }.context("read task enabled state")? != false;
+            let snapshot = TaskSnapshot {
                 task_path,
                 user_id: user_id.to_string(),
                 logon_type: logon_type.0,
                 run_level: run_level.0,
-                enabled: unsafe { task.Enabled() }.context("read task enabled state")? != false,
+                enabled,
                 hidden: hidden != false,
                 start_when_available: start_when_available != false,
                 multiple_instances: multiple_instances.0,
@@ -468,10 +558,23 @@ mod platform {
                 restart_interval: restart_interval.to_string(),
                 trigger_type: trigger_type.0,
                 trigger_delay: trigger_delay.to_string(),
+                trigger_enabled: trigger_enabled_value != false,
                 action_path: action_path.to_string(),
                 action_arguments: action_arguments.to_string(),
                 action_working_directory: action_working_directory.to_string(),
-            }))
+            };
+            drop(exec_action);
+            drop(action);
+            drop(actions);
+            drop(trigger_base);
+            drop(logon_trigger);
+            drop(trigger);
+            drop(triggers);
+            drop(settings);
+            drop(principal);
+            drop(definition);
+            drop(task);
+            Ok(Some(snapshot))
         }
     }
 

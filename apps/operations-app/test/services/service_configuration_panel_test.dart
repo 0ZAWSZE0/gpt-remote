@@ -48,6 +48,9 @@ void main() {
                   serviceId: ServiceId.hostAgent,
                 ),
                 globalSettings: testGlobalSettingsState(),
+                networkReadiness: testNetworkReadinessState(),
+                checkingNetwork: false,
+                networkError: null,
                 saving: false,
                 error: null,
                 onSaveGateway: (configuration) async {
@@ -57,6 +60,7 @@ void main() {
                 onSaveGlobalSettings: (settings) async {
                   savedSettings = settings;
                 },
+                onRunNetworkReadiness: () async {},
                 onRollback: (serviceId) async {
                   rolledBackService = serviceId;
                 },
@@ -112,6 +116,7 @@ void main() {
       expect(savedSettings?.healthIntervalSeconds, 30);
       expect(savedSettings?.logRetentionDays, 3);
       expect(savedSettings?.lanAddress, '192.168.1.20');
+      expect(savedSettings?.operationsAppLoginStart, false);
     },
   );
 
@@ -128,11 +133,15 @@ void main() {
                 serviceId: ServiceId.hostAgent,
               ),
               globalSettings: testGlobalSettingsState(),
+              networkReadiness: testNetworkReadinessState(),
+              checkingNetwork: false,
+              networkError: null,
               saving: false,
               error: null,
               onSaveGateway: (_) async {},
               onSaveHostAgent: (_) async {},
               onSaveGlobalSettings: (_) async {},
+              onRunNetworkReadiness: () async {},
               onRollback: (_) async {},
             ),
           ),
@@ -149,4 +158,134 @@ void main() {
     await tester.pump();
     expect(find.textContaining('5 到 60'), findsOneWidget);
   });
+  testWidgets('rejects a public LAN address before saving', (tester) async {
+    var saves = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: ConfigurationWorkspace(
+              gatewayConfiguration: testConfigurationState(),
+              hostAgentConfiguration: testConfigurationState(
+                serviceId: ServiceId.hostAgent,
+              ),
+              globalSettings: testGlobalSettingsState(),
+              networkReadiness: testNetworkReadinessState(),
+              checkingNetwork: false,
+              networkError: null,
+              saving: false,
+              error: null,
+              onSaveGateway: (_) async {},
+              onSaveHostAgent: (_) async {},
+              onSaveGlobalSettings: (_) async => saves += 1,
+              onRunNetworkReadiness: () async {},
+              onRollback: (_) async {},
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.enterText(find.byKey(const Key('lan-address')), '8.8.8.8');
+    await tester.ensureVisible(find.byKey(const Key('save-global-settings')));
+    await tester.tap(find.byKey(const Key('save-global-settings')));
+    await tester.pump();
+
+    expect(find.text('LAN 地址必须是 RFC1918 私有 IPv4 地址。'), findsOneWidget);
+    expect(saves, 0);
+  });
+
+  testWidgets(
+    'distinguishes all Network Readiness outcomes and Next remediation',
+    (tester) async {
+      final scenarios =
+          <(NetworkReadinessOverall, String, NetworkReadinessCheckStatus)>[
+            (
+              NetworkReadinessOverall.pass,
+              'PASS',
+              NetworkReadinessCheckStatus.pass,
+            ),
+            (
+              NetworkReadinessOverall.partial,
+              'PARTIAL EVIDENCE',
+              NetworkReadinessCheckStatus.partial,
+            ),
+            (
+              NetworkReadinessOverall.insufficientPrivileges,
+              'INSUFFICIENT_PRIVILEGES',
+              NetworkReadinessCheckStatus.insufficientPrivileges,
+            ),
+            (
+              NetworkReadinessOverall.fail,
+              'FAIL',
+              NetworkReadinessCheckStatus.fail,
+            ),
+          ];
+
+      for (final scenario in scenarios) {
+        final action = NetworkReadinessAction(
+          actionId: 'inspect-firewall-elevated',
+          kind: NetworkReadinessActionKind.instruction,
+          text:
+              'Inspect firewall evidence from a separate elevated PowerShell.',
+          command: null,
+          requiresElevation: true,
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: ConfigurationWorkspace(
+                  gatewayConfiguration: testConfigurationState(),
+                  hostAgentConfiguration: testConfigurationState(
+                    serviceId: ServiceId.hostAgent,
+                  ),
+                  globalSettings: testGlobalSettingsState(
+                    settings: testGlobalSettings(lanAddress: '192.168.1.20'),
+                  ),
+                  networkReadiness: testNetworkReadinessState(
+                    result: testNetworkReadinessReport(
+                      overall: scenario.$1,
+                      privilege: NetworkReadinessPrivilege.standard,
+                      checks: <NetworkReadinessCheck>[
+                        testNetworkReadinessCheck(
+                          id: 'privilege',
+                          status: scenario.$3,
+                          failureCategory: NetworkReadinessFailureCategory
+                              .insufficientPrivileges,
+                          summary: 'Privilege evidence is limited.',
+                          nextActions:
+                              scenario.$1 == NetworkReadinessOverall.pass
+                              ? <NetworkReadinessAction>[]
+                              : <NetworkReadinessAction>[action],
+                        ),
+                      ],
+                    ),
+                  ),
+                  saving: false,
+                  checkingNetwork: false,
+                  error: null,
+                  networkError: null,
+                  onSaveGateway: (_) async {},
+                  onSaveHostAgent: (_) async {},
+                  onSaveGlobalSettings: (_) async {},
+                  onRunNetworkReadiness: () async {},
+                  onRollback: (_) async {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(scenario.$2), findsOneWidget);
+        if (scenario.$1 != NetworkReadinessOverall.pass) {
+          expect(
+            find.textContaining('Next: Inspect firewall evidence'),
+            findsOneWidget,
+          );
+          expect(find.textContaining('不会自动提权'), findsOneWidget);
+        }
+      }
+    },
+  );
 }

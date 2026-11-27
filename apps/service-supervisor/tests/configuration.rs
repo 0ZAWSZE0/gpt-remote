@@ -1,3 +1,5 @@
+use serde_json::json;
+use service_supervisor::configuration::parse_global_settings;
 use service_supervisor::operations_contract::{
     ConfigurationAttemptStatus, FailureCategory, GatewayConfiguration, GlobalSettings,
     HostAgentConfiguration, ServiceId,
@@ -20,6 +22,7 @@ fn bootstrap(store: &StateStore, root: &std::path::Path) {
                 log_retention_days: 7,
                 lan_address: Some("192.168.1.20".to_string()),
                 supervisor_login_start: true,
+                operations_app_login_start: false,
             },
         )
         .expect("bootstrap configuration");
@@ -261,6 +264,7 @@ fn global_settings_persist_separately_from_restartable_configuration() {
         log_retention_days: 3,
         lan_address: None,
         supervisor_login_start: false,
+        operations_app_login_start: true,
     };
     {
         let store = StateStore::open(directory.path()).expect("open state store");
@@ -285,6 +289,63 @@ fn global_settings_persist_separately_from_restartable_configuration() {
 }
 
 #[test]
+fn global_settings_validate_the_complete_allowlist_and_private_lan_address() {
+    let valid = parse_global_settings(json!({
+        "healthIntervalSeconds": 30,
+        "logRetentionDays": 3,
+        "lanAddress": "10.20.30.40",
+        "supervisorLoginStart": false,
+        "operationsAppLoginStart": true
+    }))
+    .expect("valid settings");
+    assert_eq!(valid.health_interval_seconds, 30);
+    assert!(valid.operations_app_login_start);
+
+    for value in [
+        json!({
+            "healthIntervalSeconds": 4,
+            "logRetentionDays": 3,
+            "lanAddress": null,
+            "supervisorLoginStart": false,
+            "operationsAppLoginStart": false
+        }),
+        json!({
+            "healthIntervalSeconds": 30,
+            "logRetentionDays": 8,
+            "lanAddress": null,
+            "supervisorLoginStart": false,
+            "operationsAppLoginStart": false
+        }),
+        json!({
+            "healthIntervalSeconds": 30,
+            "logRetentionDays": 3,
+            "lanAddress": "8.8.8.8",
+            "supervisorLoginStart": false,
+            "operationsAppLoginStart": false
+        }),
+        json!({
+            "healthIntervalSeconds": 30,
+            "logRetentionDays": 3,
+            "lanAddress": null,
+            "supervisorLoginStart": false,
+            "operationsAppLoginStart": false,
+            "unexpected": true
+        }),
+        json!({
+            "healthIntervalSeconds": 30,
+            "logRetentionDays": 3,
+            "lanAddress": null,
+            "supervisorLoginStart": false
+        }),
+    ] {
+        assert!(
+            parse_global_settings(value).is_err(),
+            "invalid settings must fail closed"
+        );
+    }
+}
+
+#[test]
 fn configuration_schema_uses_reserved_migration_version_three() {
     let directory = tempfile::tempdir().expect("state directory");
     drop(StateStore::open(directory.path()).expect("open state store"));
@@ -298,7 +359,7 @@ fn configuration_schema_uses_reserved_migration_version_three() {
         .expect("query migrations")
         .collect::<Result<Vec<_>, _>>()
         .expect("read migrations");
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7]);
 }
 
 #[test]
@@ -315,11 +376,13 @@ fn reserved_version_three_applies_after_newer_migrations() {
         let connection = rusqlite::Connection::open(&database).expect("open downgrade database");
         connection
             .execute_batch(
-                "DROP TABLE configuration_attempt;
+                "DROP TABLE network_readiness_latest;
+                 DROP TABLE network_readiness_result;
+                 DROP TABLE configuration_attempt;
                  DROP TABLE service_configuration_pointer;
                  DROP TABLE service_configuration_revision;
                  DROP TABLE app_settings;
-                 DELETE FROM schema_migrations WHERE version = 3;",
+                 DELETE FROM schema_migrations WHERE version IN (3, 7);",
             )
             .expect("simulate ticket 09 database before ticket 08 migration");
     }
@@ -348,11 +411,11 @@ fn reserved_version_three_applies_after_newer_migrations() {
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7]);
     assert_eq!(
         connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .unwrap(),
-        6
+        7
     );
 }

@@ -12,6 +12,8 @@ pub const OPERATION_PATH_PREFIX: &str = "/v1/operations/";
 pub const EVENTS_PATH: &str = "/v1/events";
 pub const SERVICE_CONFIGURATION_PATH_SUFFIX: &str = "/configuration";
 pub const GLOBAL_SETTINGS_PATH: &str = "/v1/settings";
+pub const NETWORK_READINESS_CHECK_PATH: &str = "/v1/network-readiness/check";
+pub const NETWORK_READINESS_LATEST_PATH: &str = "/v1/network-readiness/latest";
 pub const SERVICE_EVENTS_PATH_SUFFIX: &str = "/events";
 pub const SERVICE_AUDIT_PATH_SUFFIX: &str = "/audit";
 pub const SERVICE_LOGS_PATH_SUFFIX: &str = "/logs";
@@ -316,6 +318,78 @@ pub enum HealthProbeResult {
     Healthy,
     #[serde(rename = "unhealthy")]
     Unhealthy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SettingEffectStatus {
+    #[serde(rename = "applied")]
+    Applied,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "unsupported")]
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum NetworkReadinessOverall {
+    #[serde(rename = "pass")]
+    Pass,
+    #[serde(rename = "partial")]
+    Partial,
+    #[serde(rename = "insufficient_privileges")]
+    InsufficientPrivileges,
+    #[serde(rename = "fail")]
+    Fail,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum NetworkReadinessCheckStatus {
+    #[serde(rename = "pass")]
+    Pass,
+    #[serde(rename = "partial")]
+    Partial,
+    #[serde(rename = "insufficient_privileges")]
+    InsufficientPrivileges,
+    #[serde(rename = "fail")]
+    Fail,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum NetworkReadinessPrivilege {
+    #[serde(rename = "elevated")]
+    Elevated,
+    #[serde(rename = "standard")]
+    Standard,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum NetworkReadinessActionKind {
+    #[serde(rename = "instruction")]
+    Instruction,
+    #[serde(rename = "action")]
+    Action,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum NetworkReadinessFailureCategory {
+    #[serde(rename = "target_invalid")]
+    TargetInvalid,
+    #[serde(rename = "network_unavailable")]
+    NetworkUnavailable,
+    #[serde(rename = "listener_missing")]
+    ListenerMissing,
+    #[serde(rename = "health_unreachable")]
+    HealthUnreachable,
+    #[serde(rename = "firewall_unavailable")]
+    FirewallUnavailable,
+    #[serde(rename = "firewall_misconfigured")]
+    FirewallMisconfigured,
+    #[serde(rename = "public_exposure")]
+    PublicExposure,
+    #[serde(rename = "preflight_incomplete")]
+    PreflightIncomplete,
+    #[serde(rename = "insufficient_privileges")]
+    InsufficientPrivileges,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -643,11 +717,37 @@ pub struct ServiceConfigurationState {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SettingEffect {
+    pub status: SettingEffectStatus,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StartupSettingEffect {
+    pub requested: bool,
+    pub observed: Option<bool>,
+    pub status: SettingEffectStatus,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GlobalSettingsEffects {
+    pub health_interval: SettingEffect,
+    pub log_retention: SettingEffect,
+    pub supervisor_login_start: StartupSettingEffect,
+    pub operations_app_login_start: StartupSettingEffect,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GlobalSettings {
     pub health_interval_seconds: u16,
     pub log_retention_days: u8,
     pub lan_address: Option<String>,
     pub supervisor_login_start: bool,
+    pub operations_app_login_start: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -656,6 +756,55 @@ pub struct GlobalSettingsState {
     pub revision: u64,
     pub updated_at: String,
     pub settings: GlobalSettings,
+    pub effects: GlobalSettingsEffects,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NetworkReadinessInput {
+    pub lan_address: String,
+    pub gateway_port: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NetworkReadinessAction {
+    pub action_id: String,
+    pub kind: NetworkReadinessActionKind,
+    pub text: String,
+    pub command: Option<String>,
+    pub requires_elevation: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NetworkReadinessCheck {
+    pub id: String,
+    pub status: NetworkReadinessCheckStatus,
+    pub failure_category: Option<NetworkReadinessFailureCategory>,
+    pub summary: String,
+    pub evidence: serde_json::Value,
+    pub next_actions: Vec<NetworkReadinessAction>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NetworkReadinessReport {
+    pub schema_version: u16,
+    pub checked_at: String,
+    pub input: NetworkReadinessInput,
+    pub overall: NetworkReadinessOverall,
+    pub privilege: NetworkReadinessPrivilege,
+    pub checks: Vec<NetworkReadinessCheck>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NetworkReadinessState {
+    pub result: Option<NetworkReadinessReport>,
+    pub sequence: Option<u64>,
+    pub input_hash: Option<String>,
+    pub stale: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

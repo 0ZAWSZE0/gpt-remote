@@ -1,4 +1,7 @@
-use service_supervisor::operations_contract::{EventType, LogGapReason, LogStream, ServiceId};
+use service_supervisor::operations_contract::{
+    EventType, GatewayConfiguration, GlobalSettings, HostAgentConfiguration, LogGapReason,
+    LogStream, ServiceId,
+};
 use service_supervisor::persistence::{
     LogExcerptQuery, LogRetentionLimits, NewLogExcerpt, RetentionLimits, StateStore,
 };
@@ -265,5 +268,103 @@ fn registered_runtime_secrets_are_redacted_before_log_persistence() {
         !serde_json::to_string(&page)
             .unwrap()
             .contains(runtime_secret)
+    );
+}
+
+#[test]
+fn persisted_log_retention_days_control_append_and_sweep_pruning() {
+    let directory = tempfile::tempdir().expect("state directory");
+    let store = StateStore::open(directory.path()).expect("open state store");
+    store
+        .bootstrap_configuration(
+            GatewayConfiguration {
+                port: 8787,
+                data_directory: directory.path().join("gateway").display().to_string(),
+            },
+            HostAgentConfiguration {
+                display_name: "Owner desktop".to_string(),
+                codex_cli_path: "C:\\Tools\\codex.exe".to_string(),
+            },
+            GlobalSettings {
+                health_interval_seconds: 5,
+                log_retention_days: 7,
+                lan_address: None,
+                supervisor_login_start: false,
+                operations_app_login_start: false,
+            },
+        )
+        .expect("bootstrap configuration");
+    store
+        .save_global_settings(GlobalSettings {
+            health_interval_seconds: 5,
+            log_retention_days: 1,
+            lan_address: None,
+            supervisor_login_start: false,
+            operations_app_login_start: false,
+        })
+        .expect("persist one-day retention");
+
+    let now = now_ms();
+    let two_days_ago = now.saturating_sub(2 * 24 * 60 * 60 * 1000);
+    let auto_pruned = store
+        .append_log_excerpt(raw(ServiceId::Gateway, b"too old", two_days_ago))
+        .expect("append log subject to persisted retention");
+    let retained = store
+        .append_log_excerpt(raw(ServiceId::Gateway, b"retained", now))
+        .expect("append fresh log");
+
+    let page = store
+        .log_excerpts_page(&LogExcerptQuery {
+            service_id: ServiceId::Gateway,
+            after: 0,
+            limit: 200,
+            max_bytes: 65536,
+        })
+        .expect("log page");
+    assert_eq!(page.retention_days, 1);
+    assert!(page.pruned_through_sequence >= auto_pruned.sequence);
+    assert!(
+        page.items
+            .iter()
+            .any(|item| item.sequence == retained.sequence)
+    );
+    assert!(
+        page.items
+            .iter()
+            .all(|item| item.sequence != auto_pruned.sequence)
+    );
+    assert!(page.gap);
+
+    let sweep_candidate = store
+        .append_log_excerpt_with_limits(
+            raw(
+                ServiceId::Gateway,
+                b"sweep me",
+                two_days_ago.saturating_add(1),
+            ),
+            LogRetentionLimits {
+                max_age: Duration::from_secs(7 * 24 * 60 * 60),
+                max_bytes: 2 * 1024 * 1024,
+            },
+        )
+        .expect("append log outside persisted limits");
+    let pruned = store
+        .prune_journal_at(now, RetentionLimits::production())
+        .expect("retention sweep");
+    assert_eq!(pruned.log_excerpts_deleted, 1);
+
+    let page = store
+        .log_excerpts_page(&LogExcerptQuery {
+            service_id: ServiceId::Gateway,
+            after: 0,
+            limit: 200,
+            max_bytes: 65536,
+        })
+        .expect("log page after sweep");
+    assert!(page.pruned_through_sequence >= sweep_candidate.sequence);
+    assert!(
+        page.items
+            .iter()
+            .all(|item| item.sequence != sweep_candidate.sequence)
     );
 }

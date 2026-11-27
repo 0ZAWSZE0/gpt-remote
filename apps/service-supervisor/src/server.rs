@@ -5,6 +5,9 @@ use crate::coordinator::{OperationRejection, ServiceRuntimeCoordinator, Submitte
 use crate::definition::ServiceDefinition;
 use crate::descriptor::DescriptorGuard;
 use crate::instance::InstanceGuard;
+use crate::network_readiness::{
+    NetworkReadinessError, NetworkReadinessRuntime, PowerShellPreflight,
+};
 use crate::notifications::NotificationDispatcher;
 use crate::observation::ObservationStore;
 use crate::operations_contract::{
@@ -15,7 +18,9 @@ use crate::operations_contract::{
 };
 use crate::persistence::{AuditEntryQuery, LogExcerptQuery, ServiceEventQuery, StateStore};
 use crate::runtime::RuntimeTasks;
+use crate::settings::{EffectiveHealthSchedule, HealthSchedule, SettingsRuntime};
 use crate::stack::SubmittedStackOperation;
+use crate::task_scheduler::{TaskSchedulerPort, TaskSpec, WindowsTaskScheduler};
 use anyhow::{Context, Result};
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -47,6 +52,8 @@ struct ApiState {
     handshake: SessionHandshake,
     observations: ObservationStore,
     runtime: ServiceRuntimeCoordinator,
+    settings: SettingsRuntime,
+    network_readiness: NetworkReadinessRuntime,
 }
 
 #[derive(Deserialize)]
@@ -90,6 +97,43 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
     state_store.fail_interrupted_stack_operations()?;
     bootstrap_configuration(&config, &state_store)?;
     state_store.mark_interrupted_configuration_attempts()?;
+    let health_schedule = HealthSchedule::from_config(
+        EffectiveHealthSchedule {
+            probe_interval: config.health.interval,
+            stale_after: config.health.stale_after,
+        },
+        config.health.timeout,
+        config.health.stale_after,
+    );
+    let supervisor_task = match TaskSpec::production() {
+        Ok(spec) => Some(Arc::new(WindowsTaskScheduler::new(spec)) as Arc<dyn TaskSchedulerPort>),
+        Err(error) => {
+            warn!(%error, "Supervisor login task adapter is unavailable");
+            None
+        }
+    };
+    let operations_app_task = match TaskSpec::operations_app_production() {
+        Ok(spec) => Some(Arc::new(WindowsTaskScheduler::new(spec)) as Arc<dyn TaskSchedulerPort>),
+        Err(error) => {
+            warn!(%error, "Operations App login task adapter is unavailable");
+            None
+        }
+    };
+    let settings = if std::env::var_os("GPT_REMOTE_OPERATIONS_HEALTH_INTERVAL_MS").is_some() {
+        SettingsRuntime::new_with_external_health_override(
+            state_store.clone(),
+            health_schedule.clone(),
+            supervisor_task,
+            operations_app_task,
+        )?
+    } else {
+        SettingsRuntime::new(
+            state_store.clone(),
+            health_schedule.clone(),
+            supervisor_task,
+            operations_app_task,
+        )?
+    };
     state_store.mark_interrupted_notifications_unknown(
         u64::try_from(Utc::now().timestamp_millis().max(0)).unwrap_or_default(),
     )?;
@@ -141,18 +185,26 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
         notification_dispatcher,
     )?;
     observations.load_stack_operations(state_store.stack_operations()?);
+    let network_readiness = NetworkReadinessRuntime::new(
+        state_store.clone(),
+        observations.clone(),
+        Arc::new(PowerShellPreflight::production()),
+    );
     let runtime = ServiceRuntimeCoordinator::start(
         &config,
         observations.clone(),
         state_store.clone(),
         host_management_port,
         &host_management_token,
+        health_schedule,
     );
     let state = ApiState {
         token: Arc::from(token),
         handshake,
         observations: observations.clone(),
         runtime: runtime.clone(),
+        settings,
+        network_readiness,
     };
     let router = router(state);
     let _runtime_tasks = RuntimeTasks::start(
@@ -197,6 +249,11 @@ fn router(state: ApiState) -> Router {
         .route(
             "/v1/settings",
             get(get_global_settings).put(put_global_settings),
+        )
+        .route("/v1/network-readiness/check", post(check_network_readiness))
+        .route(
+            "/v1/network-readiness/latest",
+            get(get_latest_network_readiness),
         )
         .route("/v1/services/{id}/events", get(get_service_events))
         .route("/v1/services/{id}/audit", get(get_audit_entries))
@@ -392,12 +449,19 @@ async fn put_service_configuration(
 }
 
 async fn get_global_settings(State(state): State<ApiState>) -> Response {
-    match state.runtime.gateway_runtime().global_settings() {
-        Ok(settings) => json_no_store(settings),
-        Err(error) => error_response(
+    let runtime = state.settings.clone();
+    match tokio::task::spawn_blocking(move || runtime.get()).await {
+        Ok(Ok(settings)) => json_no_store(settings),
+        Ok(Err(error)) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             "invalid_configuration",
             &format!("Could not read global settings: {error:#}"),
+            Some("Restart the Service Supervisor and retry."),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "invalid_configuration",
+            &format!("Global settings worker failed: {error}"),
             Some("Restart the Service Supervisor and retry."),
         ),
     }
@@ -429,19 +493,50 @@ async fn put_global_settings(
             );
         }
     };
-    match state
-        .runtime
-        .gateway_runtime()
-        .save_global_settings(settings)
-    {
-        Ok(settings) => json_no_store(settings),
-        Err(error) => error_response(
+    let runtime = state.settings.clone();
+    match tokio::task::spawn_blocking(move || runtime.save(settings)).await {
+        Ok(Ok(settings)) => json_no_store(settings),
+        Ok(Err(error)) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             "invalid_configuration",
             &format!("Could not persist global settings: {error:#}"),
             Some("Restart the Service Supervisor and retry."),
         ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "invalid_configuration",
+            &format!("Global settings worker failed: {error}"),
+            Some("Restart the Service Supervisor and retry."),
+        ),
     }
+}
+
+async fn check_network_readiness(State(state): State<ApiState>) -> Response {
+    let runtime = state.network_readiness.clone();
+    match runtime.check().await {
+        Ok(result) => json_no_store(result),
+        Err(error) => network_readiness_error_response(error),
+    }
+}
+
+async fn get_latest_network_readiness(State(state): State<ApiState>) -> Response {
+    match state.network_readiness.latest() {
+        Ok(result) => json_no_store(result),
+        Err(error) => network_readiness_error_response(error),
+    }
+}
+
+fn network_readiness_error_response(error: NetworkReadinessError) -> Response {
+    error_response(
+        if error.unavailable {
+            StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            StatusCode::BAD_REQUEST
+        },
+        error.code,
+        &error.message,
+        Some(error.remediation),
+    )
 }
 
 async fn submit_service_operation(
@@ -854,6 +949,7 @@ fn bootstrap_configuration(config: &SupervisorConfig, state_store: &StateStore) 
             log_retention_days: 7,
             lan_address: None,
             supervisor_login_start: true,
+            operations_app_login_start: false,
         },
     )
 }
