@@ -1,14 +1,22 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
-use rusqlite::{Connection, OptionalExtension, params};
+use anyhow::{Context, Result, bail};
+use chrono::{DateTime, SecondsFormat, Utc};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use serde::Serialize;
+use serde_json::Value;
 
 use crate::operations_contract::{
-    DesiredState, OperationAction, OperationStatus, ServiceId, ServiceOperation, StackStepStatus,
+    AuditEntry, AuditEntryPage, AuditOutcome, AuditSeverity, DesiredState, EventEnvelope,
+    EventSeverity, EventType, FailureCategory, HealthState, LifecycleState, OperationAction,
+    OperationStatus, PROTOCOL_MAJOR, PROTOCOL_VERSION, ServiceEvent, ServiceEventKind,
+    ServiceEventPage, ServiceId, ServiceOperation, StackStepStatus,
 };
+use crate::redaction::{REDACTION_VERSION, redact_text};
 
 pub trait JournalPort: Send + Sync {
     fn append(&self, record: &JournalRecord) -> Result<()>;
@@ -39,25 +47,107 @@ impl JournalPort for NoopJournal {
     }
 }
 
+pub trait StreamJournal: Send + Sync {
+    fn allocate_stream_sequence(&self) -> Result<u64>;
+    fn current_stream_sequence(&self) -> Result<u64>;
+    fn append_service_event(&self, event: NewServiceEvent) -> Result<ServiceEvent>;
+    fn append_audit_entry(&self, entry: AuditEntry) -> Result<AuditEntry>;
+    fn replay_stream(&self, after: u64, through: u64) -> Result<StreamReplay>;
+    fn service_events_page(&self, query: &ServiceEventQuery) -> Result<ServiceEventPage>;
+    fn audit_entries_page(&self, query: &AuditEntryQuery) -> Result<AuditEntryPage>;
+    fn prune_journal_at(&self, now_ms: u64, limits: RetentionLimits) -> Result<PruneResult>;
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NewServiceEvent {
+    pub service_id: ServiceId,
+    pub kind: ServiceEventKind,
+    pub severity: EventSeverity,
+    pub occurred_at_ms: u64,
+    pub lifecycle_state: LifecycleState,
+    pub health_state: HealthState,
+    pub desired_state: DesiredState,
+    pub failure_category: Option<FailureCategory>,
+    pub operation_id: Option<String>,
+    pub client_operation_id: Option<String>,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ServiceEventQuery {
+    pub service_id: ServiceId,
+    pub after: u64,
+    pub limit: usize,
+    pub severity: Option<EventSeverity>,
+    pub failure_category: Option<FailureCategory>,
+    pub kind: Option<ServiceEventKind>,
+    pub operation_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AuditEntryQuery {
+    pub service_id: ServiceId,
+    pub after: u64,
+    pub limit: usize,
+    pub severity: Option<AuditSeverity>,
+    pub outcome: Option<AuditOutcome>,
+    pub action: Option<OperationAction>,
+    pub operation_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StreamReplay {
+    pub items: Vec<EventEnvelope>,
+    pub as_of_sequence: u64,
+    pub replay_floor_sequence: u64,
+    pub replay_gap: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PruneResult {
+    pub service_events_deleted: u64,
+    pub audit_entries_deleted: u64,
+    pub replay_floor_sequence: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RetentionLimits {
+    pub service_event_age: Duration,
+    pub service_event_rows: usize,
+    pub audit_age: Duration,
+    pub audit_rows: usize,
+}
+
+impl RetentionLimits {
+    pub fn production() -> Self {
+        Self {
+            service_event_age: Duration::from_secs(7 * 24 * 60 * 60),
+            service_event_rows: 10_000,
+            audit_age: Duration::from_secs(90 * 24 * 60 * 60),
+            audit_rows: 20_000,
+        }
+    }
+}
+
 const MIGRATIONS: &[(i64, &str)] = &[
     (
         1,
         "CREATE TABLE IF NOT EXISTS service_desired_state (
-         service_id TEXT PRIMARY KEY,
-         desired_state TEXT NOT NULL,
-         updated_at_ms INTEGER NOT NULL
-     );
-     CREATE TABLE IF NOT EXISTS recovery_attempt (
-         service_id TEXT NOT NULL,
-         attempted_at_ms INTEGER NOT NULL,
-         PRIMARY KEY (service_id, attempted_at_ms)
-     );
-     CREATE TABLE IF NOT EXISTS recovery_state (
-         service_id TEXT PRIMARY KEY,
-         healthy_since_ms INTEGER,
-         exhausted INTEGER NOT NULL DEFAULT 0,
-         updated_at_ms INTEGER NOT NULL
-     );",
+             service_id TEXT PRIMARY KEY,
+             desired_state TEXT NOT NULL,
+             updated_at_ms INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS recovery_attempt (
+             service_id TEXT NOT NULL,
+             attempted_at_ms INTEGER NOT NULL,
+             PRIMARY KEY (service_id, attempted_at_ms)
+         );
+         CREATE TABLE IF NOT EXISTS recovery_state (
+             service_id TEXT PRIMARY KEY,
+             healthy_since_ms INTEGER,
+             exhausted INTEGER NOT NULL DEFAULT 0,
+             updated_at_ms INTEGER NOT NULL
+         );",
     ),
     (
         2,
@@ -71,6 +161,47 @@ const MIGRATIONS: &[(i64, &str)] = &[
          );
          CREATE INDEX IF NOT EXISTS stack_operation_status
              ON stack_operation(status, updated_at_ms);",
+    ),
+    (
+        4,
+        "CREATE TABLE IF NOT EXISTS stream_sequence (
+             singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+             next_sequence INTEGER NOT NULL CHECK (next_sequence >= 0)
+         );
+         INSERT OR IGNORE INTO stream_sequence(singleton, next_sequence) VALUES (1, 0);
+         CREATE TABLE IF NOT EXISTS stream_item (
+             sequence INTEGER PRIMARY KEY,
+             kind TEXT NOT NULL CHECK (kind IN (
+                 'observation', 'operation', 'service_event', 'audit_entry',
+                 'log_excerpt', 'notification', 'network_readiness'
+             )),
+             service_id TEXT,
+             operation_id TEXT,
+             client_operation_id TEXT,
+             severity TEXT,
+             failure_category TEXT,
+             event_kind TEXT,
+             occurred_at TEXT NOT NULL,
+             occurred_at_ms INTEGER NOT NULL,
+             payload_json TEXT NOT NULL,
+             payload_bytes INTEGER NOT NULL CHECK (payload_bytes >= 0),
+             redaction_version INTEGER NOT NULL,
+             retention_class TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS stream_item_kind_service_sequence
+             ON stream_item(kind, service_id, sequence);
+         CREATE INDEX IF NOT EXISTS stream_item_service_sequence
+             ON stream_item(service_id, sequence);
+         CREATE INDEX IF NOT EXISTS stream_item_operation_sequence
+             ON stream_item(operation_id, sequence);
+         CREATE INDEX IF NOT EXISTS stream_item_occurred
+             ON stream_item(occurred_at_ms, sequence);
+         CREATE TABLE IF NOT EXISTS app_meta (
+             key TEXT PRIMARY KEY,
+             value TEXT NOT NULL
+         );
+         INSERT OR IGNORE INTO app_meta(key, value)
+             VALUES ('replay_floor_sequence', '0');",
     ),
 ];
 
@@ -119,13 +250,25 @@ impl StateStore {
                  applied_at_ms INTEGER NOT NULL
              );",
         )?;
-        let current_version = connection.query_row(
-            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
-            [],
-            |row| row.get::<_, i64>(0),
-        )?;
+        let applied = {
+            let mut statement = connection.prepare("SELECT version FROM schema_migrations")?;
+            statement
+                .query_map([], |row| row.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<HashSet<_>>>()?
+        };
+        let known = MIGRATIONS
+            .iter()
+            .map(|(version, _)| *version)
+            .collect::<HashSet<_>>();
+        if let Some(unknown) = applied
+            .iter()
+            .filter(|version| !known.contains(version))
+            .max()
+        {
+            bail!("operations state database uses unknown future migration {unknown}");
+        }
         for (version, sql) in MIGRATIONS {
-            if *version <= current_version {
+            if applied.contains(version) {
                 continue;
             }
             let transaction = connection.transaction()?;
@@ -136,6 +279,12 @@ impl StateStore {
             )?;
             transaction.commit()?;
         }
+        let highest = MIGRATIONS
+            .iter()
+            .map(|(version, _)| *version)
+            .max()
+            .unwrap_or(0);
+        connection.pragma_update(None, "user_version", highest)?;
         Ok(Self {
             inner: Arc::new(Mutex::new(connection)),
             journal,
@@ -279,6 +428,56 @@ impl StateStore {
         )
     }
 
+    pub fn reset_recovery_after_stable_health_for(
+        &self,
+        service_id: ServiceId,
+        now_ms: u64,
+        reset_after: Duration,
+    ) -> Result<bool> {
+        let healthy_since = self
+            .inner
+            .lock()
+            .expect("state store poisoned")
+            .query_row(
+                "SELECT healthy_since_ms FROM recovery_state WHERE service_id = ?1",
+                params![service_key(service_id)],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .optional()?
+            .flatten()
+            .and_then(|value| u64::try_from(value).ok());
+        let Some(healthy_since) = healthy_since else {
+            return Ok(false);
+        };
+        let reset_ms = reset_after.as_millis().min(u64::MAX as u128) as u64;
+        if now_ms.saturating_sub(healthy_since) < reset_ms {
+            return Ok(false);
+        }
+        let mut connection = self.inner.lock().expect("state store poisoned");
+        let transaction = connection.transaction()?;
+        transaction.execute(
+            "DELETE FROM recovery_attempt WHERE service_id = ?1",
+            params![service_key(service_id)],
+        )?;
+        transaction.execute(
+            "UPDATE recovery_state SET exhausted = 0, healthy_since_ms = NULL, updated_at_ms = ?2
+             WHERE service_id = ?1",
+            params![
+                service_key(service_id),
+                i64::try_from(now_ms).unwrap_or(i64::MAX)
+            ],
+        )?;
+        transaction.commit()?;
+        drop(connection);
+        self.journal.append(&JournalRecord {
+            kind: JournalKind::RecoveryReset,
+            service_id,
+            desired_state: None,
+            detail: None,
+        })?;
+        Ok(true)
+    }
+
     pub fn upsert_stack_operation(&self, operation: &ServiceOperation) -> Result<()> {
         if !matches!(
             operation.action,
@@ -357,7 +556,7 @@ impl StateStore {
             ) {
                 continue;
             }
-            let now = timestamp();
+            let now = iso_timestamp(now_ms());
             operation.status = OperationStatus::Failed;
             operation.progress = 1.0;
             operation.message =
@@ -396,67 +595,472 @@ impl StateStore {
         Ok(interrupted)
     }
 
-    pub fn reset_recovery_after_stable_health_for(
-        &self,
-        service_id: ServiceId,
-        now_ms: u64,
-        reset_after: Duration,
-    ) -> Result<bool> {
-        let healthy_since = self
-            .inner
-            .lock()
-            .expect("state store poisoned")
-            .query_row(
-                "SELECT healthy_since_ms FROM recovery_state WHERE service_id = ?1",
-                params![service_key(service_id)],
-                |row| row.get::<_, Option<i64>>(0),
-            )
-            .optional()?
-            .flatten()
-            .and_then(|value| u64::try_from(value).ok());
-        let Some(healthy_since) = healthy_since else {
-            return Ok(false);
-        };
-        let reset_ms = reset_after.as_millis().min(u64::MAX as u128) as u64;
-        if now_ms.saturating_sub(healthy_since) < reset_ms {
-            return Ok(false);
-        }
+    pub fn allocate_stream_sequence(&self) -> Result<u64> {
         let mut connection = self.inner.lock().expect("state store poisoned");
-        let transaction = connection.transaction()?;
-        transaction.execute(
-            "DELETE FROM recovery_attempt WHERE service_id = ?1",
-            params![service_key(service_id)],
-        )?;
-        transaction.execute(
-            "UPDATE recovery_state SET exhausted = 0, healthy_since_ms = NULL, updated_at_ms = ?2
-             WHERE service_id = ?1",
-            params![
-                service_key(service_id),
-                i64::try_from(now_ms).unwrap_or(i64::MAX)
-            ],
-        )?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let sequence = allocate_sequence(&transaction)?;
         transaction.commit()?;
-        drop(connection);
-        self.journal.append(&JournalRecord {
-            kind: JournalKind::RecoveryReset,
-            service_id,
-            desired_state: None,
-            detail: None,
+        Ok(sequence)
+    }
+
+    pub fn current_stream_sequence(&self) -> Result<u64> {
+        current_sequence(&self.inner.lock().expect("state store poisoned"))
+    }
+
+    pub fn append_service_event(&self, event: NewServiceEvent) -> Result<ServiceEvent> {
+        let occurred_at_ms = event.occurred_at_ms;
+        let occurred_at = iso_timestamp(occurred_at_ms);
+        let mut event = ServiceEvent {
+            event_id: 0,
+            service_id: event.service_id,
+            kind: event.kind,
+            severity: event.severity,
+            occurred_at,
+            lifecycle_state: event.lifecycle_state,
+            health_state: event.health_state,
+            desired_state: event.desired_state,
+            failure_category: event.failure_category,
+            operation_id: event.operation_id,
+            client_operation_id: event.client_operation_id,
+            message: event.message,
+        };
+        event.message = redact_text(&event.message);
+        event.operation_id = event.operation_id.map(|value| redact_text(&value));
+        event.client_operation_id = event.client_operation_id.map(|value| redact_text(&value));
+
+        let mut connection = self.inner.lock().expect("state store poisoned");
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let sequence = allocate_sequence(&transaction)?;
+        event.event_id = sequence;
+        insert_stream_item(
+            &transaction,
+            sequence,
+            "service_event",
+            Some(event.service_id),
+            event.operation_id.as_deref(),
+            event.client_operation_id.as_deref(),
+            Some(wire_value(event.severity)?),
+            event.failure_category.map(wire_value).transpose()?,
+            Some(wire_value(event.kind)?),
+            &event.occurred_at,
+            occurred_at_ms,
+            &event,
+            "service_event",
+        )?;
+        prune_in_transaction(&transaction, now_ms(), RetentionLimits::production())?;
+        transaction.commit()?;
+        Ok(event)
+    }
+
+    pub fn append_audit_entry(&self, entry: AuditEntry) -> Result<AuditEntry> {
+        let occurred_at_ms = DateTime::parse_from_rfc3339(&entry.occurred_at)
+            .with_context(|| format!("parse Audit Entry timestamp {}", entry.occurred_at))?
+            .timestamp_millis()
+            .max(0) as u64;
+        let mut entry = AuditEntry {
+            message: redact_text(&entry.message),
+            operation_id: redact_text(&entry.operation_id),
+            client_operation_id: redact_text(&entry.client_operation_id),
+            ..entry
+        };
+        let mut connection = self.inner.lock().expect("state store poisoned");
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let sequence = allocate_sequence(&transaction)?;
+        entry.sequence = sequence;
+        insert_stream_item(
+            &transaction,
+            sequence,
+            "audit_entry",
+            Some(entry.service_id),
+            Some(&entry.operation_id),
+            Some(&entry.client_operation_id),
+            Some(wire_value(entry.severity)?),
+            None,
+            None,
+            &entry.occurred_at,
+            occurred_at_ms,
+            &entry,
+            "audit_entry",
+        )?;
+        prune_in_transaction(&transaction, now_ms(), RetentionLimits::production())?;
+        transaction.commit()?;
+        Ok(entry)
+    }
+
+    pub fn replay_stream(&self, after: u64, through: u64) -> Result<StreamReplay> {
+        let connection = self.inner.lock().expect("state store poisoned");
+        let high_water = current_sequence(&connection)?;
+        let as_of_sequence = high_water.min(through);
+        let replay_floor_sequence = replay_floor(&connection)?;
+        let mut statement = connection.prepare(
+            "SELECT sequence, kind, payload_json
+             FROM stream_item
+             WHERE sequence > ?1 AND sequence <= ?2
+               AND kind IN ('service_event', 'audit_entry')
+             ORDER BY sequence ASC",
+        )?;
+        let rows = statement.query_map(params![to_i64(after), to_i64(as_of_sequence)], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })?;
-        Ok(true)
+        let mut items = Vec::new();
+        for row in rows {
+            let (sequence, kind, payload_json) = row?;
+            let payload: Value = serde_json::from_str(&payload_json).with_context(|| {
+                format!("parse persisted stream payload at sequence {sequence}")
+            })?;
+            let event_type = match kind.as_str() {
+                "service_event" => EventType::ServiceEvent,
+                "audit_entry" => EventType::AuditEntry,
+                _ => continue,
+            };
+            items.push(EventEnvelope {
+                protocol_version: PROTOCOL_VERSION.to_string(),
+                protocol_major: PROTOCOL_MAJOR,
+                sequence: u64::try_from(sequence).unwrap_or(0),
+                event_type,
+                payload,
+            });
+        }
+        Ok(StreamReplay {
+            items,
+            as_of_sequence,
+            replay_floor_sequence,
+            replay_gap: after < replay_floor_sequence || after > as_of_sequence,
+        })
+    }
+
+    pub fn service_events_page(&self, query: &ServiceEventQuery) -> Result<ServiceEventPage> {
+        let connection = self.inner.lock().expect("state store poisoned");
+        let as_of_sequence = current_sequence(&connection)?;
+        let replay_floor_sequence = replay_floor(&connection)?;
+        let mut statement = connection.prepare(
+            "SELECT payload_json FROM stream_item
+             WHERE kind = 'service_event' AND service_id = ?1 AND sequence > ?2
+             ORDER BY sequence ASC",
+        )?;
+        let rows = statement.query_map(
+            params![service_key(query.service_id), to_i64(query.after)],
+            |row| row.get::<_, String>(0),
+        )?;
+        let mut events = Vec::new();
+        for row in rows {
+            let event: ServiceEvent = serde_json::from_str(&row?)?;
+            if query.severity.is_some_and(|value| value != event.severity)
+                || query
+                    .failure_category
+                    .is_some_and(|value| Some(value) != event.failure_category)
+                || query.kind.is_some_and(|value| value != event.kind)
+                || query
+                    .operation_id
+                    .as_ref()
+                    .is_some_and(|value| event.operation_id.as_ref() != Some(value))
+            {
+                continue;
+            }
+            events.push(event);
+            if events.len() > query.limit.max(1) {
+                break;
+            }
+        }
+        let has_more = events.len() > query.limit.max(1);
+        if has_more {
+            events.truncate(query.limit.max(1));
+        }
+        let next_cursor = has_more
+            .then(|| events.last().map(|event| event.event_id))
+            .flatten();
+        Ok(ServiceEventPage {
+            items: events,
+            next_cursor,
+            as_of_sequence,
+            replay_floor_sequence,
+            replay_gap: query.after < replay_floor_sequence || query.after > as_of_sequence,
+        })
+    }
+
+    pub fn audit_entries_page(&self, query: &AuditEntryQuery) -> Result<AuditEntryPage> {
+        let connection = self.inner.lock().expect("state store poisoned");
+        let as_of_sequence = current_sequence(&connection)?;
+        let replay_floor_sequence = replay_floor(&connection)?;
+        let mut statement = connection.prepare(
+            "SELECT payload_json FROM stream_item
+             WHERE kind = 'audit_entry' AND service_id = ?1 AND sequence > ?2
+             ORDER BY sequence ASC",
+        )?;
+        let rows = statement.query_map(
+            params![service_key(query.service_id), to_i64(query.after)],
+            |row| row.get::<_, String>(0),
+        )?;
+        let mut entries = Vec::new();
+        for row in rows {
+            let entry: AuditEntry = serde_json::from_str(&row?)?;
+            if query.severity.is_some_and(|value| value != entry.severity)
+                || query.outcome.is_some_and(|value| value != entry.outcome)
+                || query.action.is_some_and(|value| value != entry.action)
+                || query
+                    .operation_id
+                    .as_ref()
+                    .is_some_and(|value| value != &entry.operation_id)
+            {
+                continue;
+            }
+            entries.push(entry);
+            if entries.len() > query.limit.max(1) {
+                break;
+            }
+        }
+        let has_more = entries.len() > query.limit.max(1);
+        if has_more {
+            entries.truncate(query.limit.max(1));
+        }
+        let next_cursor = has_more
+            .then(|| entries.last().map(|entry| entry.sequence))
+            .flatten();
+        Ok(AuditEntryPage {
+            items: entries,
+            next_cursor,
+            as_of_sequence,
+            replay_floor_sequence,
+            replay_gap: query.after < replay_floor_sequence || query.after > as_of_sequence,
+        })
+    }
+
+    pub fn prune_journal_at(&self, now_ms: u64, limits: RetentionLimits) -> Result<PruneResult> {
+        let mut connection = self.inner.lock().expect("state store poisoned");
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let result = prune_in_transaction(&transaction, now_ms, limits)?;
+        transaction.commit()?;
+        Ok(result)
     }
 }
 
-fn default_desired(_service_id: ServiceId) -> DesiredState {
-    DesiredState::Running
+impl StreamJournal for StateStore {
+    fn allocate_stream_sequence(&self) -> Result<u64> {
+        StateStore::allocate_stream_sequence(self)
+    }
+
+    fn current_stream_sequence(&self) -> Result<u64> {
+        StateStore::current_stream_sequence(self)
+    }
+
+    fn append_service_event(&self, event: NewServiceEvent) -> Result<ServiceEvent> {
+        StateStore::append_service_event(self, event)
+    }
+
+    fn append_audit_entry(&self, entry: AuditEntry) -> Result<AuditEntry> {
+        StateStore::append_audit_entry(self, entry)
+    }
+
+    fn replay_stream(&self, after: u64, through: u64) -> Result<StreamReplay> {
+        StateStore::replay_stream(self, after, through)
+    }
+
+    fn service_events_page(&self, query: &ServiceEventQuery) -> Result<ServiceEventPage> {
+        StateStore::service_events_page(self, query)
+    }
+
+    fn audit_entries_page(&self, query: &AuditEntryQuery) -> Result<AuditEntryPage> {
+        StateStore::audit_entries_page(self, query)
+    }
+
+    fn prune_journal_at(&self, now_ms: u64, limits: RetentionLimits) -> Result<PruneResult> {
+        StateStore::prune_journal_at(self, now_ms, limits)
+    }
 }
 
-fn service_key(service_id: ServiceId) -> &'static str {
-    match service_id {
-        ServiceId::Gateway => "gateway",
-        ServiceId::HostAgent => "host-agent",
-        ServiceId::CodexAppServer => "codex-app-server",
+fn allocate_sequence(transaction: &Transaction<'_>) -> Result<u64> {
+    transaction.execute(
+        "UPDATE stream_sequence SET next_sequence = next_sequence + 1 WHERE singleton = 1",
+        [],
+    )?;
+    let sequence = transaction.query_row(
+        "SELECT next_sequence FROM stream_sequence WHERE singleton = 1",
+        [],
+        |row| row.get::<_, i64>(0),
+    )?;
+    Ok(u64::try_from(sequence).unwrap_or(0))
+}
+
+fn current_sequence(connection: &Connection) -> Result<u64> {
+    let sequence = connection.query_row(
+        "SELECT next_sequence FROM stream_sequence WHERE singleton = 1",
+        [],
+        |row| row.get::<_, i64>(0),
+    )?;
+    Ok(u64::try_from(sequence).unwrap_or(0))
+}
+
+fn replay_floor(connection: &Connection) -> Result<u64> {
+    let value = connection
+        .query_row(
+            "SELECT value FROM app_meta WHERE key = 'replay_floor_sequence'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    Ok(value
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_stream_item<T: Serialize>(
+    transaction: &Transaction<'_>,
+    sequence: u64,
+    kind: &str,
+    service_id: Option<ServiceId>,
+    operation_id: Option<&str>,
+    client_operation_id: Option<&str>,
+    severity: Option<&str>,
+    failure_category: Option<&str>,
+    event_kind: Option<&str>,
+    occurred_at: &str,
+    occurred_at_ms: u64,
+    payload: &T,
+    retention_class: &str,
+) -> Result<()> {
+    let payload_json = serde_json::to_string(payload)?;
+    transaction.execute(
+        "INSERT INTO stream_item(
+             sequence, kind, service_id, operation_id, client_operation_id,
+             severity, failure_category, event_kind, occurred_at, occurred_at_ms,
+             payload_json, payload_bytes, redaction_version, retention_class
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        params![
+            to_i64(sequence),
+            kind,
+            service_id.map(service_key),
+            operation_id,
+            client_operation_id,
+            severity,
+            failure_category,
+            event_kind,
+            occurred_at,
+            to_i64(occurred_at_ms),
+            payload_json,
+            i64::try_from(payload_json.len()).unwrap_or(i64::MAX),
+            REDACTION_VERSION,
+            retention_class,
+        ],
+    )?;
+    Ok(())
+}
+
+fn prune_in_transaction(
+    transaction: &Transaction<'_>,
+    now_ms: u64,
+    limits: RetentionLimits,
+) -> Result<PruneResult> {
+    let mut deleted = Vec::new();
+    deleted.extend(prune_kind(
+        transaction,
+        "service_event",
+        now_ms,
+        limits.service_event_age,
+        limits.service_event_rows,
+    )?);
+    deleted.extend(prune_kind(
+        transaction,
+        "audit_entry",
+        now_ms,
+        limits.audit_age,
+        limits.audit_rows,
+    )?);
+    let service_events_deleted = deleted
+        .iter()
+        .filter(|(kind, _)| *kind == "service_event")
+        .count() as u64;
+    let audit_entries_deleted = deleted
+        .iter()
+        .filter(|(kind, _)| *kind == "audit_entry")
+        .count() as u64;
+    let highest_deleted = deleted
+        .iter()
+        .map(|(_, sequence)| *sequence)
+        .max()
+        .unwrap_or(0);
+    let current_floor = replay_floor_transaction(transaction)?;
+    let replay_floor_sequence = current_floor.max(highest_deleted);
+    if replay_floor_sequence > current_floor {
+        transaction.execute(
+            "INSERT INTO app_meta(key, value) VALUES ('replay_floor_sequence', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![replay_floor_sequence.to_string()],
+        )?;
     }
+    Ok(PruneResult {
+        service_events_deleted,
+        audit_entries_deleted,
+        replay_floor_sequence,
+    })
+}
+
+fn prune_kind(
+    transaction: &Transaction<'_>,
+    kind: &str,
+    now_ms: u64,
+    age: Duration,
+    maximum_rows: usize,
+) -> Result<Vec<(&'static str, u64)>> {
+    let cutoff = now_ms.saturating_sub(age.as_millis().min(u64::MAX as u128) as u64);
+    let mut deleted = Vec::new();
+    {
+        let mut statement = transaction.prepare(
+            "DELETE FROM stream_item
+             WHERE kind = ?1 AND occurred_at_ms < ?2
+             RETURNING sequence",
+        )?;
+        let rows =
+            statement.query_map(params![kind, to_i64(cutoff)], |row| row.get::<_, i64>(0))?;
+        for row in rows {
+            deleted.push((kind_key(kind), u64::try_from(row?).unwrap_or(0)));
+        }
+    }
+    let remaining = transaction.query_row(
+        "SELECT COUNT(*) FROM stream_item WHERE kind = ?1",
+        params![kind],
+        |row| row.get::<_, i64>(0),
+    )?;
+    let excess = usize::try_from(remaining)
+        .unwrap_or(usize::MAX)
+        .saturating_sub(maximum_rows);
+    if excess > 0 {
+        let mut statement = transaction.prepare(
+            "DELETE FROM stream_item
+             WHERE sequence IN (
+                 SELECT sequence FROM stream_item
+                 WHERE kind = ?1
+                 ORDER BY sequence ASC
+                 LIMIT ?2
+             )
+             RETURNING sequence",
+        )?;
+        let rows = statement.query_map(
+            params![kind, i64::try_from(excess).unwrap_or(i64::MAX)],
+            |row| row.get::<_, i64>(0),
+        )?;
+        for row in rows {
+            deleted.push((kind_key(kind), u64::try_from(row?).unwrap_or(0)));
+        }
+    }
+    Ok(deleted)
+}
+
+fn replay_floor_transaction(transaction: &Transaction<'_>) -> Result<u64> {
+    let value = transaction
+        .query_row(
+            "SELECT value FROM app_meta WHERE key = 'replay_floor_sequence'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    Ok(value
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0))
 }
 
 fn operation_status_key(status: OperationStatus) -> &'static str {
@@ -471,8 +1075,73 @@ fn operation_status_key(status: OperationStatus) -> &'static str {
     }
 }
 
-fn timestamp() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+fn wire_value<T: Serialize>(value: T) -> Result<&'static str> {
+    let serialized = serde_json::to_value(value)?;
+    let value = serialized
+        .as_str()
+        .context("expected enum value to serialize as a string")?;
+    Ok(match value {
+        "info" => "info",
+        "warning" => "warning",
+        "error" => "error",
+        "lifecycle" => "lifecycle",
+        "health" => "health",
+        "process" => "process",
+        "high" => "high",
+        "succeeded" => "succeeded",
+        "failed" => "failed",
+        "inspect" => "inspect",
+        "start" => "start",
+        "stop" => "stop",
+        "restart" => "restart",
+        "force-stop" => "force-stop",
+        "start-all" => "start-all",
+        "stop-all" => "stop-all",
+        "gateway_unreachable" => "gateway_unreachable",
+        "gateway_invalid_response" => "gateway_invalid_response",
+        "host_agent_unreachable" => "host_agent_unreachable",
+        "host_agent_invalid_response" => "host_agent_invalid_response",
+        "host_agent_gateway_disconnected" => "host_agent_gateway_disconnected",
+        "codex_cli_missing" => "codex_cli_missing",
+        "codex_not_authenticated" => "codex_not_authenticated",
+        "app_server_start_failed" => "app_server_start_failed",
+        "app_server_crashed" => "app_server_crashed",
+        "app_server_incompatible" => "app_server_incompatible",
+        "configuration_invalid" => "configuration_invalid",
+        "insufficient_privileges" => "insufficient_privileges",
+        "unknown_failure" => "unknown_failure",
+        other => bail!("unexpected wire enum value {other}"),
+    })
+}
+
+fn kind_key(kind: &str) -> &'static str {
+    match kind {
+        "service_event" => "service_event",
+        "audit_entry" => "audit_entry",
+        _ => "other",
+    }
+}
+
+fn iso_timestamp(timestamp_ms: u64) -> String {
+    DateTime::from_timestamp_millis(i64::try_from(timestamp_ms).unwrap_or(i64::MAX))
+        .unwrap_or_else(Utc::now)
+        .to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn to_i64(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+fn default_desired(_service_id: ServiceId) -> DesiredState {
+    DesiredState::Running
+}
+
+fn service_key(service_id: ServiceId) -> &'static str {
+    match service_id {
+        ServiceId::Gateway => "gateway",
+        ServiceId::HostAgent => "host-agent",
+        ServiceId::CodexAppServer => "codex-app-server",
+    }
 }
 
 fn desired_state_key(state: DesiredState) -> &'static str {
@@ -486,7 +1155,7 @@ fn parse_desired_state(value: &str) -> Result<DesiredState> {
     match value {
         "running" => Ok(DesiredState::Running),
         "stopped" => Ok(DesiredState::Stopped),
-        other => anyhow::bail!("unknown desired state {other}"),
+        other => bail!("unknown desired state {other}"),
     }
 }
 

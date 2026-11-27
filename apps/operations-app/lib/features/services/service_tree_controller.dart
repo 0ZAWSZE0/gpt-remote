@@ -25,6 +25,7 @@ final class ServiceTreeController extends ChangeNotifier {
   ServiceTreePhase _phase = ServiceTreePhase.loading;
   String? _error;
   int? _lastSequence;
+  bool _replayGap = false;
   bool _disposed = false;
   bool _submitting = false;
   bool _choosing = false;
@@ -53,6 +54,7 @@ final class ServiceTreeController extends ChangeNotifier {
 
   ServiceOperation? get lastOperation => _lastOperation;
   String? get controlError => _controlError;
+  bool get replayGap => _replayGap;
   bool get canRetrySubmission => _pendingSubmission != null;
 
   void start() {
@@ -90,14 +92,20 @@ final class ServiceTreeController extends ChangeNotifier {
       );
       return;
     }
+    final isSnapshot = envelope.eventType == EventType.snapshot;
     final lastSequence = _lastSequence;
-    if (lastSequence != null && envelope.sequence <= lastSequence) return;
-    _lastSequence = envelope.sequence;
+    if (!isSnapshot &&
+        lastSequence != null &&
+        envelope.sequence <= lastSequence) {
+      return;
+    }
 
     try {
       switch (envelope.eventType) {
         case EventType.snapshot:
-          _snapshot = ServiceTreeSnapshot.fromJson(envelope.payload);
+          final snapshot = ServiceTreeSnapshot.fromJson(envelope.payload);
+          _snapshot = snapshot;
+          _replayGap = snapshot.replayGap;
           unawaited(_hydrateCurrentOperations());
         case EventType.serviceObservation:
           final observation = ServiceObservation.fromJson(envelope.payload);
@@ -110,6 +118,9 @@ final class ServiceTreeController extends ChangeNotifier {
         case EventType.networkReadiness:
         case EventType.auditEntry:
           break;
+      }
+      if (!isSnapshot) {
+        _lastSequence = envelope.sequence;
       }
       _phase = _snapshot == null
           ? ServiceTreePhase.loading
@@ -141,6 +152,9 @@ final class ServiceTreeController extends ChangeNotifier {
     _snapshot = ServiceTreeSnapshot(
       summary: _deriveSummary(services),
       services: services,
+      asOfSequence: snapshot.asOfSequence,
+      replayFloorSequence: snapshot.replayFloorSequence,
+      replayGap: snapshot.replayGap,
     );
   }
 
@@ -189,6 +203,46 @@ final class ServiceTreeController extends ChangeNotifier {
     }
     _activeOperations[operation.id] = operation;
     _lastOperation = null;
+  }
+
+  Future<ServiceEventPage> serviceEvents({
+    required ServiceId serviceId,
+    int after = 0,
+    int limit = 50,
+    EventSeverity? severity,
+    FailureCategory? failureCategory,
+    ServiceEventKind? kind,
+    String? operationId,
+  }) {
+    return _operationClient.serviceEvents(
+      serviceId: serviceId,
+      after: after,
+      limit: limit,
+      severity: severity,
+      failureCategory: failureCategory,
+      kind: kind,
+      operationId: operationId,
+    );
+  }
+
+  Future<AuditEntryPage> auditEntries({
+    required ServiceId serviceId,
+    int after = 0,
+    int limit = 50,
+    AuditSeverity? severity,
+    AuditOutcome? outcome,
+    OperationAction? action,
+    String? operationId,
+  }) {
+    return _operationClient.auditEntries(
+      serviceId: serviceId,
+      after: after,
+      limit: limit,
+      severity: severity,
+      outcome: outcome,
+      action: action,
+      operationId: operationId,
+    );
   }
 
   Future<void> submitOperation(

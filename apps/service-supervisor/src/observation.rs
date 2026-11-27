@@ -6,17 +6,19 @@ use crate::operations_contract::{
     OperationStatus, PROTOCOL_MAJOR, PROTOCOL_VERSION, ServiceEvent, ServiceEventKind, ServiceId,
     ServiceObservation, ServiceOperation, ServiceTreeSnapshot, StackSummary,
 };
-use crate::persistence::StateStore;
+use crate::persistence::{
+    AuditEntryQuery, NewServiceEvent, ServiceEventQuery, StateStore, StreamJournal,
+};
+use crate::redaction::redact_text;
 use chrono::{SecondsFormat, Utc};
 use serde_json::Value;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
 const EVENT_BUFFER_CAPACITY: usize = 1024;
-const RECENT_ENVELOPE_CAPACITY: usize = 1024;
 
 #[derive(Clone)]
 pub struct ObservationStore {
@@ -28,12 +30,9 @@ pub struct ObservationStore {
 struct ObservationInner {
     services: Vec<ServiceRuntime>,
     sequence: u64,
-    // Ticket 09 owns durable stream storage and replay. Ticket 03 keeps the operation/audit
-    // seam in memory so runtime and API code do not encode a storage schema.
     operations: HashMap<String, ServiceOperation>,
     client_operations: HashMap<String, String>,
-    audit_entries: Vec<AuditEntry>,
-    recent_envelopes: VecDeque<EventEnvelope>,
+    journal: Option<Arc<dyn StreamJournal>>,
     sender: broadcast::Sender<EventEnvelope>,
 }
 
@@ -47,51 +46,70 @@ struct ServiceRuntime {
 
 impl ObservationStore {
     pub fn new(definitions: Vec<ServiceDefinition>) -> Self {
-        Self::build(definitions, None)
+        Self::build(definitions, None).expect("in-memory observation store")
     }
 
     pub fn with_state(definitions: Vec<ServiceDefinition>, state_store: StateStore) -> Self {
+        Self::try_with_state(definitions, state_store)
+            .expect("initialize durable observation store")
+    }
+
+    pub fn try_with_state(
+        definitions: Vec<ServiceDefinition>,
+        state_store: StateStore,
+    ) -> anyhow::Result<Self> {
         Self::build(definitions, Some(state_store))
     }
 
-    fn build(definitions: Vec<ServiceDefinition>, state_store: Option<StateStore>) -> Self {
+    fn build(
+        definitions: Vec<ServiceDefinition>,
+        state_store: Option<StateStore>,
+    ) -> anyhow::Result<Self> {
         let (sender, _) = broadcast::channel(EVENT_BUFFER_CAPACITY);
+        let journal = state_store
+            .as_ref()
+            .map(|store| Arc::new(store.clone()) as Arc<dyn StreamJournal>);
+        let restored_sequence = match journal.as_ref() {
+            Some(journal) => journal.current_stream_sequence()?,
+            None => 0,
+        };
         let services = definitions
             .into_iter()
             .map(|definition| {
                 let desired_state = if definition.service_id == ServiceId::CodexAppServer {
                     state_store
                         .as_ref()
-                        .and_then(|store| store.desired(ServiceId::HostAgent).ok())
+                        .map(|store| store.desired(ServiceId::HostAgent))
+                        .transpose()?
                         .unwrap_or(DesiredState::Running)
                 } else {
                     state_store
                         .as_ref()
-                        .and_then(|store| store.desired(definition.service_id).ok())
+                        .map(|store| store.desired(definition.service_id))
+                        .transpose()?
                         .unwrap_or_else(|| default_desired(definition.service_id))
                 };
-                ServiceRuntime {
+                Ok(ServiceRuntime {
                     observation: initial_observation(&definition, desired_state),
                     generation: 0,
                     consecutive_successes: 0,
                     consecutive_failures: 0,
                     last_valid_result_at: Instant::now(),
-                }
+                })
             })
-            .collect();
-        Self {
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(Self {
             inner: Arc::new(Mutex::new(ObservationInner {
                 services,
-                sequence: 0,
+                sequence: restored_sequence,
                 operations: HashMap::new(),
                 client_operations: HashMap::new(),
-                audit_entries: Vec::new(),
-                recent_envelopes: VecDeque::new(),
+                journal,
                 sender: sender.clone(),
             })),
             sender,
             state_store,
-        }
+        })
     }
 
     pub fn begin_start(&self, service_id: ServiceId) -> u64 {
@@ -741,11 +759,11 @@ impl ObservationStore {
         outcome: AuditOutcome,
         message: impl Into<String>,
         severity: AuditSeverity,
-    ) -> AuditEntry {
+    ) -> Option<AuditEntry> {
         let mut inner = self.inner.lock().expect("observation store poisoned");
-        let entry = AuditEntry {
+        inner.publish_audit(AuditEntry {
             id: Uuid::new_v4().to_string(),
-            sequence: inner.sequence + 1,
+            sequence: 0,
             service_id: operation
                 .service_id
                 .expect("audited operation has a Service ID"),
@@ -756,13 +774,7 @@ impl ObservationStore {
             outcome,
             occurred_at: timestamp(),
             message: message.into(),
-        };
-        inner.audit_entries.push(entry.clone());
-        inner.publish(
-            EventType::AuditEntry,
-            serde_json::to_value(&entry).expect("serialize Audit Entry"),
-        );
-        entry
+        })
     }
 
     pub fn record_stack_operation_audit(
@@ -772,11 +784,11 @@ impl ObservationStore {
         outcome: AuditOutcome,
         message: impl Into<String>,
         severity: AuditSeverity,
-    ) -> AuditEntry {
+    ) -> Option<AuditEntry> {
         let mut inner = self.inner.lock().expect("observation store poisoned");
-        let entry = AuditEntry {
+        inner.publish_audit(AuditEntry {
             id: Uuid::new_v4().to_string(),
-            sequence: inner.sequence + 1,
+            sequence: 0,
             service_id,
             operation_id: operation.id.clone(),
             client_operation_id: operation.client_operation_id.clone(),
@@ -785,13 +797,7 @@ impl ObservationStore {
             outcome,
             occurred_at: timestamp(),
             message: message.into(),
-        };
-        inner.audit_entries.push(entry.clone());
-        inner.publish(
-            EventType::AuditEntry,
-            serde_json::to_value(&entry).expect("serialize Audit Entry"),
-        );
-        entry
+        })
     }
 
     pub fn record_force_stop_audit(
@@ -799,26 +805,8 @@ impl ObservationStore {
         operation: &ServiceOperation,
         outcome: AuditOutcome,
         message: impl Into<String>,
-    ) -> AuditEntry {
-        let mut inner = self.inner.lock().expect("observation store poisoned");
-        let entry = AuditEntry {
-            id: Uuid::new_v4().to_string(),
-            sequence: inner.sequence + 1,
-            service_id: operation.service_id.expect("force stop has a Service ID"),
-            operation_id: operation.id.clone(),
-            client_operation_id: operation.client_operation_id.clone(),
-            action: operation.action,
-            severity: AuditSeverity::High,
-            outcome,
-            occurred_at: timestamp(),
-            message: message.into(),
-        };
-        inner.audit_entries.push(entry.clone());
-        inner.publish(
-            EventType::AuditEntry,
-            serde_json::to_value(&entry).expect("serialize Audit Entry"),
-        );
-        entry
+    ) -> Option<AuditEntry> {
+        self.record_operation_audit(operation, outcome, message, AuditSeverity::High)
     }
 
     pub fn record_service_event(
@@ -831,6 +819,29 @@ impl ObservationStore {
         let mut inner = self.inner.lock().expect("observation store poisoned");
         if let Some(index) = inner.index(service_id) {
             inner.publish_state_change(index, kind, severity, message);
+        }
+    }
+
+    pub fn record_service_event_for_operation(
+        &self,
+        operation: &ServiceOperation,
+        kind: ServiceEventKind,
+        severity: EventSeverity,
+        message: &str,
+    ) {
+        let Some(service_id) = operation.service_id else {
+            return;
+        };
+        let mut inner = self.inner.lock().expect("observation store poisoned");
+        if let Some(index) = inner.index(service_id) {
+            inner.publish_state_change_with_context(
+                index,
+                kind,
+                severity,
+                message,
+                Some(operation.id.clone()),
+                Some(operation.client_operation_id.clone()),
+            );
         }
     }
 
@@ -894,7 +905,13 @@ impl ObservationStore {
 
     pub fn snapshot(&self) -> ServiceTreeSnapshot {
         let inner = self.inner.lock().expect("observation store poisoned");
-        inner.snapshot()
+        let replay_floor = inner
+            .journal
+            .as_ref()
+            .and_then(|journal| journal.replay_stream(0, 0).ok())
+            .map(|replay| replay.replay_floor_sequence)
+            .unwrap_or(0);
+        inner.snapshot_with(inner.sequence, replay_floor, false)
     }
 
     pub fn service(&self, service_id: ServiceId) -> Option<ServiceObservation> {
@@ -915,17 +932,67 @@ impl ObservationStore {
     ) {
         let inner = self.inner.lock().expect("observation store poisoned");
         let receiver = self.sender.subscribe();
-        let replay = after
-            .map(|sequence| {
-                inner
-                    .recent_envelopes
-                    .iter()
-                    .filter(|event| event.sequence > sequence)
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        (inner.snapshot(), inner.sequence, replay, receiver)
+        let (replay, replay_floor_sequence, replay_gap) = match after {
+            Some(sequence) => match inner.journal.as_ref() {
+                Some(journal) => match journal.replay_stream(sequence, inner.sequence) {
+                    Ok(replay) => (
+                        replay.items,
+                        replay.replay_floor_sequence,
+                        replay.replay_gap,
+                    ),
+                    Err(error) => {
+                        tracing::error!(%error, "could not replay durable operations journal");
+                        (Vec::new(), 0, true)
+                    }
+                },
+                None => (Vec::new(), 0, false),
+            },
+            None => {
+                let replay_floor_sequence = inner
+                    .journal
+                    .as_ref()
+                    .and_then(|journal| journal.replay_stream(0, 0).ok())
+                    .map(|replay| replay.replay_floor_sequence)
+                    .unwrap_or(0);
+                (Vec::new(), replay_floor_sequence, false)
+            }
+        };
+        let snapshot = inner.snapshot_with(inner.sequence, replay_floor_sequence, replay_gap);
+        (snapshot, inner.sequence, replay, receiver)
+    }
+
+    pub fn service_events_page(
+        &self,
+        query: &ServiceEventQuery,
+    ) -> anyhow::Result<crate::operations_contract::ServiceEventPage> {
+        let inner = self.inner.lock().expect("observation store poisoned");
+        if let Some(journal) = &inner.journal {
+            return journal.service_events_page(query);
+        }
+        Ok(crate::operations_contract::ServiceEventPage {
+            items: Vec::new(),
+            next_cursor: None,
+            as_of_sequence: inner.sequence,
+            replay_floor_sequence: 0,
+            replay_gap: false,
+        })
+    }
+
+    pub fn audit_entries_page(
+        &self,
+        query: &AuditEntryQuery,
+    ) -> anyhow::Result<crate::operations_contract::AuditEntryPage> {
+        let inner = self.inner.lock().expect("observation store poisoned");
+        if let Some(journal) = &inner.journal {
+            return journal.audit_entries_page(query);
+        }
+        Ok(crate::operations_contract::AuditEntryPage {
+            items: Vec::new(),
+            next_cursor: None,
+            as_of_sequence: inner.sequence,
+            replay_floor_sequence: 0,
+            replay_gap: false,
+        })
     }
 
     pub fn is_healthy(&self, service_id: ServiceId, generation: u64) -> bool {
@@ -961,7 +1028,12 @@ impl ObservationInner {
             .filter(|index| self.services[*index].generation == generation)
     }
 
-    fn snapshot(&self) -> ServiceTreeSnapshot {
+    fn snapshot_with(
+        &self,
+        as_of_sequence: u64,
+        replay_floor_sequence: u64,
+        replay_gap: bool,
+    ) -> ServiceTreeSnapshot {
         let observations = self
             .services
             .iter()
@@ -970,6 +1042,9 @@ impl ObservationInner {
         ServiceTreeSnapshot {
             summary: stack_summary(&observations),
             services: observations,
+            as_of_sequence,
+            replay_floor_sequence,
+            replay_gap,
         }
     }
 
@@ -980,55 +1055,138 @@ impl ObservationInner {
         severity: EventSeverity,
         message: &str,
     ) {
-        let occurred_at = timestamp();
-        self.services[index].observation.last_transition_at = occurred_at.clone();
-        let event = ServiceEvent {
-            event_id: self.sequence + 1,
+        self.publish_state_change_with_context(index, kind, severity, message, None, None);
+    }
+
+    fn publish_state_change_with_context(
+        &mut self,
+        index: usize,
+        kind: ServiceEventKind,
+        severity: EventSeverity,
+        message: &str,
+        operation_id: Option<String>,
+        client_operation_id: Option<String>,
+    ) {
+        let occurred_at_ms = timestamp_ms();
+        self.services[index].observation.last_transition_at = timestamp_from_ms(occurred_at_ms);
+        let inferred_operation_id = self.services[index]
+            .observation
+            .current_operation_id
+            .clone();
+        let inferred_client_operation_id = inferred_operation_id
+            .as_ref()
+            .and_then(|operation_id| self.operations.get(operation_id))
+            .map(|operation| operation.client_operation_id.clone());
+        let draft = NewServiceEvent {
             service_id: self.services[index].observation.service_id,
             kind,
             severity,
-            occurred_at,
+            occurred_at_ms,
             lifecycle_state: self.services[index].observation.lifecycle_state,
             health_state: self.services[index].observation.health_state,
             desired_state: self.services[index].observation.desired_state,
             failure_category: self.services[index].observation.failure_category,
+            operation_id: operation_id.or(inferred_operation_id),
+            client_operation_id: client_operation_id.or(inferred_client_operation_id),
             message: message.to_string(),
         };
-        self.publish(
-            EventType::ServiceEvent,
-            serde_json::to_value(event).expect("serialize Service Event"),
-        );
+        if let Some(event) = self.persist_service_event(draft) {
+            self.sequence = self.sequence.max(event.event_id);
+            let payload = serde_json::to_value(&event).expect("serialize Service Event");
+            self.broadcast(event.event_id, EventType::ServiceEvent, payload);
+        }
         self.publish_observation(index);
     }
 
+    fn persist_service_event(&mut self, draft: NewServiceEvent) -> Option<ServiceEvent> {
+        if let Some(journal) = &self.journal {
+            return match journal.append_service_event(draft.clone()) {
+                Ok(event) => Some(event),
+                Err(error) => {
+                    tracing::error!(%error, "could not persist Service Event; suppressing broadcast");
+                    None
+                }
+            };
+        }
+        self.sequence = self.sequence.saturating_add(1);
+        Some(ServiceEvent {
+            event_id: self.sequence,
+            service_id: draft.service_id,
+            kind: draft.kind,
+            severity: draft.severity,
+            occurred_at: timestamp_from_ms(draft.occurred_at_ms),
+            lifecycle_state: draft.lifecycle_state,
+            health_state: draft.health_state,
+            desired_state: draft.desired_state,
+            failure_category: draft.failure_category,
+            operation_id: draft.operation_id.map(|value| redact_text(&value)),
+            client_operation_id: draft.client_operation_id.map(|value| redact_text(&value)),
+            message: redact_text(&draft.message),
+        })
+    }
+
+    fn publish_audit(&mut self, draft: AuditEntry) -> Option<AuditEntry> {
+        let entry = if let Some(journal) = &self.journal {
+            match journal.append_audit_entry(draft.clone()) {
+                Ok(entry) => entry,
+                Err(error) => {
+                    tracing::error!(%error, "could not persist Audit Entry; suppressing broadcast");
+                    return None;
+                }
+            }
+        } else {
+            let mut entry = draft;
+            self.sequence = self.sequence.saturating_add(1);
+            entry.sequence = self.sequence;
+            entry.message = redact_text(&entry.message);
+            entry.operation_id = redact_text(&entry.operation_id);
+            entry.client_operation_id = redact_text(&entry.client_operation_id);
+            entry
+        };
+        self.sequence = self.sequence.max(entry.sequence);
+        let payload = serde_json::to_value(&entry).expect("serialize Audit Entry");
+        self.broadcast(entry.sequence, EventType::AuditEntry, payload);
+        Some(entry)
+    }
+
     fn publish_observation(&mut self, index: usize) {
-        self.publish(
-            EventType::ServiceObservation,
-            serde_json::to_value(&self.services[index].observation)
-                .expect("serialize Service Observation"),
-        );
+        let payload = serde_json::to_value(&self.services[index].observation)
+            .expect("serialize Service Observation");
+        self.broadcast_with_allocated_sequence(EventType::ServiceObservation, payload);
     }
 
     fn publish_operation(&mut self, operation: &ServiceOperation) {
-        self.publish(
-            EventType::Operation,
-            serde_json::to_value(operation).expect("serialize Service Operation"),
-        );
+        let payload = serde_json::to_value(operation).expect("serialize Service Operation");
+        self.broadcast_with_allocated_sequence(EventType::Operation, payload);
     }
 
-    fn publish(&mut self, event_type: EventType, payload: Value) {
-        self.sequence = self.sequence.wrapping_add(1);
+    fn broadcast_with_allocated_sequence(&mut self, event_type: EventType, payload: Value) {
+        let sequence = if let Some(journal) = &self.journal {
+            match journal.allocate_stream_sequence() {
+                Ok(sequence) => sequence,
+                Err(error) => {
+                    tracing::error!(
+                        %error,
+                        "could not allocate operations stream sequence; suppressing broadcast"
+                    );
+                    return;
+                }
+            }
+        } else {
+            self.sequence.saturating_add(1)
+        };
+        self.sequence = self.sequence.max(sequence);
+        self.broadcast(sequence, event_type, payload);
+    }
+
+    fn broadcast(&mut self, sequence: u64, event_type: EventType, payload: Value) {
         let envelope = EventEnvelope {
             protocol_version: PROTOCOL_VERSION.to_string(),
             protocol_major: PROTOCOL_MAJOR,
-            sequence: self.sequence,
+            sequence,
             event_type,
             payload,
         };
-        self.recent_envelopes.push_back(envelope.clone());
-        while self.recent_envelopes.len() > RECENT_ENVELOPE_CAPACITY {
-            self.recent_envelopes.pop_front();
-        }
         let _ = self.sender.send(envelope);
     }
 }
@@ -1154,5 +1312,15 @@ fn initialization_name(state: AppServerInitializationState) -> &'static str {
 }
 
 fn timestamp() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+    timestamp_from_ms(timestamp_ms())
+}
+
+fn timestamp_ms() -> u64 {
+    Utc::now().timestamp_millis().max(0) as u64
+}
+
+fn timestamp_from_ms(timestamp_ms: u64) -> String {
+    chrono::DateTime::from_timestamp_millis(i64::try_from(timestamp_ms).unwrap_or(i64::MAX))
+        .unwrap_or_else(Utc::now)
+        .to_rfc3339_opts(SecondsFormat::Millis, true)
 }

@@ -4,6 +4,7 @@ import 'package:operations_protocol/operations_protocol.dart';
 import '../../session/supervisor_connector.dart';
 import '../../session/supervisor_observation_client.dart';
 import '../../session/supervisor_operation_client.dart';
+import 'service_history_panel.dart';
 import 'service_tree_controller.dart';
 
 typedef ServiceOperationRequest = Future<void> Function(
@@ -84,6 +85,7 @@ final class _OperationsOverviewPageState extends State<OperationsOverviewPage> {
       children: <Widget>[
         if (_controller.phase == ServiceTreePhase.failed)
           _StreamFailureBanner(onRetry: _controller.retry),
+        if (_controller.replayGap) const _ReplayGapBanner(),
         for (final operation in _controller.activeOperations)
           _OperationStatusBanner(
             operation: operation,
@@ -105,6 +107,8 @@ final class _OperationsOverviewPageState extends State<OperationsOverviewPage> {
             onOperation: _controller.submitOperation,
             onStackOperation: _controller.submitStackOperation,
             stackBusy: _controller.activeOperations.isNotEmpty,
+            loadEvents: _controller.serviceEvents,
+            loadAudit: _controller.auditEntries,
           ),
         ),
       ],
@@ -179,6 +183,33 @@ final class _StreamFailureBanner extends StatelessWidget {
             ),
           ),
           TextButton(onPressed: onRetry, child: const Text('重新订阅')),
+        ],
+      ),
+    );
+  }
+}
+
+final class _ReplayGapBanner extends StatelessWidget {
+  const _ReplayGapBanner();
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      key: const Key('stream-replay-gap'),
+      width: double.infinity,
+      color: scheme.tertiaryContainer,
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+      child: Row(
+        children: <Widget>[
+          Icon(Icons.history_toggle_off, color: scheme.onTertiaryContainer),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              '部分持久事件已按保留策略清理；快照是当前状态，但事件回放存在缺口。',
+              style: TextStyle(color: scheme.onTertiaryContainer),
+            ),
+          ),
         ],
       ),
     );
@@ -1049,12 +1080,16 @@ final class ServiceOverview extends StatelessWidget {
     this.onOperation,
     this.onStackOperation,
     this.stackBusy = false,
+    this.loadEvents,
+    this.loadAudit,
   });
 
   final ServiceTreeSnapshot snapshot;
   final ServiceOperationRequest? onOperation;
   final StackOperationRequest? onStackOperation;
   final bool stackBusy;
+  final ServiceEventsLoader? loadEvents;
+  final AuditEntriesLoader? loadAudit;
 
   @override
   Widget build(BuildContext context) {
@@ -1121,6 +1156,8 @@ final class ServiceOverview extends StatelessWidget {
                     allServices: snapshot.services,
                     depth: 0,
                     onOperation: onOperation,
+                    loadEvents: loadEvents,
+                    loadAudit: loadAudit,
                   ),
             ],
           ),
@@ -1136,12 +1173,16 @@ final class _ServiceNode extends StatelessWidget {
     required this.allServices,
     required this.depth,
     required this.onOperation,
+    required this.loadEvents,
+    required this.loadAudit,
   });
 
   final ServiceObservation service;
   final List<ServiceObservation> allServices;
   final int depth;
   final ServiceOperationRequest? onOperation;
+  final ServiceEventsLoader? loadEvents;
+  final AuditEntriesLoader? loadAudit;
 
   @override
   Widget build(BuildContext context) {
@@ -1163,6 +1204,8 @@ final class _ServiceNode extends StatelessWidget {
             presentation: presentation,
             depth: depth,
             onOperation: onOperation,
+            loadEvents: loadEvents,
+            loadAudit: loadAudit,
           ),
           for (final child in children)
             Padding(
@@ -1172,6 +1215,8 @@ final class _ServiceNode extends StatelessWidget {
                 allServices: allServices,
                 depth: depth + 1,
                 onOperation: onOperation,
+                loadEvents: loadEvents,
+                loadAudit: loadAudit,
               ),
             ),
         ],
@@ -1186,12 +1231,16 @@ final class _ServiceCard extends StatelessWidget {
     required this.presentation,
     required this.depth,
     required this.onOperation,
+    required this.loadEvents,
+    required this.loadAudit,
   });
 
   final ServiceObservation service;
   final _ServicePresentation presentation;
   final int depth;
   final ServiceOperationRequest? onOperation;
+  final ServiceEventsLoader? loadEvents;
+  final AuditEntriesLoader? loadAudit;
 
   @override
   Widget build(BuildContext context) {
@@ -1347,6 +1396,15 @@ final class _ServiceCard extends StatelessWidget {
                     service: service,
                     onOperation: onOperation!,
                   ),
+              ],
+              if (loadEvents != null || loadAudit != null) ...<Widget>[
+                const SizedBox(height: 12),
+                const Divider(),
+                ServiceHistoryPanel(
+                  serviceId: service.serviceId,
+                  loadEvents: loadEvents,
+                  loadAudit: loadAudit,
+                ),
               ],
             ],
           ),

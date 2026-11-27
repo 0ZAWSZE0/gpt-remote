@@ -10,6 +10,8 @@ const String operationsServicesPath = '/v1/services';
 const String operationsServicePathPrefix = '/v1/services/';
 const String operationsOperationPathPrefix = '/v1/operations/';
 const String operationsEventsPath = '/v1/events';
+const String operationsServiceEventsPathSuffix = '/events';
+const String operationsServiceAuditPathSuffix = '/audit';
 const String hostAgentHealthPath = '/v1/health';
 const String hostAgentAppServerPath = '/v1/app-server';
 const String hostAgentServiceIdentity = 'gpt-remote-host-agent';
@@ -891,10 +893,22 @@ class ServiceObservation {
 }
 
 class ServiceTreeSnapshot {
-  const ServiceTreeSnapshot({required this.summary, required this.services});
+  const ServiceTreeSnapshot({
+    required this.summary,
+    required this.services,
+    required this.asOfSequence,
+    required this.replayFloorSequence,
+    required this.replayGap,
+  });
 
   factory ServiceTreeSnapshot.fromJson(Map<String, dynamic> json) {
-    _rejectUnknownFields(json, const <String>{'summary', 'services'});
+    _rejectUnknownFields(json, const <String>{
+      'summary',
+      'services',
+      'asOfSequence',
+      'replayFloorSequence',
+      'replayGap',
+    });
     return ServiceTreeSnapshot(
       summary: StackSummary.fromJson(_requiredValue(json, 'summary')),
       services: _requiredList(json, 'services')
@@ -903,17 +917,26 @@ class ServiceTreeSnapshot {
                 ServiceObservation.fromJson(value as Map<String, dynamic>),
           )
           .toList(growable: false),
+      asOfSequence: _requiredInt(json, 'asOfSequence'),
+      replayFloorSequence: _requiredInt(json, 'replayFloorSequence'),
+      replayGap: _requiredBool(json, 'replayGap'),
     );
   }
 
   final StackSummary summary;
   final List<ServiceObservation> services;
+  final int asOfSequence;
+  final int replayFloorSequence;
+  final bool replayGap;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
     'summary': summary.wireValue,
     'services': services
         .map((ServiceObservation service) => service.toJson())
         .toList(growable: false),
+    'asOfSequence': asOfSequence,
+    'replayFloorSequence': replayFloorSequence,
+    'replayGap': replayGap,
   };
 }
 
@@ -928,6 +951,8 @@ class ServiceEvent {
     required this.healthState,
     required this.desiredState,
     required this.failureCategory,
+    required this.operationId,
+    required this.clientOperationId,
     required this.message,
   });
 
@@ -942,6 +967,8 @@ class ServiceEvent {
       'healthState',
       'desiredState',
       'failureCategory',
+      'operationId',
+      'clientOperationId',
       'message',
     });
     return ServiceEvent(
@@ -960,6 +987,8 @@ class ServiceEvent {
         'failureCategory',
         FailureCategory.fromJson,
       ),
+      operationId: _nullableString(json, 'operationId'),
+      clientOperationId: _nullableString(json, 'clientOperationId'),
       message: _requiredString(json, 'message'),
     );
   }
@@ -973,6 +1002,8 @@ class ServiceEvent {
   final HealthState healthState;
   final DesiredState desiredState;
   final FailureCategory? failureCategory;
+  final String? operationId;
+  final String? clientOperationId;
   final String message;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -985,6 +1016,8 @@ class ServiceEvent {
     'healthState': healthState.wireValue,
     'desiredState': desiredState.wireValue,
     'failureCategory': failureCategory?.wireValue,
+    'operationId': operationId,
+    'clientOperationId': clientOperationId,
     'message': message,
   };
 }
@@ -1287,6 +1320,98 @@ class AuditEntry {
   };
 }
 
+class ServiceEventPage {
+  const ServiceEventPage({
+    required this.items,
+    required this.nextCursor,
+    required this.asOfSequence,
+    required this.replayFloorSequence,
+    required this.replayGap,
+  });
+
+  factory ServiceEventPage.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'items',
+      'nextCursor',
+      'asOfSequence',
+      'replayFloorSequence',
+      'replayGap',
+    });
+    return ServiceEventPage(
+      items: _requiredList(json, 'items')
+          .map(
+            (Object? value) =>
+                ServiceEvent.fromJson(value as Map<String, dynamic>),
+          )
+          .toList(growable: false),
+      nextCursor: _nullableInt(json, 'nextCursor'),
+      asOfSequence: _requiredInt(json, 'asOfSequence'),
+      replayFloorSequence: _requiredInt(json, 'replayFloorSequence'),
+      replayGap: _requiredBool(json, 'replayGap'),
+    );
+  }
+
+  final List<ServiceEvent> items;
+  final int? nextCursor;
+  final int asOfSequence;
+  final int replayFloorSequence;
+  final bool replayGap;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'items': items.map((ServiceEvent item) => item.toJson()).toList(growable: false),
+    'nextCursor': nextCursor,
+    'asOfSequence': asOfSequence,
+    'replayFloorSequence': replayFloorSequence,
+    'replayGap': replayGap,
+  };
+}
+
+class AuditEntryPage {
+  const AuditEntryPage({
+    required this.items,
+    required this.nextCursor,
+    required this.asOfSequence,
+    required this.replayFloorSequence,
+    required this.replayGap,
+  });
+
+  factory AuditEntryPage.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'items',
+      'nextCursor',
+      'asOfSequence',
+      'replayFloorSequence',
+      'replayGap',
+    });
+    return AuditEntryPage(
+      items: _requiredList(json, 'items')
+          .map(
+            (Object? value) =>
+                AuditEntry.fromJson(value as Map<String, dynamic>),
+          )
+          .toList(growable: false),
+      nextCursor: _nullableInt(json, 'nextCursor'),
+      asOfSequence: _requiredInt(json, 'asOfSequence'),
+      replayFloorSequence: _requiredInt(json, 'replayFloorSequence'),
+      replayGap: _requiredBool(json, 'replayGap'),
+    );
+  }
+
+  final List<AuditEntry> items;
+  final int? nextCursor;
+  final int asOfSequence;
+  final int replayFloorSequence;
+  final bool replayGap;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'items': items.map((AuditEntry item) => item.toJson()).toList(growable: false),
+    'nextCursor': nextCursor,
+    'asOfSequence': asOfSequence,
+    'replayFloorSequence': replayFloorSequence,
+    'replayGap': replayGap,
+  };
+}
+
 class EventEnvelope {
   const EventEnvelope({
     required this.protocolVersion,
@@ -1420,6 +1545,13 @@ int _requiredInt(Map<String, dynamic> json, String key) {
     throw FormatException('Missing or invalid integer field: ' + key);
   }
   return value;
+}
+
+int? _nullableInt(Map<String, dynamic> json, String key) {
+  final Object? value = _requiredValue(json, key);
+  if (value == null) return null;
+  if (value is int) return value;
+  throw FormatException('Missing or invalid nullable integer field: ' + key);
 }
 
 double _requiredDouble(Map<String, dynamic> json, String key) {

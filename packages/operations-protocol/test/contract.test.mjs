@@ -106,6 +106,53 @@ test("contract exposes confirmed, idempotent service operations and audit eviden
     "AuditEntry"
   );
 });
+test("contract exposes paginated durable Service Event and Audit history", () => {
+  const openapi = readJson("openapi.json");
+  const schemas = openapi.components.schemas;
+  const events = openapi.paths["/v1/services/{id}/events"].get;
+  const audit = openapi.paths["/v1/services/{id}/audit"].get;
+
+  assert.deepEqual(events.security, [{ bearerAuth: [] }]);
+  assert.deepEqual(audit.security, [{ bearerAuth: [] }]);
+  assert.equal(
+    events.responses["200"].content["application/json"].schema.$ref,
+    "#/components/schemas/ServiceEventPage"
+  );
+  assert.equal(
+    audit.responses["200"].content["application/json"].schema.$ref,
+    "#/components/schemas/AuditEntryPage"
+  );
+  assert.deepEqual(schemas.ServiceEventPage.required, [
+    "items",
+    "nextCursor",
+    "asOfSequence",
+    "replayFloorSequence",
+    "replayGap",
+  ]);
+  assert.deepEqual(schemas.AuditEntryPage.required, [
+    "items",
+    "nextCursor",
+    "asOfSequence",
+    "replayFloorSequence",
+    "replayGap",
+  ]);
+  assert.ok(schemas.ServiceEvent.required.includes("operationId"));
+  assert.ok(schemas.ServiceEvent.required.includes("clientOperationId"));
+  assert.equal(schemas.ServiceEvent.additionalProperties, false);
+  assert.equal(schemas.AuditEntry.additionalProperties, false);
+});
+
+test("snapshot control frames carry an explicit durable replay boundary", () => {
+  const snapshot =
+    readJson("openapi.json").components.schemas.ServiceTreeSnapshot;
+
+  assert.ok(snapshot.required.includes("asOfSequence"));
+  assert.ok(snapshot.required.includes("replayFloorSequence"));
+  assert.ok(snapshot.required.includes("replayGap"));
+  assert.equal(snapshot.properties.asOfSequence.type, "integer");
+  assert.equal(snapshot.properties.replayFloorSequence.type, "integer");
+  assert.equal(snapshot.properties.replayGap.type, "boolean");
+});
 test("contract exposes the Supervisor-only Host Agent management seams", () => {
   const openapi = readJson("openapi.json");
   const schemas = openapi.components.schemas;
@@ -227,6 +274,10 @@ test("generated language artifacts include the frozen service vocabulary", () =>
   assert.match(dart, /class ServiceOperationRequest/);
   assert.match(rust, /pub struct AuditEntry/);
   assert.match(dart, /class AuditEntry/);
+  assert.match(rust, /pub struct ServiceEventPage/);
+  assert.match(dart, /class ServiceEventPage/);
+  assert.match(rust, /pub struct AuditEntryPage/);
+  assert.match(dart, /class AuditEntryPage/);
   assert.match(rust, /pub struct HostAgentHealth/);
   assert.match(dart, /class HostAgentHealth/);
   assert.match(rust, /pub struct AppServerObservation/);

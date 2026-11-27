@@ -200,6 +200,30 @@ async fn get_operation(
         .expect("Stack Operation JSON")
 }
 
+async fn get_audit_entries(
+    client: &reqwest::Client,
+    port: u16,
+    token: &str,
+    service_id: &str,
+    operation_id: &str,
+) -> Value {
+    client
+        .get(format!(
+            "http://127.0.0.1:{port}/v1/services/{service_id}/audit"
+        ))
+        .query(&[("operationId", operation_id), ("limit", "200")])
+        .bearer_auth(token)
+        .header(PROTOCOL_HEADER, "1")
+        .send()
+        .await
+        .expect("GET durable Audit history")
+        .error_for_status()
+        .expect("successful Audit history lookup")
+        .json()
+        .await
+        .expect("Audit history JSON")
+}
+
 async fn wait_terminal(
     client: &reqwest::Client,
     port: u16,
@@ -580,6 +604,26 @@ async fn stop_all_timeout_waits_for_force_choice_and_blocks_service_operations()
     assert_eq!(audits[2]["outcome"], "succeeded", "{audits:?}");
     assert!(audits.iter().all(|audit| audit["action"] == "stop-all"));
 
+    let host_audits = get_audit_entries(&client, port, &token, "host-agent", operation_id).await;
+    let host_items = host_audits["items"]
+        .as_array()
+        .expect("Host Agent audit items");
+    assert_eq!(host_items.len(), 2, "{host_audits}");
+    assert_eq!(host_items[0]["sequence"], audits[0]["sequence"]);
+    assert_eq!(host_items[1]["sequence"], audits[1]["sequence"]);
+    assert_eq!(host_items[0]["action"], "stop-all", "{host_audits}");
+    assert_eq!(host_items[0]["outcome"], "failed", "{host_audits}");
+    assert_eq!(host_items[1]["outcome"], "succeeded", "{host_audits}");
+
+    let gateway_audits = get_audit_entries(&client, port, &token, "gateway", operation_id).await;
+    let gateway_items = gateway_audits["items"]
+        .as_array()
+        .expect("Gateway audit items");
+    assert_eq!(gateway_items.len(), 1, "{gateway_audits}");
+    assert_eq!(gateway_items[0]["sequence"], audits[2]["sequence"]);
+    assert_eq!(gateway_items[0]["action"], "stop-all", "{gateway_audits}");
+    assert_eq!(gateway_items[0]["outcome"], "succeeded", "{gateway_audits}");
+
     let snapshot = get_services(&client, port, &token).await;
     for id in ["gateway", "host-agent"] {
         let observation = service(&snapshot, id);
@@ -841,6 +885,23 @@ async fn interrupted_stop_all_is_failed_on_restart_and_a_new_start_all_recovers_
         "waiting-for-user-choice",
     )
     .await;
+    let first_audit = get_audit_entries(
+        &client,
+        first_port,
+        &first_token,
+        "host-agent",
+        &interrupted_id,
+    )
+    .await;
+    let first_audit_items = first_audit["items"]
+        .as_array()
+        .expect("first Audit history items");
+    assert_eq!(first_audit_items.len(), 1, "{first_audit}");
+    assert_eq!(first_audit_items[0]["action"], "stop-all", "{first_audit}");
+    assert_eq!(first_audit_items[0]["outcome"], "failed", "{first_audit}");
+    let first_audit_sequence = first_audit_items[0]["sequence"]
+        .as_u64()
+        .expect("first Audit sequence");
     let host_pid = wait_for_json(&host_launch_file, Duration::from_secs(5))["pid"]
         .as_u64()
         .expect("Host Agent pid") as u32;
@@ -864,6 +925,25 @@ async fn interrupted_stop_all_is_failed_on_restart_and_a_new_start_all_recovers_
         .as_str()
         .expect("second token")
         .to_string();
+
+    let recovered_audit = get_audit_entries(
+        &client,
+        second_port,
+        &second_token,
+        "host-agent",
+        &interrupted_id,
+    )
+    .await;
+    let recovered_audit_items = recovered_audit["items"]
+        .as_array()
+        .expect("recovered Audit history items");
+    assert_eq!(recovered_audit_items.len(), 1, "{recovered_audit}");
+    assert_eq!(
+        recovered_audit_items[0]["sequence"], first_audit_sequence,
+        "{recovered_audit}"
+    );
+    assert_eq!(recovered_audit_items[0]["action"], "stop-all");
+    assert_eq!(recovered_audit_items[0]["outcome"], "failed");
 
     let recovered_old = wait_status(
         &client,
