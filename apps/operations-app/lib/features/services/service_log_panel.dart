@@ -186,11 +186,8 @@ final class _ServiceLogPanelState extends State<ServiceLogPanel> {
       );
       if (!mounted || request != _request) return;
       setState(() {
-        _items
-          ..clear()
-          ..addAll(page.items);
-        _trim();
-        _gap = page.gap;
+        _merge(page.items);
+        _gap = _gap || page.gap;
         _retentionDays = page.retentionDays;
         _retentionBytes = page.retentionBytes;
         _nextCursor = page.hasMore && page.items.isNotEmpty

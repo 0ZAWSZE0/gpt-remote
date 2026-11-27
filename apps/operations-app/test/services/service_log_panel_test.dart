@@ -105,6 +105,69 @@ void main() {
       );
     },
   );
+
+  testWidgets('initial load preserves live excerpts and gap state', (
+    tester,
+  ) async {
+    final controller = StreamController<LogExcerpt>.broadcast();
+    addTearDown(controller.close);
+    final loaded = Completer<LogPage>();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(useMaterial3: true),
+        home: Scaffold(
+          body: ServiceLogPanel(
+            serviceId: ServiceId.gateway,
+            events: controller.stream,
+            loadLogs: ({
+              required serviceId,
+              required after,
+              required limit,
+              required maxBytes,
+            }) => loaded.future,
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('service-logs-gateway')));
+    await tester.pump();
+    controller.add(
+      _excerpt(
+        sequence: 2,
+        text: 'live retry line',
+        truncated: false,
+        gap: true,
+      ),
+    );
+    await tester.pump();
+
+    loaded.complete(
+      LogPage(
+        items: <LogExcerpt>[
+          _excerpt(
+            sequence: 1,
+            text: 'historical line',
+            truncated: false,
+            gap: false,
+          ),
+        ],
+        highWaterSequence: 2,
+        oldestRetainedSequence: 1,
+        prunedThroughSequence: 0,
+        gap: false,
+        hasMore: false,
+        retentionDays: 7,
+        retentionBytes: 2 * 1024 * 1024,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('historical line'), findsOneWidget);
+    expect(find.text('live retry line'), findsOneWidget);
+    expect(find.byKey(const Key('service-log-gap')), findsOneWidget);
+  });
 }
 
 LogExcerpt _excerpt({
