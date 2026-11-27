@@ -2,6 +2,7 @@ mod app_server;
 mod app_server_manager;
 mod config;
 mod connectivity;
+mod control;
 mod gateway;
 mod management;
 mod state;
@@ -14,6 +15,7 @@ use anyhow::Result;
 use app_server_manager::AppServerManager;
 use connectivity::GatewayConnectivityState;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::Mutex;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
@@ -44,7 +46,15 @@ async fn main() -> Result<()> {
     );
 
     let connectivity = GatewayConnectivityState::default();
-    let app_server = AppServerManager::start(config.codex_command.clone());
+    let app_server_restart_timeout = config
+        .management
+        .as_ref()
+        .map(|management| management.app_server_restart_timeout)
+        .unwrap_or(Duration::from_secs(15));
+    let app_server = Arc::new(AppServerManager::start(
+        config.codex_command.clone(),
+        app_server_restart_timeout,
+    ));
     let gateway_config = config.clone();
     let gateway_identity = Arc::clone(&identity);
     let gateway_app_server = Arc::clone(&app_server);
@@ -61,6 +71,7 @@ async fn main() -> Result<()> {
             error!(%error, "Gateway connection loop stopped");
         }
     });
+    let control_task = tokio::spawn(control::wait_for_shutdown());
 
     if let Some(management) = config.management.clone() {
         let state = management::ManagementState::new(
@@ -69,9 +80,16 @@ async fn main() -> Result<()> {
             connectivity,
             app_server,
         );
-        management::run(management, state).await?;
+        management::run(management, state, async move {
+            let _ = control_task.await;
+        })
+        .await?;
+        gateway_task.abort();
     } else {
-        let _ = gateway_task.await;
+        tokio::select! {
+            _ = gateway_task => {}
+            _ = control_task => {}
+        }
     }
 
     Ok(())

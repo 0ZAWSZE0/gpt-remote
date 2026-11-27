@@ -1,4 +1,5 @@
 use crate::config::SupervisorConfig;
+use crate::coordinator::{OperationRejection, ServiceRuntimeCoordinator, SubmittedOperation};
 use crate::definition::ServiceDefinition;
 use crate::descriptor::DescriptorGuard;
 use crate::instance::InstanceGuard;
@@ -8,9 +9,7 @@ use crate::operations_contract::{
     PROTOCOL_VERSION, ServiceId, ServiceOperationRequest, SessionDescriptor, SessionHandshake,
 };
 use crate::persistence::StateStore;
-use crate::runtime::{
-    GatewayRuntime, OperationRejection, RootServiceRuntime, RuntimeTasks, SubmittedOperation,
-};
+use crate::runtime::RuntimeTasks;
 use anyhow::{Context, Result};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -40,7 +39,7 @@ struct ApiState {
     token: Arc<str>,
     handshake: SessionHandshake,
     observations: ObservationStore,
-    runtime: GatewayRuntime,
+    runtime: ServiceRuntimeCoordinator,
 }
 
 #[derive(Deserialize)]
@@ -85,23 +84,20 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
         None => free_loopback_port()?,
     };
     let host_management_token = generate_session_token();
-    let gateway_definition = ServiceDefinition::gateway(&config);
-    let host_agent_definition =
-        ServiceDefinition::host_agent(&config, host_management_port, &host_management_token);
     let observations = ObservationStore::with_state(
         vec![
-            gateway_definition,
-            host_agent_definition.clone(),
+            ServiceDefinition::gateway(&config),
+            ServiceDefinition::host_agent(&config, host_management_port, &host_management_token),
             ServiceDefinition::observed_app_server(),
         ],
         state_store.clone(),
     );
-    let runtime = GatewayRuntime::start(&config, observations.clone(), state_store.clone());
-    let host_agent = RootServiceRuntime::new(
-        host_agent_definition,
+    let runtime = ServiceRuntimeCoordinator::start(
+        &config,
         observations.clone(),
         state_store.clone(),
-        &config,
+        host_management_port,
+        &host_management_token,
     );
     let state = ApiState {
         token: Arc::from(token),
@@ -114,8 +110,8 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
         &config,
         observations,
         state_store,
-        runtime.clone(),
-        host_agent,
+        runtime.gateway_runtime(),
+        runtime.host_agent_runtime(),
     )
     .await;
 
@@ -264,7 +260,12 @@ async fn submit_service_operation(
     }
     match state
         .runtime
-        .submit_operation(service_id, &request.client_operation_id, request.action)
+        .submit_operation(
+            service_id,
+            &request.client_operation_id,
+            request.action,
+            request.confirmation.as_deref(),
+        )
         .await
     {
         Ok(SubmittedOperation::Accepted(operation)) => {
@@ -413,6 +414,16 @@ fn validate_confirmation(
     service_id: ServiceId,
     request: &ServiceOperationRequest,
 ) -> Option<Response> {
+    if service_id == ServiceId::CodexAppServer
+        && !matches!(
+            request.action,
+            crate::operations_contract::OperationAction::Inspect
+                | crate::operations_contract::OperationAction::Restart
+        )
+    {
+        // The operation coordinator owns the stable unsupported-action explanation.
+        return None;
+    }
     let service_wire = match service_id {
         ServiceId::Gateway => "gateway",
         ServiceId::HostAgent => "host-agent",

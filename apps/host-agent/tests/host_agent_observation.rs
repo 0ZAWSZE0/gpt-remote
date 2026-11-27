@@ -36,6 +36,7 @@ impl RunningAgent {
             .env("GPT_REMOTE_INSTANCE_ID", "host-agent-test-instance")
             .env("GPT_REMOTE_MANAGEMENT_PORT", port.to_string())
             .env("GPT_REMOTE_MANAGEMENT_TOKEN", &token)
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         for (name, value) in extra_env {

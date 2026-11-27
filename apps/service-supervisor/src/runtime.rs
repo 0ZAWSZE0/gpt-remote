@@ -94,6 +94,16 @@ impl RootServiceRuntime {
             config.recovery.window,
             config.recovery.healthy_reset,
         );
+        let (start_timeout, stop_timeout) = match definition.service_id {
+            ServiceId::Gateway => (config.gateway.start_timeout, config.gateway.stop_timeout),
+            ServiceId::HostAgent => (
+                config.host_agent.start_timeout,
+                config.host_agent.stop_timeout,
+            ),
+            ServiceId::CodexAppServer => {
+                (config.gateway.start_timeout, config.gateway.stop_timeout)
+            }
+        };
         let runtime = Self {
             inner: Arc::new(RootServiceRuntimeInner {
                 definition: definition.clone(),
@@ -102,8 +112,8 @@ impl RootServiceRuntime {
                 process: Arc::new(Mutex::new(RootProcess::default())),
                 operation_gate: Arc::new(Mutex::new(())),
                 submission_gate: Arc::new(Mutex::new(())),
-                start_timeout: config.gateway.start_timeout,
-                stop_timeout: config.gateway.stop_timeout,
+                start_timeout,
+                stop_timeout,
                 recovery_policy,
                 healthy_reset: config.recovery.healthy_reset,
                 recovery_scheduled: AtomicBool::new(false),
@@ -115,6 +125,21 @@ impl RootServiceRuntime {
 
     pub fn service_id(&self) -> ServiceId {
         self.inner.definition.service_id
+    }
+
+    pub fn try_operation_gate(&self) -> Result<OwnedMutexGuard<()>, OperationRejection> {
+        self.inner
+            .operation_gate
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| OperationRejection {
+                code: "operation_in_progress",
+                message: format!(
+                    "A conflicting {} Service Operation is already in progress.",
+                    service_label(self.service_id())
+                ),
+                remediation: "Wait for the current operation to finish before retrying.",
+            })
     }
 
     pub fn desired_state(&self) -> DesiredState {
@@ -182,7 +207,7 @@ impl RootServiceRuntime {
             return Ok(SubmittedOperation::Accepted(completed));
         }
 
-        self.validate_action(service_id, action)?;
+        self.validate_action(action)?;
 
         let gate = self
             .inner
@@ -226,19 +251,8 @@ impl RootServiceRuntime {
         Ok(SubmittedOperation::Accepted(accepted))
     }
 
-    fn validate_action(
-        &self,
-        service_id: ServiceId,
-        action: OperationAction,
-    ) -> Result<(), OperationRejection> {
-        if service_id != self.inner.definition.service_id {
-            return Err(OperationRejection {
-                code: "operation_not_supported",
-                message: "This Managed Service control is not implemented in this runtime."
-                    .to_string(),
-                remediation: "Use a control exposed by the matching Managed Service.",
-            });
-        }
+    pub fn validate_action(&self, action: OperationAction) -> Result<(), OperationRejection> {
+        let service_id = self.inner.definition.service_id;
         let Some(observation) = self.inner.observations.service(service_id) else {
             return Err(OperationRejection {
                 code: "service_not_found",
@@ -246,6 +260,14 @@ impl RootServiceRuntime {
                 remediation: "Refresh the Service Tree and retry.",
             });
         };
+        if matches!(action, OperationAction::StartAll | OperationAction::StopAll) {
+            return Err(OperationRejection {
+                code: "operation_not_supported",
+                message: "Stack Operations are handled separately from a root Service Operation."
+                    .to_string(),
+                remediation: "Submit the stack operation through its dedicated route.",
+            });
+        }
         if observation.instance_kind == Some(InstanceKind::Unmanaged) {
             return Err(OperationRejection {
                 code: "unmanaged_instance_present",
@@ -300,6 +322,24 @@ impl RootServiceRuntime {
         }
         Ok(())
     }
+
+    pub async fn run_action(
+        &self,
+        operation_id: &str,
+        action: OperationAction,
+        gate: OwnedMutexGuard<()>,
+    ) -> anyhow::Result<()> {
+        match action {
+            OperationAction::Start => self.run_start(operation_id, gate).await,
+            OperationAction::Stop => self.run_stop(operation_id, gate).await,
+            OperationAction::Restart => self.run_restart(operation_id, gate).await,
+            OperationAction::ForceStop => self.run_force_stop(operation_id, gate).await,
+            OperationAction::Inspect | OperationAction::StartAll | OperationAction::StopAll => {
+                anyhow::bail!("unsupported root Service Operation action")
+            }
+        }
+    }
+
     async fn run_start(&self, operation_id: &str, gate: OwnedMutexGuard<()>) -> anyhow::Result<()> {
         self.start_and_wait(Some(operation_id), gate).await
     }
@@ -910,14 +950,16 @@ impl RootServiceRuntime {
                     if runtime.desired_state() != DesiredState::Running {
                         return;
                     }
-                    if runtime.inner.process.lock().await.instance.is_some() {
+                    let gate = runtime.inner.operation_gate.clone().lock_owned().await;
+                    if runtime.desired_state() != DesiredState::Running
+                        || runtime.inner.process.lock().await.instance.is_some()
+                    {
                         return;
                     }
                     let _ = runtime
                         .inner
                         .state_store
                         .record_recovery_attempt(service_id, now_ms());
-                    let gate = runtime.inner.operation_gate.clone().lock_owned().await;
                     if let Err(error) = runtime.start_and_wait(None, gate).await {
                         error!(%error, ?service_id, "automatic recovery attempt failed");
                         runtime.schedule_recovery();
@@ -1006,6 +1048,14 @@ fn stale_interval(stale_after: Duration) -> Duration {
         .unwrap_or(Duration::from_secs(1))
         .min(Duration::from_secs(1))
         .max(Duration::from_millis(10))
+}
+
+fn service_label(service_id: ServiceId) -> &'static str {
+    match service_id {
+        ServiceId::Gateway => "Gateway",
+        ServiceId::HostAgent => "Host Agent",
+        ServiceId::CodexAppServer => "Codex app-server",
+    }
 }
 
 fn failure_category(service_id: ServiceId) -> FailureCategory {

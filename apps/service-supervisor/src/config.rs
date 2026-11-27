@@ -50,6 +50,9 @@ pub struct HostAgentConfig {
     pub codex_path: PathBuf,
     pub display_name: Option<String>,
     pub management_port: Option<u16>,
+    pub start_timeout: Duration,
+    pub stop_timeout: Duration,
+    pub app_server_restart_timeout: Duration,
 }
 
 #[derive(Clone, Debug)]
@@ -175,6 +178,18 @@ impl SupervisorConfig {
                 codex_path,
                 display_name: host_agent_display_name,
                 management_port: host_agent_management_port,
+                start_timeout: env_duration(
+                    "GPT_REMOTE_OPERATIONS_HOST_AGENT_START_TIMEOUT_MS",
+                    DEFAULT_START_TIMEOUT,
+                )?,
+                stop_timeout: env_duration(
+                    "GPT_REMOTE_OPERATIONS_HOST_AGENT_STOP_TIMEOUT_MS",
+                    DEFAULT_STOP_TIMEOUT,
+                )?,
+                app_server_restart_timeout: env_duration(
+                    "GPT_REMOTE_OPERATIONS_APP_SERVER_RESTART_TIMEOUT_MS",
+                    DEFAULT_STOP_TIMEOUT,
+                )?,
             },
             health,
             recovery,
