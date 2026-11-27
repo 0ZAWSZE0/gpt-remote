@@ -37,15 +37,16 @@
 
 ### Verification
 
-- Operations protocol: **16/16**, including generated DTO checks and the WebSocket mapping.
-- Operations App: **67/67** Flutter tests, format check, and analyze.
+- Operations protocol: **17/17**, including generated DTO checks and the WebSocket mapping.
+- Operations App: **69/69** Flutter tests, format check, and analyze.
 - LAN command-boundary suite: **29/29** under both PowerShell 5.1 and 7, including the real unchanged-firewall-state test.
 - Supervisor targeted coverage includes settings validation/persistence, live probe/stale schedule watchers, external schedule override, persisted retention driving append and sweep pruning, migration `1,2,3,4,5,6,7`, Task Scheduler trigger disable/re-enable, durable readiness results/staleness, bounded output, and non-pass remediation validation.
 - Real Windows Task Scheduler verification used a disposable current-user task and confirmed the task stays enabled and manually runnable while only its logon trigger changes.
 
 - Full repository gate: **PASS** with `pnpm verify` (full profile).
-- Supervisor Rust: **86/86**. Host Agent Rust: **13/13**. Gateway: **26/26**. Web: **8/8**. Chromium E2E: **7/7**.
+- Supervisor Rust: **116 passed, 1 interactive Windows toast smoke ignored**. Host Agent Rust: **17/17**. Gateway: **26/26**. Web: **8/8**. Chromium E2E: **7/7**.
 - Flutter Windows release build passed. PowerShell syntax passed for **10/10** scripts/modules. Tracker checker tests **8/8** and verifier tests **10/10** passed.
+- Final merge-composition gate on `6d12922`: `pnpm verify` full profile passed, including unchanged-firewall-state checks under both PowerShell 5.1 and 7.
 
 ### Residual boundaries
 

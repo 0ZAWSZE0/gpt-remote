@@ -99,11 +99,11 @@ Configuration revisions are immutable. Saving a complete revision updates only `
 
 Rollback never happens automatically. The Owner confirms `rollback`, the Supervisor selects Last Known Good as Pending, stops the failed generation gracefully, starts the complete LKG revision, and promotes it only after health succeeds. The operation emits a high-severity Audit Entry.
 
-Supervisor schema migrations `1` through `4` remain stable: they own Desired State/recovery, Stack Operations, configuration/settings, and the durable journal. Migration `5` remains reserved for the redacted log stream; migration `6` owns notification suppression. The migration runner applies any missing numbered entry rather than assuming contiguous versions.
+Supervisor schema migrations `1` through `4` remain stable: they own Desired State/recovery, Stack Operations, configuration/settings, and the durable journal. Migration `5` owns the redacted log-retention ledger; migration `6` owns notification suppression. The migration runner applies any missing numbered entry rather than assuming contiguous versions.
 
 ## Global Settings and Network Readiness
 
-Migration `7` owns the ticket 13 additions: `app_settings.operations_app_login_start`, `network_readiness_result`, and `network_readiness_latest`. It does not renumber versions `1` through `4`; versions `5` and `6` remain reserved for other tickets. The migration runner applies missing numbered entries, so a database that has the ticket 09 journal can upgrade without losing its stream cursor or Desired State.
+Migration `7` owns the ticket 13 additions: `app_settings.operations_app_login_start`, `network_readiness_result`, and `network_readiness_latest`. It does not renumber versions `1` through `6`; migrations `5` and `6` remain the log-retention and notification-suppression migrations. The migration runner applies missing numbered entries, so a database that has the ticket 09 journal can upgrade without losing its stream cursor or Desired State.
 
 Global settings remain hot settings rather than restartable Service Configuration revisions. `GET /v1/settings` and `PUT /v1/settings` return the persisted settings plus explicit effect evidence:
 
