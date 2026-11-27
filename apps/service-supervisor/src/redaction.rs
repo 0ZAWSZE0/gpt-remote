@@ -26,6 +26,16 @@ impl Redactor {
         Self { secrets }
     }
 
+    pub fn register<I, S>(&mut self, secrets: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let mut combined = std::mem::take(&mut self.secrets);
+        combined.extend(secrets.into_iter().map(Into::into));
+        *self = Self::new(combined);
+    }
+
     pub fn redact(&self, input: &str) -> String {
         let mut redacted = redact_text(input);
         for secret in &self.secrets {
@@ -214,8 +224,13 @@ mod tests {
 
     #[test]
     fn redacts_registered_exact_secrets_without_logging_them() {
-        let redactor = Redactor::new(["exact-token", "another-token"]);
+        let mut redactor = Redactor::new(["exact-token", "another-token"]);
+        redactor.register(["later-runtime-secret"]);
         let redacted = redactor.redact("safe exact-token another-token");
         assert_eq!(redacted, "safe <redacted> <redacted>");
+        assert_eq!(
+            redactor.redact("before later-runtime-secret after"),
+            "before <redacted> after"
+        );
     }
 }

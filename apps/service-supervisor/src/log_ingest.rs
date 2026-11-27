@@ -1,6 +1,8 @@
-use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 pub const MAX_LINE_BYTES: usize = 64 * 1024;
+pub const MAX_COALESCED_BYTES: usize = 16 * 1024;
+const COALESCE_IDLE: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RawLogLine {
@@ -85,18 +87,72 @@ impl Default for RawLineDecoder {
     }
 }
 
-#[derive(Default)]
-pub struct LogChunkBuffer {
-    pending: VecDeque<RawLogLine>,
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoalescedLog {
+    pub source_sequence_start: u64,
+    pub source_sequence_end: u64,
+    pub bytes: Vec<u8>,
+    pub truncated: bool,
 }
 
-impl LogChunkBuffer {
-    pub fn push(&mut self, line: RawLogLine) {
-        self.pending.push_back(line);
+#[derive(Default)]
+pub struct LogCoalescer {
+    bytes: Vec<u8>,
+    source_sequence_start: Option<u64>,
+    source_sequence_end: u64,
+    truncated: bool,
+    last_push_at: Option<Instant>,
+}
+
+impl LogCoalescer {
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    pub fn pop(&mut self) -> Option<RawLogLine> {
-        self.pending.pop_front()
+    pub fn push(&mut self, source_sequence: u64, line: RawLogLine) -> Option<CoalescedLog> {
+        let would_exceed = !self.bytes.is_empty()
+            && self
+                .bytes
+                .len()
+                .saturating_add(1)
+                .saturating_add(line.bytes.len())
+                > MAX_COALESCED_BYTES;
+        let mut ready = would_exceed.then(|| self.take()).flatten();
+
+        if self.bytes.is_empty() {
+            self.source_sequence_start = Some(source_sequence);
+        } else {
+            self.bytes.push(b'\n');
+        }
+        self.bytes.extend_from_slice(&line.bytes);
+        self.source_sequence_end = source_sequence;
+        self.truncated |= line.truncated;
+        self.last_push_at = Some(Instant::now());
+
+        if ready.is_none() && self.bytes.len() >= MAX_COALESCED_BYTES {
+            ready = self.take();
+        }
+        ready
+    }
+
+    pub fn idle_flush_due(&self, now: Instant) -> bool {
+        self.last_push_at.is_some_and(|last_push| {
+            !self.bytes.is_empty() && now.duration_since(last_push) >= COALESCE_IDLE
+        })
+    }
+
+    pub fn take(&mut self) -> Option<CoalescedLog> {
+        let source_sequence_start = self.source_sequence_start.take()?;
+        let output = CoalescedLog {
+            source_sequence_start,
+            source_sequence_end: self.source_sequence_end,
+            bytes: std::mem::take(&mut self.bytes),
+            truncated: self.truncated,
+        };
+        self.source_sequence_end = 0;
+        self.truncated = false;
+        self.last_push_at = None;
+        Some(output)
     }
 }
 
@@ -154,5 +210,59 @@ mod tests {
         assert!(decoder.push(b"last line").is_empty());
         let line = decoder.finish().expect("trailing line");
         assert_eq!(line.bytes, b"last line");
+    }
+
+    #[test]
+    fn coalescer_preserves_physical_newlines_for_multiline_redaction() {
+        let mut coalescer = LogCoalescer::new();
+        assert!(
+            coalescer
+                .push(
+                    1,
+                    RawLogLine {
+                        bytes: b"Authorization: Bearer secret".to_vec(),
+                        truncated: false,
+                        had_invalid_utf8: false,
+                    },
+                )
+                .is_none()
+        );
+        assert!(
+            coalescer
+                .push(
+                    2,
+                    RawLogLine {
+                        bytes: b"  folded-secret".to_vec(),
+                        truncated: false,
+                        had_invalid_utf8: false,
+                    },
+                )
+                .is_none()
+        );
+        let excerpt = coalescer.take().expect("coalesced excerpt");
+        assert_eq!(excerpt.source_sequence_start, 1);
+        assert_eq!(excerpt.source_sequence_end, 2);
+        assert_eq!(
+            excerpt.bytes,
+            b"Authorization: Bearer secret\n  folded-secret"
+        );
+    }
+
+    #[test]
+    fn coalescer_flushes_an_oversized_single_line_without_splitting_it() {
+        let mut coalescer = LogCoalescer::new();
+        let line = vec![b'a'; MAX_COALESCED_BYTES + 1];
+        let excerpt = coalescer
+            .push(
+                1,
+                RawLogLine {
+                    bytes: line.clone(),
+                    truncated: true,
+                    had_invalid_utf8: false,
+                },
+            )
+            .expect("oversized line should flush immediately");
+        assert_eq!(excerpt.bytes, line);
+        assert!(excerpt.truncated);
     }
 }

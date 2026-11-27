@@ -108,6 +108,7 @@ server.listen(port, host, () => {
   process.stdout.write(`gateway fixture listening on ${host}:${port}\n`);
   if (process.env.GPT_REMOTE_FIXTURE_LOG_SECRET === "1") {
     process.stdout.write("Authorization: Bearer fixture-bearer-secret\n");
+    process.stdout.write("  fixture-folded-secret\n");
     process.stderr.write("password=fixture-password-secret\n");
     process.stderr.write(
       Buffer.from([0x69, 0x6e, 0x76, 0x61, 0x6c, 0x69, 0x64, 0x3d, 0xff, 0x0a])

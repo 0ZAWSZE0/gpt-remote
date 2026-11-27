@@ -125,6 +125,7 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
         None => free_loopback_port()?,
     };
     let host_management_token = generate_session_token();
+    state_store.register_redaction_secrets([token.as_str(), host_management_token.as_str()]);
     let observations = ObservationStore::try_with_state(
         vec![
             ServiceDefinition::gateway(&config),

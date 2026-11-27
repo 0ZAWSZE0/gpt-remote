@@ -9,7 +9,7 @@ use crate::operations_contract::{
 };
 use crate::persistence::{
     AuditEntryQuery, LogExcerptQuery, NewLogExcerpt, NewServiceEvent, ServiceEventQuery,
-    StateStore, StreamJournal,
+    StateStore, StreamJournal, truncate_utf8,
 };
 use crate::redaction::redact_text;
 use chrono::{SecondsFormat, Utc};
@@ -924,6 +924,12 @@ impl ObservationStore {
     }
 
     pub fn append_log_excerpt(&self, draft: NewLogExcerpt) -> Option<LogExcerpt> {
+        let normalized = draft.text.replace("\r\n", "\n").replace('\r', "\n");
+        let fallback_text = self
+            .state_store
+            .as_ref()
+            .map(|store| store.redact_sensitive_text(&normalized))
+            .unwrap_or_else(|| redact_text(&normalized));
         let mut inner = self.inner.lock().expect("observation store poisoned");
         let excerpt = if let Some(journal) = &inner.journal {
             match journal.append_log_excerpt(draft.clone()) {
@@ -942,7 +948,7 @@ impl ObservationStore {
                 source_generation: draft.source_generation,
                 source_sequence_start: draft.source_sequence_start,
                 source_sequence_end: draft.source_sequence_end,
-                text: redact_text(&draft.text.replace("\r\n", "\n").replace('\r', "\n")),
+                text: fallback_text,
                 truncated: draft.truncated,
                 had_invalid_utf8: draft.had_invalid_utf8,
                 redaction_version: 1,
@@ -951,7 +957,7 @@ impl ObservationStore {
                 dropped_bytes: draft.dropped_bytes,
             };
             if excerpt.text.len() > 16 * 1024 {
-                excerpt.text = excerpt.text.chars().take(16 * 1024).collect();
+                excerpt.text = truncate_utf8(&excerpt.text, 16 * 1024);
                 excerpt.truncated = true;
             }
             excerpt

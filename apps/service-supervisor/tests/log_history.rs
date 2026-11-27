@@ -237,3 +237,33 @@ fn invalid_utf8_around_secret_values_is_replaced_and_still_redacted() {
     assert!(!saved.text.contains("tokensecret"));
     assert!(!saved.text.contains("hunter2"));
 }
+
+#[test]
+fn registered_runtime_secrets_are_redacted_before_log_persistence() {
+    let store = StateStore::open_in_memory().expect("state store");
+    let runtime_secret = "bare-runtime-secret-0123456789abcdef";
+    store.register_redaction_secrets([runtime_secret]);
+    let saved = store
+        .append_log_excerpt(raw(
+            ServiceId::Gateway,
+            format!("before {runtime_secret} after").as_bytes(),
+            now_ms(),
+        ))
+        .expect("append registered-secret log");
+    assert!(!saved.text.contains(runtime_secret));
+    assert!(saved.text.contains("<redacted>"));
+
+    let page = store
+        .log_excerpts_page(&LogExcerptQuery {
+            service_id: ServiceId::Gateway,
+            after: 0,
+            limit: 200,
+            max_bytes: 65536,
+        })
+        .expect("log page");
+    assert!(
+        !serde_json::to_string(&page)
+            .unwrap()
+            .contains(runtime_secret)
+    );
+}

@@ -147,6 +147,7 @@ async fn gateway_output_is_redacted_and_replayed_over_the_log_stream() {
     let page = harness.wait_for_logs(&client, &token).await;
     let serialized = page.to_string();
     assert!(!serialized.contains("fixture-bearer-secret"));
+    assert!(!serialized.contains("fixture-folded-secret"));
     assert!(!serialized.contains("fixture-password-secret"));
     assert!(page["items"].as_array().unwrap().iter().any(|item| {
         item["hadInvalidUtf8"] == true

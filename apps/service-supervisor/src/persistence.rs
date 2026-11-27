@@ -19,7 +19,7 @@ use crate::operations_contract::{
     ServiceConfigurationState, ServiceEvent, ServiceEventKind, ServiceEventPage, ServiceId,
     ServiceOperation, StackStepStatus,
 };
-use crate::redaction::{REDACTION_VERSION, redact_text};
+use crate::redaction::{REDACTION_VERSION, Redactor};
 
 const MAX_LOG_TEXT_BYTES: usize = 16 * 1024;
 const MAX_LOG_RETENTION_BYTES: u64 = 2 * 1024 * 1024;
@@ -366,6 +366,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
 pub struct StateStore {
     inner: Arc<Mutex<Connection>>,
     journal: Arc<dyn JournalPort>,
+    redactor: Arc<Mutex<Redactor>>,
 }
 
 impl std::fmt::Debug for StateStore {
@@ -445,7 +446,26 @@ impl StateStore {
         Ok(Self {
             inner: Arc::new(Mutex::new(connection)),
             journal,
+            redactor: Arc::new(Mutex::new(Redactor::default())),
         })
+    }
+
+    pub fn register_redaction_secrets<I, S>(&self, secrets: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.redactor
+            .lock()
+            .expect("redactor poisoned")
+            .register(secrets);
+    }
+
+    pub fn redact_sensitive_text(&self, input: &str) -> String {
+        self.redactor
+            .lock()
+            .expect("redactor poisoned")
+            .redact(input)
     }
 
     pub fn desired(&self, service_id: ServiceId) -> Result<DesiredState> {
@@ -781,9 +801,13 @@ impl StateStore {
             client_operation_id: event.client_operation_id,
             message: event.message,
         };
-        event.message = redact_text(&event.message);
-        event.operation_id = event.operation_id.map(|value| redact_text(&value));
-        event.client_operation_id = event.client_operation_id.map(|value| redact_text(&value));
+        event.message = self.redact_sensitive_text(&event.message);
+        event.operation_id = event
+            .operation_id
+            .map(|value| self.redact_sensitive_text(&value));
+        event.client_operation_id = event
+            .client_operation_id
+            .map(|value| self.redact_sensitive_text(&value));
 
         let mut connection = self.inner.lock().expect("state store poisoned");
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -815,9 +839,9 @@ impl StateStore {
             .timestamp_millis()
             .max(0) as u64;
         let mut entry = AuditEntry {
-            message: redact_text(&entry.message),
-            operation_id: redact_text(&entry.operation_id),
-            client_operation_id: redact_text(&entry.client_operation_id),
+            message: self.redact_sensitive_text(&entry.message),
+            operation_id: self.redact_sensitive_text(&entry.operation_id),
+            client_operation_id: self.redact_sensitive_text(&entry.client_operation_id),
             ..entry
         };
         let mut connection = self.inner.lock().expect("state store poisoned");
@@ -875,7 +899,7 @@ impl StateStore {
             source_generation: excerpt.source_generation,
             source_sequence_start: excerpt.source_sequence_start,
             source_sequence_end: excerpt.source_sequence_end,
-            text: redact_text(&normalized),
+            text: self.redact_sensitive_text(&normalized),
             truncated: excerpt.truncated,
             had_invalid_utf8: excerpt.had_invalid_utf8,
             redaction_version: u64::try_from(REDACTION_VERSION).unwrap_or(1),
@@ -1713,7 +1737,7 @@ fn log_pruned_through(connection: &Connection, service_id: ServiceId) -> Result<
         .unwrap_or(0))
 }
 
-fn truncate_utf8(value: &str, maximum_bytes: usize) -> String {
+pub(crate) fn truncate_utf8(value: &str, maximum_bytes: usize) -> String {
     if value.len() <= maximum_bytes {
         return value.to_string();
     }

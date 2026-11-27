@@ -1,7 +1,7 @@
 use crate::config::SupervisorConfig;
 use crate::definition::ServiceDefinition;
 use crate::health::{probe_gateway, probe_host_agent, probe_unmanaged_gateway};
-use crate::log_ingest::RawLineDecoder;
+use crate::log_ingest::{LogCoalescer, RawLineDecoder};
 use crate::observation::ObservationStore;
 use crate::operations_contract::{
     AuditOutcome, AuditSeverity, DesiredState, FailureCategory, GatewayConnectivity,
@@ -19,7 +19,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncReadExt;
 use tokio::sync::{Mutex, OwnedMutexGuard, mpsc};
 use tokio::task::JoinHandle;
@@ -180,6 +180,33 @@ fn try_queue_log(
         }
         Err(mpsc::error::TrySendError::Closed(_)) => false,
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn queue_coalesced_log(
+    sender: &mpsc::Sender<CollectedLog>,
+    dropped: &mut DroppedLogs,
+    service_id: ServiceId,
+    stream: LogStream,
+    generation: &str,
+    chunk: crate::log_ingest::CoalescedLog,
+) -> bool {
+    try_queue_log(
+        sender,
+        CollectedLog {
+            service_id,
+            stream,
+            generation: generation.to_string(),
+            source_sequence_start: chunk.source_sequence_start,
+            source_sequence_end: chunk.source_sequence_end,
+            bytes: chunk.bytes,
+            truncated: chunk.truncated,
+            gap: false,
+            gap_reason: None,
+            dropped_bytes: None,
+        },
+        dropped,
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -1789,62 +1816,88 @@ fn spawn_log_reader(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut decoder = RawLineDecoder::new();
+        let mut coalescer = LogCoalescer::new();
         let mut source_sequence = 0_u64;
         let mut dropped = DroppedLogs::default();
         let mut buffer = vec![0_u8; 16 * 1024];
+        let mut flush_tick = tokio::time::interval(Duration::from_millis(25));
+        flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            match reader.read(&mut buffer).await {
-                Ok(0) => break,
-                Ok(count) => {
-                    for line in decoder.push(&buffer[..count]) {
-                        source_sequence = source_sequence.saturating_add(1);
-                        let collected = CollectedLog {
-                            service_id,
-                            stream,
-                            generation: generation.clone(),
-                            source_sequence_start: source_sequence,
-                            source_sequence_end: source_sequence,
-                            bytes: line.bytes,
-                            truncated: line.truncated,
-                            gap: false,
-                            gap_reason: None,
-                            dropped_bytes: None,
-                        };
-                        if !try_queue_log(&sender, collected, &mut dropped) {
-                            return;
+            tokio::select! {
+                read = reader.read(&mut buffer) => match read {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        for line in decoder.push(&buffer[..count]) {
+                            source_sequence = source_sequence.saturating_add(1);
+                            if let Some(chunk) = coalescer.push(source_sequence, line)
+                                && !queue_coalesced_log(
+                                    &sender,
+                                    &mut dropped,
+                                    service_id,
+                                    stream,
+                                    &generation,
+                                    chunk,
+                                )
+                            {
+                                return;
+                            }
                         }
                     }
-                }
-                Err(error) => {
-                    tracing::warn!(%error, ?service_id, ?stream, "log pipe read failed");
-                    break;
+                    Err(error) => {
+                        tracing::warn!(%error, ?service_id, ?stream, "log pipe read failed");
+                        break;
+                    }
+                },
+                _ = flush_tick.tick() => {
+                    if coalescer.idle_flush_due(Instant::now())
+                        && let Some(chunk) = coalescer.take()
+                        && !queue_coalesced_log(
+                            &sender,
+                            &mut dropped,
+                            service_id,
+                            stream,
+                            &generation,
+                            chunk,
+                        )
+                    {
+                        return;
+                    }
                 }
             }
         }
 
-        let final_line = decoder.finish().map(|line| {
+        if let Some(line) = decoder.finish() {
             source_sequence = source_sequence.saturating_add(1);
-            CollectedLog {
+            if let Some(chunk) = coalescer.push(source_sequence, line)
+                && !queue_coalesced_log(
+                    &sender,
+                    &mut dropped,
+                    service_id,
+                    stream,
+                    &generation,
+                    chunk,
+                )
+            {
+                return;
+            }
+        }
+        if let Some(chunk) = coalescer.take()
+            && !queue_coalesced_log(
+                &sender,
+                &mut dropped,
                 service_id,
                 stream,
-                generation: generation.clone(),
-                source_sequence_start: source_sequence,
-                source_sequence_end: source_sequence,
-                bytes: line.bytes,
-                truncated: line.truncated,
-                gap: false,
-                gap_reason: None,
-                dropped_bytes: None,
-            }
-        });
+                &generation,
+                chunk,
+            )
+        {
+            return;
+        }
         if let Some(gap) = dropped.gap(service_id, stream, &generation) {
             if sender.send(gap).await.is_err() {
                 return;
             }
             dropped.clear();
-        }
-        if let Some(collected) = final_line {
-            let _ = sender.send(collected).await;
         }
     })
 }
