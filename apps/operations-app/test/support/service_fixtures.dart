@@ -122,7 +122,13 @@ ServiceTreeSnapshot testSnapshot(List<ServiceObservation> services) {
       StackSummary.healthy,
     _ => StackSummary.degraded,
   };
-  return ServiceTreeSnapshot(summary: summary, services: services);
+  return ServiceTreeSnapshot(
+    summary: summary,
+    services: services,
+    asOfSequence: 0,
+    replayFloorSequence: 0,
+    replayGap: false,
+  );
 }
 
 EventEnvelope testEnvelope({
@@ -147,6 +153,8 @@ final class ObservationStreamDriver {
   final List<EventEnvelope> initialEvents;
   late final _ControlledObservationClient _client;
 
+  List<int?> get requestedAfter => _client.requestedAfter;
+
   SupervisorObservationClientFactory get factory =>
       (ConnectedSupervisorSession session) => _client;
 
@@ -160,6 +168,7 @@ final class _ControlledObservationClient
   _ControlledObservationClient(this._initialEvents);
 
   final List<EventEnvelope> _initialEvents;
+  final List<int?> requestedAfter = <int?>[];
   final List<StreamController<EventEnvelope>> _controllers =
       <StreamController<EventEnvelope>>[];
 
@@ -171,6 +180,7 @@ final class _ControlledObservationClient
 
   @override
   Stream<EventEnvelope> events({int? after}) {
+    requestedAfter.add(after);
     final controller = StreamController<EventEnvelope>();
     _controllers.add(controller);
     controller.onListen = () {
@@ -213,7 +223,12 @@ ServiceOperation testOperation({
 }
 
 final class OperationClientDriver implements SupervisorOperationClient {
-  OperationClientDriver({required this.onSubmit, this.onGetOperation});
+  OperationClientDriver({
+    required this.onSubmit,
+    this.onGetOperation,
+    this.onServiceEvents,
+    this.onAuditEntries,
+  });
 
   final Future<ServiceOperation> Function({
     required ServiceId serviceId,
@@ -223,6 +238,26 @@ final class OperationClientDriver implements SupervisorOperationClient {
   })
   onSubmit;
   final Future<ServiceOperation> Function(String operationId)? onGetOperation;
+  final Future<ServiceEventPage> Function({
+    required ServiceId serviceId,
+    required int after,
+    required int limit,
+    EventSeverity? severity,
+    FailureCategory? failureCategory,
+    ServiceEventKind? kind,
+    String? operationId,
+  })?
+  onServiceEvents;
+  final Future<AuditEntryPage> Function({
+    required ServiceId serviceId,
+    required int after,
+    required int limit,
+    AuditSeverity? severity,
+    AuditOutcome? outcome,
+    OperationAction? action,
+    String? operationId,
+  })?
+  onAuditEntries;
 
   final List<String> submittedClientOperationIds = <String>[];
   final List<OperationAction> submittedActions = <OperationAction>[];
@@ -254,6 +289,72 @@ final class OperationClientDriver implements SupervisorOperationClient {
       throw StateError('Operation lookup was not configured.');
     }
     return getter(operationId);
+  }
+
+  @override
+  Future<ServiceEventPage> serviceEvents({
+    required ServiceId serviceId,
+    int after = 0,
+    int limit = 50,
+    EventSeverity? severity,
+    FailureCategory? failureCategory,
+    ServiceEventKind? kind,
+    String? operationId,
+  }) {
+    final loader = onServiceEvents;
+    if (loader == null) {
+      return Future<ServiceEventPage>.value(
+        ServiceEventPage(
+          items: const <ServiceEvent>[],
+          nextCursor: null,
+          asOfSequence: 0,
+          replayFloorSequence: 0,
+          replayGap: false,
+        ),
+      );
+    }
+    return loader(
+      serviceId: serviceId,
+      after: after,
+      limit: limit,
+      severity: severity,
+      failureCategory: failureCategory,
+      kind: kind,
+      operationId: operationId,
+    );
+  }
+
+  @override
+  Future<AuditEntryPage> auditEntries({
+    required ServiceId serviceId,
+    int after = 0,
+    int limit = 50,
+    AuditSeverity? severity,
+    AuditOutcome? outcome,
+    OperationAction? action,
+    String? operationId,
+  }) {
+    final loader = onAuditEntries;
+    if (loader == null) {
+      return Future<AuditEntryPage>.value(
+        AuditEntryPage(
+          items: const <AuditEntry>[],
+          nextCursor: null,
+          asOfSequence: 0,
+          replayFloorSequence: 0,
+          replayGap: false,
+        ),
+      );
+    }
+    return loader(
+      serviceId: serviceId,
+      after: after,
+      limit: limit,
+      severity: severity,
+      outcome: outcome,
+      action: action,
+      operationId: operationId,
+    );
   }
 }
 

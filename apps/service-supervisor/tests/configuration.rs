@@ -260,5 +260,5 @@ fn configuration_schema_uses_reserved_migration_version_three() {
         .expect("query migrations")
         .collect::<Result<Vec<_>, _>>()
         .expect("read migrations");
-    assert_eq!(versions, vec![1, 3]);
+    assert_eq!(versions, vec![1, 3, 4]);
 }

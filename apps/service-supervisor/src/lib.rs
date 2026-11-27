@@ -9,6 +9,7 @@ pub mod observation;
 pub mod persistence;
 pub mod process;
 pub mod recovery;
+pub mod redaction;
 pub mod runtime;
 pub mod security;
 pub mod server;

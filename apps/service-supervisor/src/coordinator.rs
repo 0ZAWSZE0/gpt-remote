@@ -139,8 +139,8 @@ impl ServiceRuntimeCoordinator {
             .observations
             .create_operation(client_operation_id, service_id, action);
         if service_id == ServiceId::CodexAppServer {
-            self.observations.record_service_event(
-                ServiceId::CodexAppServer,
+            self.observations.record_service_event_for_operation(
+                &operation,
                 ServiceEventKind::Process,
                 EventSeverity::Info,
                 "Codex app-server restart was requested through Host Agent.",
@@ -173,8 +173,8 @@ impl ServiceRuntimeCoordinator {
                     format!("Service Operation failed: {error:#}"),
                 );
                 if nested {
-                    coordinator.observations.record_service_event(
-                        ServiceId::CodexAppServer,
+                    coordinator.observations.record_service_event_for_operation(
+                        &operation,
                         ServiceEventKind::Process,
                         EventSeverity::Error,
                         &format!("Codex app-server Service Operation failed: {error:#}"),
@@ -188,9 +188,9 @@ impl ServiceRuntimeCoordinator {
                         ),
                         AuditSeverity::High,
                     );
-                } else if let Some(service_id) = operation.service_id {
-                    coordinator.observations.record_service_event(
-                        service_id,
+                } else if operation.service_id.is_some() {
+                    coordinator.observations.record_service_event_for_operation(
+                        &operation,
                         ServiceEventKind::Process,
                         EventSeverity::Error,
                         &format!("Service Operation failed: {error:#}"),
@@ -301,8 +301,8 @@ impl ServiceRuntimeCoordinator {
                         .message
                         .unwrap_or_else(|| "Codex app-server restarted.".to_string()),
                 );
-                self.observations.record_service_event(
-                    ServiceId::CodexAppServer,
+                self.observations.record_service_event_for_operation(
+                    &operation,
                     ServiceEventKind::Process,
                     EventSeverity::Info,
                     "Codex app-server restart succeeded through Host Agent.",
@@ -325,8 +325,8 @@ impl ServiceRuntimeCoordinator {
                             .to_string()
                     }),
                 );
-                self.observations.record_service_event(
-                    ServiceId::CodexAppServer,
+                self.observations.record_service_event_for_operation(
+                    &operation,
                     ServiceEventKind::Process,
                     EventSeverity::Warning,
                     "Codex app-server restart timed out without an implicit Force Stop. Restart or Force Stop Host Agent.",
@@ -366,8 +366,8 @@ impl ServiceRuntimeCoordinator {
                     1.0,
                     message.clone(),
                 );
-                self.observations.record_service_event(
-                    ServiceId::CodexAppServer,
+                self.observations.record_service_event_for_operation(
+                    &operation,
                     ServiceEventKind::Process,
                     EventSeverity::Error,
                     &message,
