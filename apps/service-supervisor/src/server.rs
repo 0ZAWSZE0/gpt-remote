@@ -1,6 +1,6 @@
 use crate::config::SupervisorConfig;
-use crate::control::{ControlAction, start_control_server_for_runtime};
 use crate::configuration::{parse_global_settings, parse_service_configuration};
+use crate::control::{ControlAction, start_control_server_for_runtime};
 use crate::coordinator::{OperationRejection, ServiceRuntimeCoordinator, SubmittedOperation};
 use crate::definition::ServiceDefinition;
 use crate::descriptor::DescriptorGuard;
