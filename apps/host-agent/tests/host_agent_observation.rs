@@ -97,6 +97,22 @@ async fn health_request(client: &reqwest::Client, port: u16, token: &str) -> req
         .expect("GET Host Agent health")
 }
 
+async fn app_server_logs_request(
+    client: &reqwest::Client,
+    port: u16,
+    token: &str,
+) -> reqwest::Response {
+    client
+        .get(format!(
+            "http://127.0.0.1:{port}/v1/app-server/logs?after=0&limit=200"
+        ))
+        .bearer_auth(token)
+        .header(PROTOCOL_HEADER, "1")
+        .send()
+        .await
+        .expect("GET nested app-server log relay")
+}
+
 async fn app_server_request(client: &reqwest::Client, port: u16, token: &str) -> reqwest::Response {
     client
         .get(format!("http://127.0.0.1:{port}/v1/app-server"))
@@ -223,6 +239,46 @@ async fn missing_codex_is_reported_without_stopping_host_agent_management() {
 
     let health = health_request(&client, agent.port, &agent.token).await;
     assert_eq!(health.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn app_server_stderr_is_relayed_through_the_authenticated_management_endpoint() {
+    let client = reqwest::Client::new();
+    let mut agent = RunningAgent::start(codex_fixture(), &[]);
+    let _ = agent.wait_for_health(&client).await;
+    let _ = wait_for_initialized(&client, agent.port, &agent.token).await;
+
+    let mut page = None;
+    for _ in 0..120 {
+        let response = app_server_logs_request(&client, agent.port, &agent.token).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = response.json().await.expect("relay JSON");
+        if body["items"]
+            .as_array()
+            .is_some_and(|items| items.len() >= 2)
+        {
+            page = Some(body);
+            break;
+        }
+        sleep(Duration::from_millis(25)).await;
+    }
+    let page = page.expect("app-server stderr relay should contain fixture output");
+    let encoded = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["bytesBase64"].as_str())
+        .collect::<Vec<_>>()
+        .join("");
+    assert!(page["highWaterSequence"].as_u64().unwrap() >= 2);
+    assert!(!encoded.is_empty());
+    assert!(
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| { item["hadInvalidUtf8"] == true })
+    );
 }
 
 #[tokio::test]

@@ -8,6 +8,13 @@ import 'supervisor_connector.dart';
 
 abstract interface class SupervisorObservationClient {
   Stream<EventEnvelope> events({int? after});
+
+  Future<LogPage> logs({
+    required ServiceId serviceId,
+    required int after,
+    required int limit,
+    required int maxBytes,
+  });
 }
 
 typedef SupervisorObservationClientFactory =
@@ -26,6 +33,63 @@ final class LoopbackSupervisorObservationClient
   static const Duration _connectionTimeout = Duration(seconds: 3);
 
   final ConnectedSupervisorSession _session;
+
+  @override
+  Future<LogPage> logs({
+    required ServiceId serviceId,
+    required int after,
+    required int limit,
+    required int maxBytes,
+  }) async {
+    final client = HttpClient();
+    client.connectionTimeout = _connectionTimeout;
+    client.findProxy = (_) => 'DIRECT';
+    try {
+      final uri = Uri(
+        scheme: 'http',
+        host: InternetAddress.loopbackIPv4.address,
+        port: _session.port,
+        path:
+            '$operationsServicePathPrefix${serviceId.wireValue}'
+            '$operationsServiceLogsPathSuffix',
+        queryParameters: <String, String>{
+          'after': '$after',
+          'limit': '$limit',
+          'maxBytes': '$maxBytes',
+        },
+      );
+      final request = await client
+          .openUrl('GET', uri)
+          .timeout(_connectionTimeout);
+      request.followRedirects = false;
+      request.headers.set(
+        HttpHeaders.authorizationHeader,
+        'Bearer ${_session.descriptor.token}',
+      );
+      request.headers.set(
+        operationsProtocolMajorHeader,
+        '$operationsProtocolMajor',
+      );
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      request.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+      final response = await request.close().timeout(_connectionTimeout);
+      final body = await utf8.decoder.bind(response).join();
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw FormatException(
+          'Supervisor log request failed with HTTP ${response.statusCode}.',
+        );
+      }
+      final decoded = jsonDecode(body);
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException(
+          'Supervisor log response must be an object.',
+        );
+      }
+      return LogPage.fromJson(decoded);
+    } finally {
+      client.close(force: true);
+    }
+  }
 
   @override
   Stream<EventEnvelope> events({int? after}) async* {

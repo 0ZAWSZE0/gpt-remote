@@ -1703,6 +1703,237 @@
           }
         }
       }
+    },
+    "/v1/services/{id}/logs": {
+      "get": {
+        "operationId": "listServiceLogs",
+        "summary": "Read bounded redacted Log Excerpts",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Operations-Protocol-Major",
+            "in": "header",
+            "required": true,
+            "description": "Major version implemented by the Operations App.",
+            "schema": {
+              "type": "integer",
+              "const": 1
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ServiceId"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 200
+            }
+          },
+          {
+            "name": "maxBytes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 262144,
+              "default": 65536
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bounded Log Excerpt page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid log query",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Untrusted browser Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Managed Service not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Unsupported operations protocol major",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Durable log storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/app-server/logs": {
+      "get": {
+        "operationId": "listHostAgentAppServerLogs",
+        "summary": "Read bounded raw app-server stderr relay records",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Operations-Protocol-Major",
+            "in": "header",
+            "required": true,
+            "description": "Major version implemented by the Operations App.",
+            "schema": {
+              "type": "integer",
+              "const": 1
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bounded Host Agent relay page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostAgentLogPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid relay query",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid Supervisor management token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Untrusted browser Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Incompatible management protocol",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2963,6 +3194,272 @@
           },
           "settings": {
             "$ref": "#/components/schemas/GlobalSettings"
+          }
+        }
+      },
+      "LogStream": {
+        "type": "string",
+        "enum": ["stdout", "stderr"]
+      },
+      "LogGapReason": {
+        "type": "string",
+        "enum": [
+          "process-restart",
+          "relay-overflow",
+          "supervisor-restart",
+          "retention",
+          "collector-lag"
+        ]
+      },
+      "LogExcerpt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sequence",
+          "serviceId",
+          "stream",
+          "occurredAt",
+          "sourceGeneration",
+          "sourceSequenceStart",
+          "sourceSequenceEnd",
+          "text",
+          "truncated",
+          "hadInvalidUtf8",
+          "redactionVersion",
+          "gap",
+          "gapReason",
+          "droppedBytes"
+        ],
+        "properties": {
+          "sequence": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "serviceId": {
+            "$ref": "#/components/schemas/ServiceId"
+          },
+          "stream": {
+            "$ref": "#/components/schemas/LogStream"
+          },
+          "occurredAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "sourceGeneration": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "sourceSequenceStart": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sourceSequenceEnd": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 16384
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "hadInvalidUtf8": {
+            "type": "boolean"
+          },
+          "redactionVersion": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "gap": {
+            "type": "boolean"
+          },
+          "gapReason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LogGapReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "droppedBytes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "LogPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "highWaterSequence",
+          "oldestRetainedSequence",
+          "prunedThroughSequence",
+          "gap",
+          "hasMore",
+          "retentionDays",
+          "retentionBytes"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LogExcerpt"
+            },
+            "maxItems": 1000
+          },
+          "highWaterSequence": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "oldestRetainedSequence": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "prunedThroughSequence": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "gap": {
+            "type": "boolean"
+          },
+          "hasMore": {
+            "type": "boolean"
+          },
+          "retentionDays": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 7
+          },
+          "retentionBytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2097152
+          }
+        }
+      },
+      "HostAgentLogChunk": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sequence",
+          "generation",
+          "bytesBase64",
+          "occurredAt",
+          "truncated",
+          "hadInvalidUtf8",
+          "gap",
+          "gapReason",
+          "droppedBytes"
+        ],
+        "properties": {
+          "sequence": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "generation": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "bytesBase64": {
+            "type": "string",
+            "contentEncoding": "base64",
+            "maxLength": 87384
+          },
+          "occurredAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "hadInvalidUtf8": {
+            "type": "boolean"
+          },
+          "gap": {
+            "type": "boolean"
+          },
+          "gapReason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LogGapReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "droppedBytes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "HostAgentLogPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "highWaterSequence",
+          "oldestRetainedSequence",
+          "gap",
+          "droppedBytes"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostAgentLogChunk"
+            },
+            "maxItems": 1000
+          },
+          "highWaterSequence": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "oldestRetainedSequence": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "gap": {
+            "type": "boolean"
+          },
+          "droppedBytes": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       }
