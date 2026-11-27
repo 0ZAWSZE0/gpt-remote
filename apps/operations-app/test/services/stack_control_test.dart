@@ -168,11 +168,13 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
+      final configurationDriver = ConfigurationClientDriver();
       await tester.pumpWidget(
         OperationsApp(
           connector: _FixedConnector(testConnectedSession()),
           observationClientFactory: observationDriver.factory,
           operationClientFactory: operationClient.factory,
+          configurationClientFactory: configurationDriver.factory,
         ),
       );
       await tester.pumpAndSettle();
@@ -247,11 +249,13 @@ Future<void> _pumpApp(
     ),
   ]);
   addTearDown(observationDriver.dispose);
+  final configurationDriver = ConfigurationClientDriver();
   await tester.pumpWidget(
     OperationsApp(
       connector: _FixedConnector(testConnectedSession()),
       observationClientFactory: observationDriver.factory,
       operationClientFactory: operationClient.factory,
+      configurationClientFactory: configurationDriver.factory,
     ),
   );
   await tester.pumpAndSettle();

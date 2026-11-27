@@ -830,205 +830,6 @@
         }
       }
     },
-    "/v1/stack/operations": {
-      "post": {
-        "operationId": "submitStackOperation",
-        "summary": "Submit an idempotent dependency-ordered Stack Operation",
-        "parameters": [
-          {
-            "name": "X-Operations-Protocol-Major",
-            "in": "header",
-            "required": true,
-            "description": "Major version implemented by the Operations App.",
-            "schema": {
-              "type": "integer",
-              "const": 1
-            }
-          }
-        ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ServiceOperationRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Idempotent duplicate returns the original Stack Operation",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServiceOperation"
-                }
-              }
-            }
-          },
-          "202": {
-            "description": "Stack Operation accepted",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServiceOperation"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid or unconfirmed Stack Operation",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Missing or invalid session bearer token",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Untrusted browser Origin",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Required Managed Service is absent",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Conflicting operation or unresolved Managed Instance state",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "426": {
-            "description": "Unsupported operations protocol major",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/operations/{id}/choice": {
-      "post": {
-        "operationId": "chooseStackOperationTimeoutAction",
-        "summary": "Resolve a waiting Stack Operation stop timeout",
-        "parameters": [
-          {
-            "name": "X-Operations-Protocol-Major",
-            "in": "header",
-            "required": true,
-            "description": "Major version implemented by the Operations App.",
-            "schema": {
-              "type": "integer",
-              "const": 1
-            }
-          },
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
-        ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/StackChoiceRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Choice accepted or idempotently repeated",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServiceOperation"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid or unconfirmed timeout choice",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Operation is not waiting for this choice",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "426": {
-            "description": "Unsupported operations protocol major",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/v1/services/{id}/events": {
       "get": {
         "operationId": "listServiceEvents",
@@ -1324,6 +1125,584 @@
           }
         }
       }
+    },
+    "/v1/stack/operations": {
+      "post": {
+        "operationId": "submitStackOperation",
+        "summary": "Submit an idempotent dependency-ordered Stack Operation",
+        "parameters": [
+          {
+            "name": "X-Operations-Protocol-Major",
+            "in": "header",
+            "required": true,
+            "description": "Major version implemented by the Operations App.",
+            "schema": {
+              "type": "integer",
+              "const": 1
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceOperationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Idempotent duplicate returns the original Stack Operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceOperation"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Stack Operation accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceOperation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or unconfirmed Stack Operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Untrusted browser Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Required Managed Service is absent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting operation or unresolved Managed Instance state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Unsupported operations protocol major",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/operations/{id}/choice": {
+      "post": {
+        "operationId": "chooseStackOperationTimeoutAction",
+        "summary": "Resolve a waiting Stack Operation stop timeout",
+        "parameters": [
+          {
+            "name": "X-Operations-Protocol-Major",
+            "in": "header",
+            "required": true,
+            "description": "Major version implemented by the Operations App.",
+            "schema": {
+              "type": "integer",
+              "const": 1
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StackChoiceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Choice accepted or idempotently repeated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceOperation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or unconfirmed timeout choice",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Operation is not waiting for this choice",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Unsupported operations protocol major",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/services/{id}/configuration": {
+      "get": {
+        "operationId": "getServiceConfiguration",
+        "summary": "Read pending, active, applied, Last Known Good, and failed-attempt configuration state",
+        "parameters": [
+          {
+            "name": "X-Operations-Protocol-Major",
+            "in": "header",
+            "required": true,
+            "description": "Major version implemented by the Operations App.",
+            "schema": {
+              "type": "integer",
+              "const": 1
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ServiceId"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current Service Configuration state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceConfigurationState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or unsupported configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Untrusted browser Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown Managed Service ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Unsupported operations protocol major",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "saveServiceConfiguration",
+        "summary": "Validate and save a complete Pending Configuration without changing the running process",
+        "parameters": [
+          {
+            "name": "X-Operations-Protocol-Major",
+            "in": "header",
+            "required": true,
+            "description": "Major version implemented by the Operations App.",
+            "schema": {
+              "type": "integer",
+              "const": 1
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ServiceId"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/GatewayConfiguration"
+                  },
+                  {
+                    "$ref": "#/components/schemas/HostAgentConfiguration"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Validated Pending Configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceConfigurationState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or unsupported configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Untrusted browser Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown Managed Service ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Unsupported operations protocol major",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/settings": {
+      "get": {
+        "operationId": "getGlobalSettings",
+        "summary": "Read hot global operational settings",
+        "parameters": [
+          {
+            "name": "X-Operations-Protocol-Major",
+            "in": "header",
+            "required": true,
+            "description": "Major version implemented by the Operations App.",
+            "schema": {
+              "type": "integer",
+              "const": 1
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current global settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GlobalSettingsState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or unsupported configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Untrusted browser Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown Managed Service ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Unsupported operations protocol major",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "saveGlobalSettings",
+        "summary": "Validate and persist a complete global settings revision",
+        "parameters": [
+          {
+            "name": "X-Operations-Protocol-Major",
+            "in": "header",
+            "required": true,
+            "description": "Major version implemented by the Operations App.",
+            "schema": {
+              "type": "integer",
+              "const": 1
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GlobalSettings"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Persisted global settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GlobalSettingsState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or unsupported configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Untrusted browser Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown Managed Service ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Unsupported operations protocol major",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1529,6 +1908,7 @@
           "stop",
           "restart",
           "force-stop",
+          "rollback",
           "start-all",
           "stop-all"
         ]
@@ -2116,6 +2496,88 @@
           }
         }
       },
+      "ServiceEventPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "nextCursor",
+          "asOfSequence",
+          "replayFloorSequence",
+          "replayGap"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ServiceEvent"
+            }
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "asOfSequence": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "replayFloorSequence": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "replayGap": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AuditEntryPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "nextCursor",
+          "asOfSequence",
+          "replayFloorSequence",
+          "replayGap"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditEntry"
+            }
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "asOfSequence": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "replayFloorSequence": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "replayGap": {
+            "type": "boolean"
+          }
+        }
+      },
       "StackStepStatus": {
         "type": "string",
         "enum": [
@@ -2248,85 +2710,259 @@
         "type": "string",
         "enum": ["force-stop", "continue-without-gateway"]
       },
-      "ServiceEventPage": {
+      "ConfigurationAttemptStatus": {
+        "type": "string",
+        "enum": ["awaiting-health", "succeeded", "failed", "interrupted"]
+      },
+      "GatewayConfiguration": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["port", "dataDirectory"],
+        "properties": {
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "dataDirectory": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "HostAgentConfiguration": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["displayName", "codexCliPath"],
+        "properties": {
+          "displayName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "codexCliPath": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "ConfigurationRevision": {
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "items",
-          "nextCursor",
-          "asOfSequence",
-          "replayFloorSequence",
-          "replayGap"
+          "revisionId",
+          "serviceId",
+          "savedAt",
+          "gateway",
+          "hostAgent"
         ],
         "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ServiceEvent"
-            }
+          "revisionId": {
+            "type": "integer",
+            "minimum": 1
           },
-          "nextCursor": {
+          "serviceId": {
+            "$ref": "#/components/schemas/ServiceId"
+          },
+          "savedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "gateway": {
             "anyOf": [
               {
-                "type": "integer",
-                "minimum": 1
+                "$ref": "#/components/schemas/GatewayConfiguration"
               },
               {
                 "type": "null"
               }
             ]
           },
-          "asOfSequence": {
-            "type": "integer",
-            "minimum": 0
+          "hostAgent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HostAgentConfiguration"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ConfigurationAttempt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "revisionId",
+          "status",
+          "failureCategory",
+          "message",
+          "startedAt",
+          "finishedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
           },
-          "replayFloorSequence": {
+          "revisionId": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 1
           },
-          "replayGap": {
+          "status": {
+            "$ref": "#/components/schemas/ConfigurationAttemptStatus"
+          },
+          "failureCategory": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FailureCategory"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finishedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ServiceConfigurationState": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "serviceId",
+          "pending",
+          "active",
+          "applied",
+          "lastKnownGood",
+          "restartRequired",
+          "rollbackAvailable",
+          "failedAttempt"
+        ],
+        "properties": {
+          "serviceId": {
+            "$ref": "#/components/schemas/ServiceId"
+          },
+          "pending": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConfigurationRevision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "active": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConfigurationRevision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "applied": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConfigurationRevision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lastKnownGood": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConfigurationRevision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "restartRequired": {
+            "type": "boolean"
+          },
+          "rollbackAvailable": {
+            "type": "boolean"
+          },
+          "failedAttempt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConfigurationAttempt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "GlobalSettings": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "healthIntervalSeconds",
+          "logRetentionDays",
+          "lanAddress",
+          "supervisorLoginStart"
+        ],
+        "properties": {
+          "healthIntervalSeconds": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 60
+          },
+          "logRetentionDays": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 7
+          },
+          "lanAddress": {
+            "type": ["string", "null"]
+          },
+          "supervisorLoginStart": {
             "type": "boolean"
           }
         }
       },
-      "AuditEntryPage": {
+      "GlobalSettingsState": {
         "type": "object",
         "additionalProperties": false,
-        "required": [
-          "items",
-          "nextCursor",
-          "asOfSequence",
-          "replayFloorSequence",
-          "replayGap"
-        ],
+        "required": ["revision", "updatedAt", "settings"],
         "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/AuditEntry"
-            }
-          },
-          "nextCursor": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 1
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "asOfSequence": {
+          "revision": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 1
           },
-          "replayFloorSequence": {
-            "type": "integer",
-            "minimum": 0
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
           },
-          "replayGap": {
-            "type": "boolean"
+          "settings": {
+            "$ref": "#/components/schemas/GlobalSettings"
           }
         }
       }

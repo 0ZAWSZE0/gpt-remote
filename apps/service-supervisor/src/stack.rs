@@ -951,6 +951,7 @@ impl OperationActionLabel for OperationAction {
             OperationAction::Stop => "stop",
             OperationAction::Restart => "restart",
             OperationAction::ForceStop => "force-stop",
+            OperationAction::Rollback => "rollback",
             OperationAction::StartAll => "start-all",
             OperationAction::StopAll => "stop-all",
         }

@@ -19,16 +19,18 @@
 ### Merge reconciliation
 
 - Preserved the original ticket implementation commit `3dba3d2`; the merge did not replace it.
-- Reconciled the OpenAPI additions from both branches with a three-way JSON merge, retaining:
+- Reconciled the OpenAPI additions from the stack, configuration, and durable-history branches with a three-way JSON merge, retaining:
   - `POST /v1/stack/operations`
   - `POST /v1/operations/{id}/choice`
   - `GET /v1/services/{id}/events`
   - `GET /v1/services/{id}/audit`
-  - both stack DTOs and durable history DTOs.
+  - `GET|PUT /v1/services/{id}/configuration`
+  - `GET|PUT /v1/settings`
+  - the stack, configuration, and durable-history DTOs.
 - Regenerated Rust and Dart protocol artifacts and ran the protocol contract tests.
-- Combined Supervisor persistence migrations: stack migration `2` remains alongside durable journal migration `4`.
+- Combined Supervisor persistence migrations `1`, `2` (stack), `3` (configuration/settings), and `4` (durable journal), without renumbering or replacing any branch migration.
 - Routed Stack Operation audit writes through the durable `StreamJournal`; they now share the persistent sequence/replay path used by Service Events and other Audit Entries instead of the pre-merge in-memory audit list.
-- Combined the Operations App stack banner/controls with replay-gap handling, service history loaders, and the durable history panel.
+- Combined the Operations App stack banner/controls with the configuration workspace, replay-gap handling, service history loaders, and the durable history panel.
 - Regenerated the affected light/dark/narrow goldens and visually inspected the combined layouts.
 
 ### Behavior
@@ -41,6 +43,7 @@
 - Confirmation and progress UI show affected services, nested app-server risk, active operations, step order, Turn interruption risk, timeout choice, and explicit Force Stop confirmation.
 - Stack claims cannot overlap conflicting Service Operations. Idempotent replays return the existing operation, while a reused client operation ID with a different request is rejected.
 - Stack steps and per-service outcomes are persisted in `stack_operation`; interrupted operations are truthfully failed/skipped on restart rather than silently resumed.
+- Start all selects the Pending or Active complete configuration revision, records the configuration attempt, starts through the configured Service Definition, and promotes the revision only after health succeeds.
 - Durable Audit history now works for both successful and failed Stack steps, including operation-scoped filtering and replay across Supervisor restart.
 
 ### Verification
@@ -57,12 +60,12 @@ pnpm operations:analyze
 
 All focused checks passed. `pnpm verify` full profile passed:
 
-- Operations protocol: 14/14
+- Operations protocol: 15/15
 - Gateway: 26/26
 - Web: 8/8
 - Host Agent: 13/13
-- Service Supervisor: 57/57
-- Flutter: 49/49, including goldens
+- Service Supervisor: 69/69
+- Flutter: 56/56, including goldens
 - Flutter Windows release build: passed
 - Chromium E2E: 7/7
 - LAN tests: PowerShell 5.1 and 7 each 23/23

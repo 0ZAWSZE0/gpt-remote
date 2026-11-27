@@ -963,11 +963,16 @@ async fn interrupted_stop_all_is_failed_on_restart_and_a_new_start_all_recovers_
         "{recovered_old}"
     );
 
-    // Let startup reconciliation restore Gateway before exercising the recovery path.
-    for _ in 0..120 {
+    // Let startup reconciliation finish and release both root Service Operation gates.
+    for _ in 0..240 {
         let snapshot = get_services(&client, second_port, &second_token).await;
         let gateway = service(&snapshot, "gateway");
-        if gateway["healthState"] == "healthy" {
+        let host_agent = service(&snapshot, "host-agent");
+        if gateway["healthState"] == "healthy"
+            && host_agent["healthState"] == "healthy"
+            && gateway["currentOperationId"].is_null()
+            && host_agent["currentOperationId"].is_null()
+        {
             break;
         }
         sleep(Duration::from_millis(25)).await;

@@ -1,5 +1,8 @@
 use crate::config::SupervisorConfig;
-use crate::operations_contract::{HOST_AGENT_SERVICE_IDENTITY, RestartPolicy, ServiceId};
+use crate::operations_contract::{
+    HOST_AGENT_SERVICE_IDENTITY, HostAgentConfiguration, RestartPolicy, ServiceId,
+};
+use crate::persistence::ServiceConfiguration;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -181,6 +184,33 @@ impl ServiceDefinition {
         }
     }
 
+    pub fn apply_configuration(
+        &self,
+        configuration: &ServiceConfiguration,
+        active_gateway_port: Option<u16>,
+    ) -> anyhow::Result<Self> {
+        let mut effective = self.clone();
+        match (self.service_id, configuration) {
+            (ServiceId::Gateway, ServiceConfiguration::Gateway(configuration)) => {
+                effective
+                    .launch
+                    .set_environment("GPT_REMOTE_PORT", configuration.port.to_string());
+                effective
+                    .launch
+                    .set_environment("GPT_REMOTE_DATA_DIR", configuration.data_directory.clone());
+                effective.health.url =
+                    format!("http://127.0.0.1:{}/api/health", configuration.port);
+            }
+            (ServiceId::HostAgent, ServiceConfiguration::HostAgent(configuration)) => {
+                let gateway_port = active_gateway_port
+                    .ok_or_else(|| anyhow::anyhow!("active Gateway port is unavailable"))?;
+                apply_host_agent_configuration(&mut effective, configuration, gateway_port);
+            }
+            _ => anyhow::bail!("configuration does not match the Managed Service"),
+        }
+        Ok(effective)
+    }
+
     pub fn command(&self) -> Command {
         let mut command = Command::new(&self.launch.program);
         command.args(&self.launch.arguments);
@@ -193,4 +223,38 @@ impl ServiceDefinition {
         command.kill_on_drop(true);
         command
     }
+}
+
+impl LaunchSpec {
+    fn set_environment(&mut self, name: &str, value: impl Into<OsString>) {
+        let name = OsString::from(name);
+        let value = value.into();
+        if let Some((_, existing)) = self
+            .environment
+            .iter_mut()
+            .find(|(candidate, _)| candidate == &name)
+        {
+            *existing = value;
+        } else {
+            self.environment.push((name, value));
+        }
+    }
+}
+
+fn apply_host_agent_configuration(
+    definition: &mut ServiceDefinition,
+    configuration: &HostAgentConfiguration,
+    gateway_port: u16,
+) {
+    definition.launch.set_environment(
+        "GPT_REMOTE_GATEWAY_URL",
+        format!("ws://127.0.0.1:{gateway_port}/ws/host"),
+    );
+    definition.launch.set_environment(
+        "GPT_REMOTE_CODEX_PATH",
+        configuration.codex_cli_path.clone(),
+    );
+    definition
+        .launch
+        .set_environment("GPT_REMOTE_HOST_NAME", configuration.display_name.clone());
 }

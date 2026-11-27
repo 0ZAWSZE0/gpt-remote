@@ -10,6 +10,8 @@ pub const SERVICES_PATH: &str = "/v1/services";
 pub const SERVICE_PATH_PREFIX: &str = "/v1/services/";
 pub const OPERATION_PATH_PREFIX: &str = "/v1/operations/";
 pub const EVENTS_PATH: &str = "/v1/events";
+pub const SERVICE_CONFIGURATION_PATH_SUFFIX: &str = "/configuration";
+pub const GLOBAL_SETTINGS_PATH: &str = "/v1/settings";
 pub const SERVICE_EVENTS_PATH_SUFFIX: &str = "/events";
 pub const SERVICE_AUDIT_PATH_SUFFIX: &str = "/audit";
 pub const HOST_AGENT_HEALTH_PATH: &str = "/v1/health";
@@ -166,6 +168,8 @@ pub enum OperationAction {
     Restart,
     #[serde(rename = "force-stop")]
     ForceStop,
+    #[serde(rename = "rollback")]
+    Rollback,
     #[serde(rename = "start-all")]
     StartAll,
     #[serde(rename = "stop-all")]
@@ -214,6 +218,18 @@ pub enum StackChoice {
     ForceStop,
     #[serde(rename = "continue-without-gateway")]
     ContinueWithoutGateway,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ConfigurationAttemptStatus {
+    #[serde(rename = "awaiting-health")]
+    AwaitingHealth,
+    #[serde(rename = "succeeded")]
+    Succeeded,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "interrupted")]
+    Interrupted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -494,6 +510,72 @@ pub struct ServiceOperationRequest {
 pub struct StackChoiceRequest {
     pub choice: StackChoice,
     pub confirmation: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GatewayConfiguration {
+    pub port: u16,
+    pub data_directory: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostAgentConfiguration {
+    pub display_name: String,
+    pub codex_cli_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConfigurationRevision {
+    pub revision_id: u64,
+    pub service_id: ServiceId,
+    pub saved_at: String,
+    pub gateway: Option<GatewayConfiguration>,
+    pub host_agent: Option<HostAgentConfiguration>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConfigurationAttempt {
+    pub id: String,
+    pub revision_id: u64,
+    pub status: ConfigurationAttemptStatus,
+    pub failure_category: Option<FailureCategory>,
+    pub message: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceConfigurationState {
+    pub service_id: ServiceId,
+    pub pending: Option<ConfigurationRevision>,
+    pub active: Option<ConfigurationRevision>,
+    pub applied: Option<ConfigurationRevision>,
+    pub last_known_good: Option<ConfigurationRevision>,
+    pub restart_required: bool,
+    pub rollback_available: bool,
+    pub failed_attempt: Option<ConfigurationAttempt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GlobalSettings {
+    pub health_interval_seconds: u16,
+    pub log_retention_days: u8,
+    pub lan_address: Option<String>,
+    pub supervisor_login_start: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GlobalSettingsState {
+    pub revision: u64,
+    pub updated_at: String,
+    pub settings: GlobalSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

@@ -10,6 +10,8 @@ const String operationsServicesPath = '/v1/services';
 const String operationsServicePathPrefix = '/v1/services/';
 const String operationsOperationPathPrefix = '/v1/operations/';
 const String operationsEventsPath = '/v1/events';
+const String operationsServiceConfigurationPathSuffix = '/configuration';
+const String operationsGlobalSettingsPath = '/v1/settings';
 const String operationsServiceEventsPathSuffix = '/events';
 const String operationsServiceAuditPathSuffix = '/audit';
 const String hostAgentHealthPath = '/v1/health';
@@ -239,6 +241,7 @@ enum OperationAction {
   stop("stop"),
   restart("restart"),
   forceStop("force-stop"),
+  rollback("rollback"),
   startAll("start-all"),
   stopAll("stop-all");
 
@@ -253,6 +256,7 @@ enum OperationAction {
       "stop" => OperationAction.stop,
       "restart" => OperationAction.restart,
       "force-stop" => OperationAction.forceStop,
+      "rollback" => OperationAction.rollback,
       "start-all" => OperationAction.startAll,
       "stop-all" => OperationAction.stopAll,
       _ => throw FormatException('Invalid OperationAction value.'),
@@ -327,6 +331,27 @@ enum StackChoice {
       "force-stop" => StackChoice.forceStop,
       "continue-without-gateway" => StackChoice.continueWithoutGateway,
       _ => throw FormatException('Invalid StackChoice value.'),
+    };
+  }
+}
+
+enum ConfigurationAttemptStatus {
+  awaitingHealth("awaiting-health"),
+  succeeded("succeeded"),
+  failed("failed"),
+  interrupted("interrupted");
+
+  const ConfigurationAttemptStatus(this.wireValue);
+
+  final String wireValue;
+
+  static ConfigurationAttemptStatus fromJson(Object? value) {
+    return switch (value) {
+      "awaiting-health" => ConfigurationAttemptStatus.awaitingHealth,
+      "succeeded" => ConfigurationAttemptStatus.succeeded,
+      "failed" => ConfigurationAttemptStatus.failed,
+      "interrupted" => ConfigurationAttemptStatus.interrupted,
+      _ => throw FormatException('Invalid ConfigurationAttemptStatus value.'),
     };
   }
 }
@@ -1254,6 +1279,287 @@ class StackChoiceRequest {
   };
 }
 
+class GatewayConfiguration {
+  const GatewayConfiguration({required this.port, required this.dataDirectory});
+
+  factory GatewayConfiguration.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{'port', 'dataDirectory'});
+    return GatewayConfiguration(
+      port: _requiredInt(json, 'port'),
+      dataDirectory: _requiredString(json, 'dataDirectory'),
+    );
+  }
+
+  final int port;
+  final String dataDirectory;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'port': port,
+    'dataDirectory': dataDirectory,
+  };
+}
+
+class HostAgentConfiguration {
+  const HostAgentConfiguration({
+    required this.displayName,
+    required this.codexCliPath,
+  });
+
+  factory HostAgentConfiguration.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'displayName',
+      'codexCliPath',
+    });
+    return HostAgentConfiguration(
+      displayName: _requiredString(json, 'displayName'),
+      codexCliPath: _requiredString(json, 'codexCliPath'),
+    );
+  }
+
+  final String displayName;
+  final String codexCliPath;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'displayName': displayName,
+    'codexCliPath': codexCliPath,
+  };
+}
+
+class ConfigurationRevision {
+  const ConfigurationRevision({
+    required this.revisionId,
+    required this.serviceId,
+    required this.savedAt,
+    required this.gateway,
+    required this.hostAgent,
+  });
+
+  factory ConfigurationRevision.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'revisionId',
+      'serviceId',
+      'savedAt',
+      'gateway',
+      'hostAgent',
+    });
+    return ConfigurationRevision(
+      revisionId: _requiredInt(json, 'revisionId'),
+      serviceId: ServiceId.fromJson(_requiredValue(json, 'serviceId')),
+      savedAt: _requiredString(json, 'savedAt'),
+      gateway: _nullableObject(json, 'gateway', GatewayConfiguration.fromJson),
+      hostAgent: _nullableObject(
+        json,
+        'hostAgent',
+        HostAgentConfiguration.fromJson,
+      ),
+    );
+  }
+
+  final int revisionId;
+  final ServiceId serviceId;
+  final String savedAt;
+  final GatewayConfiguration? gateway;
+  final HostAgentConfiguration? hostAgent;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'revisionId': revisionId,
+    'serviceId': serviceId.wireValue,
+    'savedAt': savedAt,
+    'gateway': gateway?.toJson(),
+    'hostAgent': hostAgent?.toJson(),
+  };
+}
+
+class ConfigurationAttempt {
+  const ConfigurationAttempt({
+    required this.id,
+    required this.revisionId,
+    required this.status,
+    required this.failureCategory,
+    required this.message,
+    required this.startedAt,
+    required this.finishedAt,
+  });
+
+  factory ConfigurationAttempt.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'id',
+      'revisionId',
+      'status',
+      'failureCategory',
+      'message',
+      'startedAt',
+      'finishedAt',
+    });
+    return ConfigurationAttempt(
+      id: _requiredString(json, 'id'),
+      revisionId: _requiredInt(json, 'revisionId'),
+      status: ConfigurationAttemptStatus.fromJson(_requiredValue(json, 'status')),
+      failureCategory: _nullableValue(
+        json,
+        'failureCategory',
+        FailureCategory.fromJson,
+      ),
+      message: _requiredString(json, 'message'),
+      startedAt: _requiredString(json, 'startedAt'),
+      finishedAt: _nullableString(json, 'finishedAt'),
+    );
+  }
+
+  final String id;
+  final int revisionId;
+  final ConfigurationAttemptStatus status;
+  final FailureCategory? failureCategory;
+  final String message;
+  final String startedAt;
+  final String? finishedAt;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'id': id,
+    'revisionId': revisionId,
+    'status': status.wireValue,
+    'failureCategory': failureCategory?.wireValue,
+    'message': message,
+    'startedAt': startedAt,
+    'finishedAt': finishedAt,
+  };
+}
+
+class ServiceConfigurationState {
+  const ServiceConfigurationState({
+    required this.serviceId,
+    required this.pending,
+    required this.active,
+    required this.applied,
+    required this.lastKnownGood,
+    required this.restartRequired,
+    required this.rollbackAvailable,
+    required this.failedAttempt,
+  });
+
+  factory ServiceConfigurationState.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'serviceId',
+      'pending',
+      'active',
+      'applied',
+      'lastKnownGood',
+      'restartRequired',
+      'rollbackAvailable',
+      'failedAttempt',
+    });
+    return ServiceConfigurationState(
+      serviceId: ServiceId.fromJson(_requiredValue(json, 'serviceId')),
+      pending: _nullableObject(
+        json,
+        'pending',
+        ConfigurationRevision.fromJson,
+      ),
+      active: _nullableObject(json, 'active', ConfigurationRevision.fromJson),
+      applied: _nullableObject(json, 'applied', ConfigurationRevision.fromJson),
+      lastKnownGood: _nullableObject(
+        json,
+        'lastKnownGood',
+        ConfigurationRevision.fromJson,
+      ),
+      restartRequired: _requiredBool(json, 'restartRequired'),
+      rollbackAvailable: _requiredBool(json, 'rollbackAvailable'),
+      failedAttempt: _nullableObject(
+        json,
+        'failedAttempt',
+        ConfigurationAttempt.fromJson,
+      ),
+    );
+  }
+
+  final ServiceId serviceId;
+  final ConfigurationRevision? pending;
+  final ConfigurationRevision? active;
+  final ConfigurationRevision? applied;
+  final ConfigurationRevision? lastKnownGood;
+  final bool restartRequired;
+  final bool rollbackAvailable;
+  final ConfigurationAttempt? failedAttempt;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'serviceId': serviceId.wireValue,
+    'pending': pending?.toJson(),
+    'active': active?.toJson(),
+    'applied': applied?.toJson(),
+    'lastKnownGood': lastKnownGood?.toJson(),
+    'restartRequired': restartRequired,
+    'rollbackAvailable': rollbackAvailable,
+    'failedAttempt': failedAttempt?.toJson(),
+  };
+}
+
+class GlobalSettings {
+  const GlobalSettings({
+    required this.healthIntervalSeconds,
+    required this.logRetentionDays,
+    required this.lanAddress,
+    required this.supervisorLoginStart,
+  });
+
+  factory GlobalSettings.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'healthIntervalSeconds',
+      'logRetentionDays',
+      'lanAddress',
+      'supervisorLoginStart',
+    });
+    return GlobalSettings(
+      healthIntervalSeconds: _requiredInt(json, 'healthIntervalSeconds'),
+      logRetentionDays: _requiredInt(json, 'logRetentionDays'),
+      lanAddress: _nullableString(json, 'lanAddress'),
+      supervisorLoginStart: _requiredBool(json, 'supervisorLoginStart'),
+    );
+  }
+
+  final int healthIntervalSeconds;
+  final int logRetentionDays;
+  final String? lanAddress;
+  final bool supervisorLoginStart;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'healthIntervalSeconds': healthIntervalSeconds,
+    'logRetentionDays': logRetentionDays,
+    'lanAddress': lanAddress,
+    'supervisorLoginStart': supervisorLoginStart,
+  };
+}
+
+class GlobalSettingsState {
+  const GlobalSettingsState({
+    required this.revision,
+    required this.updatedAt,
+    required this.settings,
+  });
+
+  factory GlobalSettingsState.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'revision',
+      'updatedAt',
+      'settings',
+    });
+    return GlobalSettingsState(
+      revision: _requiredInt(json, 'revision'),
+      updatedAt: _requiredString(json, 'updatedAt'),
+      settings: GlobalSettings.fromJson(_requiredMap(json, 'settings')),
+    );
+  }
+
+  final int revision;
+  final String updatedAt;
+  final GlobalSettings settings;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'revision': revision,
+    'updatedAt': updatedAt,
+    'settings': settings.toJson(),
+  };
+}
+
 class AuditEntry {
   const AuditEntry({
     required this.id,
@@ -1616,6 +1922,15 @@ Map<String, dynamic> _requiredMap(Map<String, dynamic> json, String key) {
     throw FormatException('Missing or invalid object field: ' + key);
   }
   return value;
+}
+
+T? _nullableObject<T>(
+  Map<String, dynamic> json,
+  String key,
+  T Function(Map<String, dynamic>) parse,
+) {
+  final Object? value = _requiredValue(json, key);
+  return value == null ? null : parse(_requiredMap(json, key));
 }
 
 T? _nullableValue<T>(

@@ -446,5 +446,5 @@ fn legacy_ticket_06_database_upgrades_without_losing_desired_state() {
         .expect("query migrations")
         .collect::<rusqlite::Result<Vec<_>>>()
         .expect("collect migrations");
-    assert_eq!(versions, vec![1, 2, 4]);
+    assert_eq!(versions, vec![1, 2, 3, 4]);
 }
