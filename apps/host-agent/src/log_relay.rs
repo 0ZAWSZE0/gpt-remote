@@ -3,6 +3,7 @@ use base64::engine::general_purpose::STANDARD;
 use chrono::{SecondsFormat, Utc};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 use tokio::process::ChildStderr;
 
@@ -10,6 +11,8 @@ use crate::operations_contract::{HostAgentLogChunk, HostAgentLogPage};
 
 const DEFAULT_MAX_BYTES: usize = 1024 * 1024;
 const MAX_LINE_BYTES: usize = 64 * 1024;
+const MAX_COALESCED_BYTES: usize = 16 * 1024;
+const COALESCE_IDLE: Duration = Duration::from_millis(250);
 
 #[derive(Clone)]
 pub struct AppServerLogRelay {
@@ -48,20 +51,39 @@ impl AppServerLogRelay {
         let relay = self.clone();
         tokio::spawn(async move {
             let mut decoder = RelayLineDecoder::new();
+            let mut coalescer = RelayCoalescer::new();
             let mut stderr = stderr;
             let mut buffer = vec![0_u8; 16 * 1024];
+            let mut flush_tick = tokio::time::interval(Duration::from_millis(25));
+            flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
-                match stderr.read(&mut buffer).await {
-                    Ok(0) => break,
-                    Ok(count) => {
-                        for line in decoder.push(&buffer[..count]) {
+                tokio::select! {
+                    read = stderr.read(&mut buffer) => match read {
+                        Ok(0) => break,
+                        Ok(count) => {
+                            for line in decoder.push(&buffer[..count]) {
+                                if let Some(line) = coalescer.push(line) {
+                                    relay.push_line(&generation, line);
+                                }
+                            }
+                        }
+                        Err(_) => break,
+                    },
+                    _ = flush_tick.tick() => {
+                        if coalescer.idle_flush_due(Instant::now())
+                            && let Some(line) = coalescer.take()
+                        {
                             relay.push_line(&generation, line);
                         }
                     }
-                    Err(_) => break,
                 }
             }
-            if let Some(line) = decoder.finish() {
+            if let Some(line) = decoder.finish()
+                && let Some(line) = coalescer.push(line)
+            {
+                relay.push_line(&generation, line);
+            }
+            if let Some(line) = coalescer.take() {
                 relay.push_line(&generation, line);
             }
         });
@@ -148,6 +170,63 @@ struct RelayLineDecoder {
     pending: Vec<u8>,
     truncated: bool,
     discarding: bool,
+}
+
+#[derive(Default)]
+struct RelayCoalescer {
+    bytes: Vec<u8>,
+    truncated: bool,
+    last_push_at: Option<Instant>,
+}
+
+impl RelayCoalescer {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn push(&mut self, line: RelayLine) -> Option<RelayLine> {
+        let would_exceed = !self.bytes.is_empty()
+            && self
+                .bytes
+                .len()
+                .saturating_add(1)
+                .saturating_add(line.bytes.len())
+                > MAX_COALESCED_BYTES;
+        let mut ready = would_exceed.then(|| self.take()).flatten();
+
+        if !self.bytes.is_empty() {
+            self.bytes.push(b'\n');
+        }
+        self.bytes.extend_from_slice(&line.bytes);
+        self.truncated |= line.truncated;
+        self.last_push_at = Some(Instant::now());
+
+        if ready.is_none() && self.bytes.len() >= MAX_COALESCED_BYTES {
+            ready = self.take();
+        }
+        ready
+    }
+
+    fn idle_flush_due(&self, now: Instant) -> bool {
+        self.last_push_at.is_some_and(|last_push| {
+            !self.bytes.is_empty() && now.duration_since(last_push) >= COALESCE_IDLE
+        })
+    }
+
+    fn take(&mut self) -> Option<RelayLine> {
+        if self.bytes.is_empty() && !self.truncated {
+            return None;
+        }
+        let bytes = std::mem::take(&mut self.bytes);
+        let truncated = self.truncated;
+        self.truncated = false;
+        self.last_push_at = None;
+        Some(RelayLine {
+            had_invalid_utf8: std::str::from_utf8(&bytes).is_err(),
+            bytes,
+            truncated,
+        })
+    }
 }
 
 impl RelayLineDecoder {
@@ -248,6 +327,34 @@ mod tests {
                 .decode(page.items[0].bytes_base64.as_bytes())
                 .unwrap(),
             b"stderr final"
+        );
+    }
+
+    #[test]
+    fn coalescer_keeps_folded_sensitive_headers_in_one_relay_chunk() {
+        let mut coalescer = RelayCoalescer::new();
+        assert!(
+            coalescer
+                .push(RelayLine {
+                    bytes: b"Authorization: Bearer secret".to_vec(),
+                    truncated: false,
+                    had_invalid_utf8: false,
+                })
+                .is_none()
+        );
+        assert!(
+            coalescer
+                .push(RelayLine {
+                    bytes: b"  folded-secret".to_vec(),
+                    truncated: false,
+                    had_invalid_utf8: false,
+                })
+                .is_none()
+        );
+        let chunk = coalescer.take().expect("coalesced relay chunk");
+        assert_eq!(
+            chunk.bytes,
+            b"Authorization: Bearer secret\n  folded-secret"
         );
     }
 }

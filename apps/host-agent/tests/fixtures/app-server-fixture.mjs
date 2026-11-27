@@ -10,6 +10,7 @@ const restartStateFile =
 let grandchild = null;
 let initialized = false;
 process.stderr.write("Authorization: Bearer app-server-fixture-secret\n");
+process.stderr.write("  app-server-folded-secret\n");
 process.stderr.write("password=app-server-password-secret\n");
 process.stderr.write(
   Buffer.from([0x69, 0x6e, 0x76, 0x61, 0x6c, 0x69, 0x64, 0x3d, 0xff, 0x0a])

@@ -1,5 +1,7 @@
 #![cfg(windows)]
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use reqwest::StatusCode;
 use serde_json::Value;
 use std::fs;
@@ -255,7 +257,7 @@ async fn app_server_stderr_is_relayed_through_the_authenticated_management_endpo
         let body: Value = response.json().await.expect("relay JSON");
         if body["items"]
             .as_array()
-            .is_some_and(|items| items.len() >= 2)
+            .is_some_and(|items| !items.is_empty())
         {
             page = Some(body);
             break;
@@ -263,15 +265,19 @@ async fn app_server_stderr_is_relayed_through_the_authenticated_management_endpo
         sleep(Duration::from_millis(25)).await;
     }
     let page = page.expect("app-server stderr relay should contain fixture output");
-    let encoded = page["items"]
+    let decoded = page["items"]
         .as_array()
         .unwrap()
         .iter()
         .filter_map(|item| item["bytesBase64"].as_str())
-        .collect::<Vec<_>>()
-        .join("");
-    assert!(page["highWaterSequence"].as_u64().unwrap() >= 2);
-    assert!(!encoded.is_empty());
+        .flat_map(|value| STANDARD.decode(value.as_bytes()).expect("relay base64"))
+        .collect::<Vec<_>>();
+    let decoded = String::from_utf8_lossy(&decoded);
+    assert!(page["highWaterSequence"].as_u64().unwrap() >= 1);
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert!(!decoded.is_empty());
+    assert!(decoded.contains('\n'));
+    assert!(decoded.contains("app-server-folded-secret"));
     assert!(
         page["items"]
             .as_array()
