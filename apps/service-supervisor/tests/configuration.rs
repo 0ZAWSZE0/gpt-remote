@@ -300,3 +300,59 @@ fn configuration_schema_uses_reserved_migration_version_three() {
         .expect("read migrations");
     assert_eq!(versions, vec![1, 3, 4]);
 }
+
+#[test]
+fn reserved_version_three_applies_after_a_ticket_09_version_four_database() {
+    let directory = tempfile::tempdir().expect("state directory");
+    {
+        let store = StateStore::open(directory.path()).expect("open state store");
+        bootstrap(&store, directory.path());
+        assert_eq!(store.allocate_stream_sequence().unwrap(), 1);
+    }
+
+    let database = directory.path().join("supervisor.db");
+    {
+        let connection = rusqlite::Connection::open(&database).expect("open downgrade database");
+        connection
+            .execute_batch(
+                "DROP TABLE configuration_attempt;
+                 DROP TABLE service_configuration_pointer;
+                 DROP TABLE service_configuration_revision;
+                 DROP TABLE app_settings;
+                 DELETE FROM schema_migrations WHERE version = 3;",
+            )
+            .expect("simulate ticket 09 database before ticket 08 migration");
+    }
+
+    let reopened = StateStore::open(directory.path()).expect("upgrade to add version three");
+    bootstrap(&reopened, directory.path());
+    assert_eq!(reopened.current_stream_sequence().unwrap(), 1);
+    assert_eq!(
+        reopened
+            .configuration(ServiceId::Gateway, false)
+            .expect("configuration migrated")
+            .active
+            .unwrap()
+            .gateway
+            .unwrap()
+            .port,
+        8787
+    );
+    drop(reopened);
+
+    let connection = rusqlite::Connection::open(&database).expect("verify migration state");
+    let versions = connection
+        .prepare("SELECT version FROM schema_migrations ORDER BY version")
+        .unwrap()
+        .query_map([], |row| row.get::<_, i64>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(versions, vec![1, 3, 4]);
+    assert_eq!(
+        connection
+            .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        4
+    );
+}
