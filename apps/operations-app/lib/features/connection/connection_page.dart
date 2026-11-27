@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../session/supervisor_configuration_client.dart';
 import '../../session/supervisor_connector.dart';
 import '../../session/recovery_launcher.dart';
 import '../../session/recovery_status_store.dart';
@@ -18,6 +19,7 @@ final class ConnectionPage extends StatefulWidget {
     required this.operationClientFactory,
     required this.recoveryLauncher,
     this.recoveryStatusReader,
+    this.configurationClientFactory = createLoopbackConfigurationClient,
   });
 
   final SupervisorConnector connector;
@@ -25,6 +27,7 @@ final class ConnectionPage extends StatefulWidget {
   final SupervisorOperationClientFactory operationClientFactory;
   final SupervisorRecoveryLauncher recoveryLauncher;
   final SupervisorRecoveryStatusReader? recoveryStatusReader;
+  final SupervisorConfigurationClientFactory configurationClientFactory;
 
   @override
   State<ConnectionPage> createState() => _ConnectionPageState();
@@ -177,6 +180,7 @@ final class _ConnectionPageState extends State<ConnectionPage> {
                 session: connected,
                 observationClientFactory: widget.observationClientFactory,
                 operationClientFactory: widget.operationClientFactory,
+                configurationClientFactory: widget.configurationClientFactory,
               )
             : LayoutBuilder(
                 builder: (context, constraints) {

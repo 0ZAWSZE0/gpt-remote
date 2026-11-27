@@ -18,11 +18,13 @@ void main() {
         testEnvelope(eventType: EventType.snapshot, payload: snapshot.toJson()),
       ]);
       addTearDown(driver.dispose);
+      final configurations = ConfigurationClientDriver();
 
       await tester.pumpWidget(
         OperationsApp(
           connector: connector,
           observationClientFactory: driver.factory,
+          configurationClientFactory: configurations.factory,
         ),
       );
       await tester.pumpAndSettle();
@@ -37,7 +39,7 @@ void main() {
 
       expect(connector.calls, 2);
       expect(find.text('服务树'), findsOneWidget);
-      expect(find.text('Gateway'), findsOneWidget);
+      expect(find.text('Gateway'), findsNWidgets(2));
       expect(find.text('healthy'), findsOneWidget);
       expect(find.text('running'), findsNWidgets(2));
       expect(find.text('managed'), findsOneWidget);

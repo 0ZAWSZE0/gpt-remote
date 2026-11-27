@@ -69,9 +69,41 @@ For fast Windows fixture tests, `GPT_REMOTE_OPERATIONS_START_TIMEOUT_MS` and `GP
 
 Operation records and the active-operation registry remain in memory for the current Supervisor session. Service Events and Audit Entries are durable; the observation and operation envelopes still consume the same persisted sequence counter so a Supervisor restart cannot reuse a cursor. Ticket 10 can extend the same journal with redacted Log Excerpts without introducing a second ordering domain.
 
+## Service Configuration
+
+The only editable startup fields are:
+
+- Gateway: `port` and `dataDirectory`.
+- Host Agent: `displayName` and `codexCliPath`.
+- Codex app-server: no independent fields; it inherits the Host Agent Codex CLI path.
+- Global hot settings: `healthIntervalSeconds`, `logRetentionDays`, `lanAddress`, and `supervisorLoginStart`.
+
+Requests reject unknown fields, arbitrary arguments, environment maps, command snippets, relative paths, and unsupported service IDs. The Codex CLI path must be an existing absolute file. Gateway data directories must be absolute, non-root directories without `.` or `..` components. LAN addresses are accepted only when they are explicit RFC1918 IPv4 literals.
+
+```text
+GET /v1/services/{gateway|host-agent}/configuration
+PUT /v1/services/{gateway|host-agent}/configuration
+GET /v1/settings
+PUT /v1/settings
+POST /v1/services/{gateway|host-agent}/operations  # action = rollback
+```
+
+Configuration revisions are immutable. Saving a complete revision updates only `pending`. The pointers have distinct meanings:
+
+- `pending`: validated configuration awaiting a restart.
+- `active`: the revision handed to the latest process generation, including a failed health candidate.
+- `applied`: the last revision that completed a healthy restart.
+- `lastKnownGood`: the revision selected by explicit rollback. Initially it equals `applied`.
+
+`restartRequired` is computed as true only when Pending differs from Active and the service has a live process. A successful Start or Restart that carries Pending atomically records the attempt, promotes Applied and Last Known Good, and clears Pending. A failed health attempt leaves Active and Pending on the candidate, preserves Applied and Last Known Good, and exposes a failed-attempt banner with `gateway_invalid_response`, `host_agent_unreachable`, or the applicable category.
+
+Rollback never happens automatically. The Owner confirms `rollback`, the Supervisor selects Last Known Good as Pending, stops the failed generation gracefully, starts the complete LKG revision, and promotes it only after health succeeds. The operation emits a high-severity Audit Entry.
+
+Supervisor schema migration `3` owns these revision/pointer/attempt tables and the separate hot `app_settings` row. Migration number `2` remains reserved; ticket 09 owns migration `4`. The migration runner applies any missing numbered entry rather than assuming contiguous versions.
+
 ## Desired State, Recovery, and Unmanaged Instances
 
-The Supervisor owns `%LOCALAPPDATA%\GPT Remote Operations\data\supervisor.db`. It opens and migrates this SQLite database before publishing the session descriptor. The database is separate from Gateway data and persists Desired State, recovery-attempt timestamps, the recovery-exhausted marker, stable-health evidence, the global stream sequence, durable Service Events, and durable Audit Entries.
+The Supervisor owns `%LOCALAPPDATA%\GPT Remote Operations\data\supervisor.db`. It opens and migrates this SQLite database before publishing the session descriptor. The database is separate from Gateway data and persists Desired State, recovery-attempt timestamps, the recovery-exhausted marker, stable-health evidence, immutable Service Configuration revisions and pointers, configuration attempts, hot global settings, the global stream sequence, durable Service Events, and durable Audit Entries.
 
 `GPT_REMOTE_OPERATIONS_DATA_DIR` overrides the database directory. When `GPT_REMOTE_OPERATIONS_RUNTIME_DIR` is set without a data-directory override, the isolated `<runtime-dir>\data` directory is used for tests.
 

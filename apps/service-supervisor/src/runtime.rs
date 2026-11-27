@@ -3,10 +3,11 @@ use crate::definition::ServiceDefinition;
 use crate::health::{probe_gateway, probe_host_agent, probe_unmanaged_gateway};
 use crate::observation::ObservationStore;
 use crate::operations_contract::{
-    AuditOutcome, DesiredState, FailureCategory, GatewayConnectivity, HealthProbeResult,
-    HealthState, InstanceKind, LifecycleState, OperationAction, OperationStatus, ServiceId,
+    AuditOutcome, AuditSeverity, DesiredState, FailureCategory, GatewayConnectivity,
+    GlobalSettings, GlobalSettingsState, HealthProbeResult, HealthState, InstanceKind,
+    LifecycleState, OperationAction, OperationStatus, ServiceConfigurationState, ServiceId,
 };
-use crate::persistence::{RetentionLimits, StateStore};
+use crate::persistence::{RetentionLimits, ServiceConfiguration, StateStore};
 use crate::process::ManagedInstance;
 use crate::recovery::{RecoveryDecision, RecoveryPolicy};
 use reqwest::Client;
@@ -22,6 +23,12 @@ use tracing::error;
 const OPERATION_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const PROCESS_MONITOR_INTERVAL: Duration = Duration::from_millis(50);
 const RETENTION_SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LaunchSelection {
+    Active,
+    PendingOrActive,
+}
 
 pub struct RuntimeTasks {
     handles: Vec<JoinHandle<()>>,
@@ -119,6 +126,45 @@ impl RootServiceRuntime {
         self.inner.definition.service_id
     }
 
+    pub fn configuration_state(
+        &self,
+        service_id: ServiceId,
+        service_running: bool,
+    ) -> anyhow::Result<ServiceConfigurationState> {
+        anyhow::ensure!(
+            service_id == self.service_id(),
+            "runtime does not own the requested service"
+        );
+        self.inner
+            .state_store
+            .configuration(service_id, service_running)
+    }
+
+    pub fn save_pending_configuration(
+        &self,
+        configuration: ServiceConfiguration,
+        service_running: bool,
+    ) -> anyhow::Result<ServiceConfigurationState> {
+        anyhow::ensure!(
+            configuration.service_id() == self.service_id(),
+            "runtime does not own the requested service"
+        );
+        self.inner
+            .state_store
+            .save_pending_configuration(configuration, service_running)
+    }
+
+    pub fn global_settings(&self) -> anyhow::Result<GlobalSettingsState> {
+        self.inner.state_store.global_settings()
+    }
+
+    pub fn save_global_settings(
+        &self,
+        settings: GlobalSettings,
+    ) -> anyhow::Result<GlobalSettingsState> {
+        self.inner.state_store.save_global_settings(settings)
+    }
+
     pub fn try_operation_gate(&self) -> Result<OwnedMutexGuard<()>, OperationRejection> {
         self.inner
             .operation_gate
@@ -156,7 +202,8 @@ impl RootServiceRuntime {
             return Ok(());
         }
         let gate = self.inner.operation_gate.clone().lock_owned().await;
-        self.start_and_wait(None, gate).await
+        self.start_and_wait(None, gate, LaunchSelection::Active)
+            .await
     }
     pub fn validate_action(&self, action: OperationAction) -> Result<(), OperationRejection> {
         let service_id = self.inner.definition.service_id;
@@ -175,6 +222,25 @@ impl RootServiceRuntime {
                 remediation: "Submit the stack operation through its dedicated route.",
             });
         }
+        if action == OperationAction::Rollback {
+            let configuration = self
+                .inner
+                .state_store
+                .configuration(service_id, true)
+                .map_err(|_| OperationRejection {
+                    code: "rollback_unavailable",
+                    message: "The service has no readable configuration history.".to_string(),
+                    remediation: "Refresh the Service Tree and retry after the Supervisor recovers.",
+                })?;
+            if !configuration.rollback_available {
+                return Err(OperationRejection {
+                    code: "rollback_unavailable",
+                    message: "No failed active configuration differs from Last Known Good."
+                        .to_string(),
+                    remediation: "Save a configuration, apply it, and retry rollback only after a failed health attempt.",
+                });
+            }
+        }
         if observation.instance_kind == Some(InstanceKind::Unmanaged) {
             return Err(OperationRejection {
                 code: "unmanaged_instance_present",
@@ -186,7 +252,10 @@ impl RootServiceRuntime {
         if observation.lifecycle_state == LifecycleState::StopTimedOut
             && matches!(
                 action,
-                OperationAction::Start | OperationAction::Restart | OperationAction::Stop
+                OperationAction::Start
+                    | OperationAction::Restart
+                    | OperationAction::Stop
+                    | OperationAction::Rollback
             )
         {
             return Err(OperationRejection {
@@ -241,6 +310,7 @@ impl RootServiceRuntime {
             OperationAction::Stop => self.run_stop(operation_id, gate).await,
             OperationAction::Restart => self.run_restart(operation_id, gate).await,
             OperationAction::ForceStop => self.run_force_stop(operation_id, gate).await,
+            OperationAction::Rollback => self.run_rollback(operation_id, gate).await,
             OperationAction::Inspect | OperationAction::StartAll | OperationAction::StopAll => {
                 anyhow::bail!("unsupported root Service Operation action")
             }
@@ -248,7 +318,8 @@ impl RootServiceRuntime {
     }
 
     async fn run_start(&self, operation_id: &str, gate: OwnedMutexGuard<()>) -> anyhow::Result<()> {
-        self.start_and_wait(Some(operation_id), gate).await
+        self.start_and_wait(Some(operation_id), gate, LaunchSelection::PendingOrActive)
+            .await
     }
 
     async fn run_stop(&self, operation_id: &str, gate: OwnedMutexGuard<()>) -> anyhow::Result<()> {
@@ -283,7 +354,85 @@ impl RootServiceRuntime {
             0.65,
             "The Managed Service stopped gracefully; waiting for the replacement instance to become healthy.",
         );
-        self.start_and_wait(Some(operation_id), gate).await
+        self.start_and_wait(Some(operation_id), gate, LaunchSelection::PendingOrActive)
+            .await
+    }
+
+    async fn run_rollback(
+        &self,
+        operation_id: &str,
+        gate: OwnedMutexGuard<()>,
+    ) -> anyhow::Result<()> {
+        let operation = self
+            .inner
+            .observations
+            .operation(operation_id)
+            .ok_or_else(|| anyhow::anyhow!("operation disappeared"))?;
+        let (stopped, gate) = self
+            .graceful_stop(operation_id, DesiredState::Running, gate)
+            .await?;
+        if !stopped {
+            self.inner.observations.record_operation_audit(
+                &operation,
+                AuditOutcome::Failed,
+                "Rollback did not start because the failed generation did not stop gracefully.",
+                AuditSeverity::High,
+            );
+            return Ok(());
+        }
+        if let Err(error) = self
+            .inner
+            .state_store
+            .set_pending_to_last_known_good(self.inner.definition.service_id)
+        {
+            self.inner.observations.update_operation(
+                operation_id,
+                OperationStatus::Failed,
+                1.0,
+                format!("Rollback is unavailable: {error:#}"),
+            );
+            self.inner.observations.record_operation_audit(
+                &operation,
+                AuditOutcome::Failed,
+                format!("Rollback could not select Last Known Good Configuration: {error:#}"),
+                AuditSeverity::High,
+            );
+            return Ok(());
+        }
+        self.inner.observations.update_operation(
+            operation_id,
+            OperationStatus::Running,
+            0.55,
+            "Last Known Good Configuration selected; waiting for a healthy replacement generation.",
+        );
+        let result = self
+            .start_and_wait(Some(operation_id), gate, LaunchSelection::PendingOrActive)
+            .await;
+        let final_operation = self.inner.observations.operation(operation_id);
+        let outcome = if result.is_ok()
+            && final_operation
+                .as_ref()
+                .is_some_and(|operation| operation.status == OperationStatus::Succeeded)
+        {
+            AuditOutcome::Succeeded
+        } else {
+            AuditOutcome::Failed
+        };
+        let message = match outcome {
+            AuditOutcome::Succeeded => {
+                "Owner confirmed rollback; Last Known Good Configuration reached healthy state."
+            }
+            AuditOutcome::Failed => {
+                "Owner confirmed rollback; the Last Known Good Configuration attempt did not succeed."
+            }
+        };
+        self.inner.observations.record_operation_audit(
+            &operation,
+            outcome,
+            message,
+            AuditSeverity::High,
+        );
+        result
     }
 
     async fn run_force_stop(
@@ -400,6 +549,7 @@ impl RootServiceRuntime {
         &self,
         operation_id: Option<&str>,
         gate: OwnedMutexGuard<()>,
+        selection: LaunchSelection,
     ) -> anyhow::Result<()> {
         if self.detect_unmanaged().await {
             drop(gate);
@@ -408,32 +558,85 @@ impl RootServiceRuntime {
             }
             return Ok(());
         }
-        let generation = self.spawn_instance(operation_id).await?;
+
+        let service_id = self.inner.definition.service_id;
+        let configuration_state = self.inner.state_store.configuration(service_id, false)?;
+        let candidate = match selection {
+            LaunchSelection::Active => configuration_state.active.clone(),
+            LaunchSelection::PendingOrActive => configuration_state
+                .pending
+                .clone()
+                .or_else(|| configuration_state.active.clone()),
+        }
+        .ok_or_else(|| anyhow::anyhow!("no active or pending configuration is available"))?;
+        let applied_revision_id = configuration_state
+            .applied
+            .as_ref()
+            .map(|revision| revision.revision_id);
+        let attempt_id = if configuration_state.pending.is_some()
+            || applied_revision_id != Some(candidate.revision_id)
+        {
+            let attempt_id = format!("configuration-attempt-{}", uuid::Uuid::new_v4());
+            self.inner.state_store.begin_configuration_attempt(
+                service_id,
+                &attempt_id,
+                candidate.revision_id,
+            )?;
+            Some(attempt_id)
+        } else {
+            None
+        };
+        let configuration = configuration_from_revision(&candidate)?;
+
+        let generation = match self
+            .spawn_instance(operation_id, &candidate, &configuration)
+            .await
+        {
+            Ok(generation) => generation,
+            Err(error) => {
+                if let Some(attempt_id) = attempt_id.as_deref() {
+                    let message = format!("service process failed to start: {error:#}");
+                    let _ = self.inner.state_store.mark_configuration_attempt_failed(
+                        attempt_id,
+                        Some(failure_category(service_id)),
+                        &message,
+                        true,
+                    );
+                }
+                return Err(error);
+            }
+        };
         if let Some(operation_id) = operation_id {
             self.inner.observations.update_operation(
                 operation_id,
                 OperationStatus::Running,
                 0.35,
-                "The process started; waiting for three successful health probes.",
+                "The process started with a complete configuration revision; waiting for three successful health probes.",
             );
         }
 
         let deadline = std::time::Instant::now() + self.inner.start_timeout;
         loop {
-            if self
-                .inner
-                .observations
-                .is_healthy(self.inner.definition.service_id, generation)
-            {
+            if self.inner.observations.is_healthy(service_id, generation) {
+                if let Some(attempt_id) = attempt_id.as_deref() {
+                    self.inner
+                        .state_store
+                        .mark_configuration_attempt_succeeded(attempt_id)?;
+                }
                 self.inner
                     .observations
-                    .mark_start_succeeded(self.inner.definition.service_id, generation);
+                    .mark_start_succeeded(service_id, generation);
                 if let Some(operation_id) = operation_id {
+                    let message = if attempt_id.is_some() {
+                        "Restart succeeded; Pending Configuration is now Applied and Last Known Good."
+                    } else {
+                        "Start succeeded after reaching healthy state."
+                    };
                     self.inner.observations.update_operation(
                         operation_id,
                         OperationStatus::Succeeded,
                         1.0,
-                        "Start succeeded after reaching healthy state.",
+                        message,
                     );
                 }
                 drop(gate);
@@ -442,20 +645,49 @@ impl RootServiceRuntime {
             match self
                 .inner
                 .observations
-                .lifecycle_state(self.inner.definition.service_id, generation)
+                .lifecycle_state(service_id, generation)
             {
                 Some(
                     LifecycleState::Stopped | LifecycleState::Failed | LifecycleState::Unknown,
                 ) => {
-                    anyhow::bail!("the process exited before reaching healthy state");
+                    let message = "the process exited before reaching healthy state";
+                    if let Some(attempt_id) = attempt_id.as_deref() {
+                        let category = self
+                            .inner
+                            .observations
+                            .service(service_id)
+                            .and_then(|observation| observation.failure_category)
+                            .unwrap_or_else(|| failure_category(service_id));
+                        let _ = self.inner.state_store.mark_configuration_attempt_failed(
+                            attempt_id,
+                            Some(category),
+                            message,
+                            false,
+                        );
+                    }
+                    anyhow::bail!(message);
                 }
                 _ if std::time::Instant::now() >= deadline => {
+                    if let Some(attempt_id) = attempt_id.as_deref() {
+                        let category = self
+                            .inner
+                            .observations
+                            .service(service_id)
+                            .and_then(|observation| observation.failure_category)
+                            .unwrap_or_else(|| failure_category(service_id));
+                        let _ = self.inner.state_store.mark_configuration_attempt_failed(
+                            attempt_id,
+                            Some(category),
+                            "the service did not become healthy within the health window",
+                            false,
+                        );
+                    }
                     if let Some(operation_id) = operation_id {
                         self.inner.observations.update_operation(
                             operation_id,
                             OperationStatus::Failed,
                             1.0,
-                            "The service did not become healthy within the health window; the process was left running for inspection.",
+                            "The service did not become healthy within the health window; the failed configuration remains active for inspection and explicit rollback.",
                         );
                     }
                     drop(gate);
@@ -466,7 +698,24 @@ impl RootServiceRuntime {
         }
     }
 
-    async fn spawn_instance(&self, operation_id: Option<&str>) -> anyhow::Result<u64> {
+    async fn spawn_instance(
+        &self,
+        operation_id: Option<&str>,
+        revision: &crate::operations_contract::ConfigurationRevision,
+        configuration: &ServiceConfiguration,
+    ) -> anyhow::Result<u64> {
+        let active_gateway_port = if self.inner.definition.service_id == ServiceId::HostAgent {
+            self.inner
+                .state_store
+                .active_configuration(ServiceId::Gateway)?
+                .and_then(|revision| revision.gateway.map(|gateway| gateway.port))
+        } else {
+            None
+        };
+        let effective_definition = self
+            .inner
+            .definition
+            .apply_configuration(configuration, active_gateway_port)?;
         let mut process = self.inner.process.lock().await;
         if process.instance.is_some() {
             anyhow::bail!("the service already has a Managed Instance");
@@ -476,10 +725,13 @@ impl RootServiceRuntime {
             .inner
             .observations
             .begin_start(self.inner.definition.service_id);
-        let instance = match ManagedInstance::spawn(&self.inner.definition) {
+        let instance = match ManagedInstance::spawn(&effective_definition) {
             Ok(instance) => instance,
             Err(error) => {
-                let message = format!("service process failed to start: {error:#}");
+                let message = format!(
+                    "service process revision {} failed to start: {error:#}",
+                    revision.revision_id
+                );
                 self.inner.observations.mark_spawn_failed(
                     self.inner.definition.service_id,
                     generation,
@@ -501,11 +753,15 @@ impl RootServiceRuntime {
                 operation_id,
                 OperationStatus::Running,
                 0.2,
-                format!("process {} started as a Managed Instance.", identity.pid),
+                format!(
+                    "process {} started from configuration revision {}.",
+                    identity.pid, revision.revision_id
+                ),
             );
         }
 
-        let (health_task, stale_task) = self.spawn_health_tasks(generation, &identity.instance_id);
+        let (health_task, stale_task) =
+            self.spawn_health_tasks(&effective_definition, generation, &identity.instance_id);
         process.instance = Some(instance);
         process.generation = generation;
         process.health_task = Some(health_task);
@@ -515,10 +771,11 @@ impl RootServiceRuntime {
 
     fn spawn_health_tasks(
         &self,
+        definition: &ServiceDefinition,
         generation: u64,
         expected_instance_id: &str,
     ) -> (JoinHandle<()>, JoinHandle<()>) {
-        let health = self.inner.definition.health.clone();
+        let health = definition.health.clone();
         let client = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -528,7 +785,7 @@ impl RootServiceRuntime {
         let health_store = self.inner.observations.clone();
         let state_store = self.inner.state_store.clone();
         let service_id = self.inner.definition.service_id;
-        let management = self.inner.definition.management.clone();
+        let management = definition.management.clone();
         let healthy_reset = self.inner.healthy_reset;
         let expected_instance_id = expected_instance_id.to_string();
         let health_task = tokio::spawn(async move {
@@ -603,7 +860,7 @@ impl RootServiceRuntime {
             }
         });
 
-        let stale_after = self.inner.definition.health.stale_after;
+        let stale_after = definition.health.stale_after;
         let stale_interval = stale_interval(stale_after);
         let stale_store = self.inner.observations.clone();
         let stale_service_id = self.inner.definition.service_id;
@@ -867,7 +1124,10 @@ impl RootServiceRuntime {
                         .inner
                         .state_store
                         .record_recovery_attempt(service_id, now_ms());
-                    if let Err(error) = runtime.start_and_wait(None, gate).await {
+                    if let Err(error) = runtime
+                        .start_and_wait(None, gate, LaunchSelection::Active)
+                        .await
+                    {
                         error!(%error, ?service_id, "automatic recovery attempt failed");
                         runtime.schedule_recovery();
                     }
@@ -975,6 +1235,16 @@ fn service_label(service_id: ServiceId) -> &'static str {
         ServiceId::Gateway => "Gateway",
         ServiceId::HostAgent => "Host Agent",
         ServiceId::CodexAppServer => "Codex app-server",
+    }
+}
+
+fn configuration_from_revision(
+    revision: &crate::operations_contract::ConfigurationRevision,
+) -> anyhow::Result<ServiceConfiguration> {
+    match (&revision.gateway, &revision.host_agent) {
+        (Some(gateway), None) => Ok(ServiceConfiguration::Gateway(gateway.clone())),
+        (None, Some(host_agent)) => Ok(ServiceConfiguration::HostAgent(host_agent.clone())),
+        _ => anyhow::bail!("configuration revision must contain exactly one service shape"),
     }
 }
 

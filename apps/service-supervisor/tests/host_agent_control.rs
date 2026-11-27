@@ -161,6 +161,7 @@ fn service<'a>(snapshot: &'a Value, id: &str) -> &'a Value {
 }
 
 async fn wait_ready(client: &reqwest::Client, port: u16, token: &str) -> Value {
+    let mut stable_ready_polls = 0;
     for _ in 0..240 {
         let snapshot = get_services(client, port, token).await;
         let host = service(&snapshot, "host-agent");
@@ -169,11 +170,16 @@ async fn wait_ready(client: &reqwest::Client, port: u16, token: &str) -> Value {
             && host["gatewayConnectivity"] == "connected"
             && app["healthState"] == "healthy"
         {
-            // Startup reconciliation publishes healthy evidence just before it
-            // releases the Host Agent operation gate. Let that boot task settle
-            // so the first explicit operation is not mistaken for a conflict.
-            sleep(Duration::from_millis(250)).await;
-            return snapshot;
+            stable_ready_polls += 1;
+            if stable_ready_polls >= 4 {
+                // Startup reconciliation publishes healthy evidence just before it
+                // releases the Host Agent operation gate. Let that boot task settle
+                // so the first explicit operation is not mistaken for a conflict.
+                sleep(Duration::from_millis(250)).await;
+                return snapshot;
+            }
+        } else {
+            stable_ready_polls = 0;
         }
         sleep(Duration::from_millis(25)).await;
     }

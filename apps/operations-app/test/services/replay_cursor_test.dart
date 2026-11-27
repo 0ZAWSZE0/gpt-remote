@@ -19,6 +19,7 @@ void main() {
       session: testConnectedSession(),
       clientFactory: driver.factory,
       operationClientFactory: _operationDriver().factory,
+      configurationClientFactory: ConfigurationClientDriver().factory,
     );
     addTearDown(controller.dispose);
 
@@ -44,6 +45,7 @@ void main() {
       session: testConnectedSession(),
       clientFactory: driver.factory,
       operationClientFactory: _operationDriver().factory,
+      configurationClientFactory: ConfigurationClientDriver().factory,
     );
     addTearDown(controller.dispose);
 
