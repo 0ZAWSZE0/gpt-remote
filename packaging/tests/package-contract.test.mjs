@@ -66,6 +66,18 @@ test("installer staging does not contain firewall mutation or admin paths", () =
   assert.doesNotMatch(innoScript, /Program Files/i);
 });
 
+test("installer staging excludes local Gateway runtime data and environment files", () => {
+  const script = read("scripts/package-windows.ps1");
+  assert.match(script, /gatewayRuntimeData/);
+  assert.match(
+    script,
+    /Remove-Item -LiteralPath \$gatewayRuntimeData -Recurse -Force/
+  );
+  assert.match(script, /forbiddenPayloadPaths/);
+  assert.match(script, /gateway\\data/);
+  assert.match(script, /gateway\\\.env/);
+});
+
 test("Operations App owns a fixed AUMID and one process instance", () => {
   const source = read("apps/operations-app/windows/runner/main.cpp");
   assert.match(source, /GPTRemote\.Operations/);

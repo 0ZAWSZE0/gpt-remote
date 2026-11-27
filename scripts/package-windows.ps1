@@ -232,6 +232,20 @@ foreach ($required in @($gatewayEntrypoint, $betterSqlitePrebuild, $argon2Prebui
   }
 }
 Copy-Tree -Source $deployRoot -Destination (Join-Path $payloadRoot 'gateway')
+$gatewayRuntimeData = Join-Path $payloadRoot 'gateway\data'
+if (Test-Path -LiteralPath $gatewayRuntimeData) {
+  Remove-Item -LiteralPath $gatewayRuntimeData -Recurse -Force
+}
+$forbiddenPayloadPaths = @(
+  (Join-Path $payloadRoot 'gateway\data'),
+  (Join-Path $payloadRoot 'gateway\.env'),
+  (Join-Path $payloadRoot 'gateway\.env.local')
+)
+foreach ($forbiddenPath in $forbiddenPayloadPaths) {
+  if (Test-Path -LiteralPath $forbiddenPath) {
+    throw "Refusing to package local runtime data: $forbiddenPath"
+  }
+}
 
 Copy-Item -LiteralPath $recoveryBinary -Destination (Join-Path $payloadRoot 'gpt-remote-operations-recovery.exe') -Force
 $recoveryDestination = Join-Path $stageRoot 'gpt-remote-operations-recovery.exe'
