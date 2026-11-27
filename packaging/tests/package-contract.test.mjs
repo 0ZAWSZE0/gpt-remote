@@ -94,6 +94,8 @@ test("fresh-install smoke exercises the packaged suite without host toolchains",
   assert.match(smoke, /registered-uri-shell-execute/);
   assert.match(smoke, /operations-app\.png/);
   assert.match(smoke, /cleanup\.json/);
+  assert.match(smoke, /Join-Path \$systemRoot 'System32\\schtasks\.exe'/);
+  assert.doesNotMatch(smoke, /System32schtasks\.exe/);
 });
 
 test("the fixed recovery URI cannot expose privileged helper verbs", () => {

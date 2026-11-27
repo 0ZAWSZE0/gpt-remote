@@ -564,7 +564,7 @@ try {
   }
   foreach ($taskPath in $taskNames) {
     if (Get-TaskXml -TaskPath $taskPath) {
-      try { & (Join-Path $systemRoot 'System32schtasks.exe') '/Delete' '/TN' $taskPath '/F' 2>$null | Out-Null } catch { Write-Warning "Could not remove task ${taskPath}: $($_.Exception.Message)" }
+      try { & (Join-Path $systemRoot 'System32\schtasks.exe') '/Delete' '/TN' $taskPath '/F' 2>$null | Out-Null } catch { Write-Warning "Could not remove task ${taskPath}: $($_.Exception.Message)" }
     }
   }
   foreach ($shortcut in $shortcutPaths) {
