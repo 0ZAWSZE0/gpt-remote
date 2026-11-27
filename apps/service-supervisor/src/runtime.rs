@@ -6,7 +6,7 @@ use crate::operations_contract::{
     AuditOutcome, DesiredState, FailureCategory, GatewayConnectivity, HealthProbeResult,
     HealthState, InstanceKind, LifecycleState, OperationAction, OperationStatus, ServiceId,
 };
-use crate::persistence::StateStore;
+use crate::persistence::{RetentionLimits, StateStore};
 use crate::process::ManagedInstance;
 use crate::recovery::{RecoveryDecision, RecoveryPolicy};
 use reqwest::Client;
@@ -21,6 +21,7 @@ use tracing::error;
 
 const OPERATION_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const PROCESS_MONITOR_INTERVAL: Duration = Duration::from_millis(50);
+const RETENTION_SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 pub struct RuntimeTasks {
     handles: Vec<JoinHandle<()>>,
@@ -901,6 +902,19 @@ impl RuntimeTasks {
         gateway: RootServiceRuntime,
         host_agent: RootServiceRuntime,
     ) -> Self {
+        let retention_store = state_store.clone();
+        let retention = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(RETENTION_SWEEP_INTERVAL);
+            loop {
+                interval.tick().await;
+                if let Err(error) =
+                    retention_store.prune_journal_at(now_ms(), RetentionLimits::production())
+                {
+                    error!(%error, "operations journal retention sweep failed");
+                }
+            }
+        });
+
         let boot = tokio::spawn(async move {
             if let Err(error) = gateway.reconcile().await {
                 error!(%error, "Gateway startup reconciliation failed");
@@ -924,7 +938,7 @@ impl RuntimeTasks {
             }
         });
         Self {
-            handles: vec![boot],
+            handles: vec![boot, retention],
         }
     }
 }

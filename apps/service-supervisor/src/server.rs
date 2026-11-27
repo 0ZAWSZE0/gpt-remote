@@ -107,14 +107,14 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
         None => free_loopback_port()?,
     };
     let host_management_token = generate_session_token();
-    let observations = ObservationStore::with_state(
+    let observations = ObservationStore::try_with_state(
         vec![
             ServiceDefinition::gateway(&config),
             ServiceDefinition::host_agent(&config, host_management_port, &host_management_token),
             ServiceDefinition::observed_app_server(),
         ],
         state_store.clone(),
-    );
+    )?;
     let runtime = ServiceRuntimeCoordinator::start(
         &config,
         observations.clone(),
