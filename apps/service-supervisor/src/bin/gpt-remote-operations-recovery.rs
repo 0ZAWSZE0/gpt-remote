@@ -642,8 +642,17 @@ fn activate_upgrade_command(request_path: &Path) -> Result<()> {
             None
         };
         if let Some(state) = &upgrade_state {
-            verify_desired_states_preserved(Path::new(&state.backup_path), &request.data_root)
-                .map_err(HelperError::package)?;
+            if let Err(error) =
+                verify_desired_states_preserved(Path::new(&state.backup_path), &request.data_root)
+            {
+                return recovered_failure(
+                    &request,
+                    state,
+                    action,
+                    "startup_failed",
+                    &format!("Desired State verification failed: {error:#}"),
+                );
+            }
             update_upgrade_phase(&request, state, "activated").map_err(HelperError::package)?;
         }
         let message = if upgrade_state.is_some() {
@@ -755,23 +764,39 @@ fn migrate_gateway_data_command(request_path: &Path) -> Result<()> {
 fn delete_operations_data_command(request_path: &Path) -> Result<()> {
     let request = read_request::<DeleteDataCommandRequest>(request_path)?;
     let action = "delete_operations_data";
-    let result = match delete_operations_data(
-        &request.data_root,
-        &request.install_root,
-        request.confirmed,
-    ) {
-        Ok(()) => Ok(command_success(
-            action,
-            "succeeded",
-            "operations_data_deleted",
-            "The explicitly confirmed GPT Remote Operations data root was deleted.",
-            None,
-            None,
-            None,
-            None,
-            "",
+    let result = match data_root() {
+        Ok(fixed_data_root)
+            if paths_equal(&request.data_root.to_string_lossy(), &fixed_data_root) =>
+        {
+            match delete_operations_data(
+                &request.data_root,
+                &request.install_root,
+                request.confirmed,
+            ) {
+                Ok(()) => Ok(command_success(
+                    action,
+                    "succeeded",
+                    "operations_data_deleted",
+                    "The explicitly confirmed GPT Remote Operations data root was deleted.",
+                    None,
+                    None,
+                    None,
+                    None,
+                    "",
+                )),
+                Err(error) => Err(HelperError::package(error)),
+            }
+        }
+        Ok(_) => Err(HelperError::new(
+            "operations_data_target_invalid",
+            "The explicit deletion target is not the fixed per-user Operations data root.",
+            "No files were deleted. Use the uninstaller data-choice option without editing its request.",
         )),
-        Err(error) => Err(HelperError::package(error)),
+        Err(error) => Err(HelperError::new(
+            "operations_data_target_invalid",
+            format!("The fixed per-user Operations data root could not be resolved: {error:#}"),
+            "No files were deleted. Repair LOCALAPPDATA and retry the uninstaller.",
+        )),
     };
     write_result(&request.result_path, action, result, None, None, None)
 }
@@ -1237,7 +1262,13 @@ fn shutdown_supervisor_at(
         );
     }
     if !status.ok {
-        return Ok(("not_running", Some(status.instance_id)));
+        if descriptor.is_none() {
+            return Ok(("not_running", Some(status.instance_id)));
+        }
+        bail!(
+            "Supervisor control reported {} for a live protected session. No Force Stop was attempted.",
+            status.code
+        );
     }
     let process_id = descriptor.as_ref().map(|value| value.pid);
     block_on(async {

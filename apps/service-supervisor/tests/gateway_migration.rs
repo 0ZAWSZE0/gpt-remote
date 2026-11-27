@@ -81,9 +81,14 @@ fn wal_backup_preserves_committed_rows_and_leaves_source_unchanged() {
     let fixture = WalFixture::new();
     let primary_before = hash(&fixture.source.join("gpt-remote.db"));
     let wal_before = hash(&fixture.source.join("gpt-remote.db-wal"));
+    fs::remove_dir_all(&fixture.data_root).expect("remove empty data root");
 
     let report = migrate_legacy_gateway_data(&fixture.request()).expect("migration should succeed");
 
+    assert!(
+        fixture.data_root.is_dir(),
+        "migration must create the data root"
+    );
     let destination = fixture.data_root.join("gateway-data/gpt-remote.db");
     let migrated = Connection::open(destination).expect("open migrated database");
     let wal_only: String = migrated
@@ -188,6 +193,7 @@ fn read_only_validation_accepts_wal_source_without_creating_destination() {
     let fixture = WalFixture::new();
     let primary_before = hash(&fixture.source.join("gpt-remote.db"));
     let wal_before = hash(&fixture.source.join("gpt-remote.db-wal"));
+    fs::remove_dir_all(&fixture.data_root).expect("remove empty data root");
 
     let validation =
         service_supervisor::gateway_migration::validate_legacy_gateway_data(&fixture.request())
@@ -195,8 +201,73 @@ fn read_only_validation_accepts_wal_source_without_creating_destination() {
 
     assert_eq!(validation.migration_count, 1);
     assert!(validation.wal_present);
+    assert!(!fixture.data_root.exists());
     assert!(!fixture.data_root.join("gateway-data").exists());
     assert_eq!(hash(&fixture.source.join("gpt-remote.db")), primary_before);
     assert_eq!(hash(&fixture.source.join("gpt-remote.db-wal")), wal_before);
     drop(fixture.writer);
+}
+
+#[test]
+fn repeated_migration_is_idempotent_and_preserves_both_sides() {
+    let fixture = WalFixture::new();
+    let first = migrate_legacy_gateway_data(&fixture.request()).expect("first migration");
+    assert!(!first.already_migrated);
+    let source_primary = hash(&fixture.source.join("gpt-remote.db"));
+    let source_wal = hash(&fixture.source.join("gpt-remote.db-wal"));
+    let destination = fixture.data_root.join("gateway-data/gpt-remote.db");
+    let destination_before = hash(&destination);
+
+    let second = migrate_legacy_gateway_data(&fixture.request()).expect("idempotent retry");
+
+    assert!(second.already_migrated);
+    assert_eq!(hash(&destination), destination_before);
+    assert_eq!(hash(&fixture.source.join("gpt-remote.db")), source_primary);
+    assert_eq!(hash(&fixture.source.join("gpt-remote.db-wal")), source_wal);
+    drop(fixture.writer);
+}
+
+#[test]
+fn embedded_receipt_recovers_a_missing_root_receipt_without_overwriting_data() {
+    let fixture = WalFixture::new();
+    migrate_legacy_gateway_data(&fixture.request()).expect("first migration");
+    let root_receipt = fixture.data_root.join("migration-receipt.json");
+    fs::remove_file(&root_receipt).expect("remove root receipt");
+    let destination = fixture.data_root.join("gateway-data/gpt-remote.db");
+    let destination_before = hash(&destination);
+
+    let retry = migrate_legacy_gateway_data(&fixture.request()).expect("receipt recovery");
+
+    assert!(retry.already_migrated);
+    assert!(root_receipt.is_file());
+    assert_eq!(hash(&destination), destination_before);
+    drop(fixture.writer);
+}
+
+#[test]
+fn corrupt_source_is_rejected_without_creating_destination() {
+    let fixture = WalFixture::new();
+    let request = fixture.request();
+    drop(fixture.writer);
+    let wal = fixture.source.join("gpt-remote.db-wal");
+    if wal.exists() {
+        fs::remove_file(&wal).expect("remove fixture WAL");
+    }
+    let shm = fixture.source.join("gpt-remote.db-shm");
+    if shm.exists() {
+        fs::remove_file(&shm).expect("remove fixture SHM");
+    }
+    let database = fixture.source.join("gpt-remote.db");
+    fs::write(&database, b"not a SQLite database").expect("corrupt source fixture");
+    let source_before = hash(&database);
+
+    let error = migrate_legacy_gateway_data(&request).expect_err("corrupt source must be rejected");
+
+    assert!(matches!(
+        error.code,
+        service_supervisor::gateway_migration::MigrationErrorCode::SourceInvalid
+            | service_supervisor::gateway_migration::MigrationErrorCode::SourceLocked
+    ));
+    assert_eq!(hash(&database), source_before);
+    assert!(!fixture.data_root.join("gateway-data").exists());
 }

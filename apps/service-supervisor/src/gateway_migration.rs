@@ -148,17 +148,7 @@ pub fn validate_legacy_gateway_data(
             "Select the copy option and confirm that the source will remain unchanged, or start with new data.",
         ));
     }
-    let paths = validate_paths(request)?;
-    if paths.destination.exists() {
-        return Err(MigrationError::new(
-            MigrationErrorCode::DestinationExists,
-            format!(
-                "Gateway data already exists at {}.",
-                paths.destination.display()
-            ),
-            "Back up or move the existing destination outside the installer, then retry or use it without copying.",
-        ));
-    }
+    let paths = validate_paths(request, false)?;
     let source_database = paths.source.join(DATABASE_FILE);
     if !source_database.is_file() {
         return Err(MigrationError::new(
@@ -183,6 +173,10 @@ pub fn validate_legacy_gateway_data(
     let wal_present = after
         .iter()
         .any(|file| file.name == "gpt-remote.db-wal" && file.size > 0);
+    if paths.destination.exists() {
+        let receipt_path = request.data_root.join(RECEIPT_FILE);
+        existing_destination_result(request, &paths, &receipt_path, false)?;
+    }
     Ok(LegacyMigrationValidation {
         migration_count,
         wal_present,
@@ -200,10 +194,10 @@ pub fn migrate_legacy_gateway_data(
             "Select the copy option and confirm that the source will remain unchanged, or start with new data.",
         ));
     }
-    let paths = validate_paths(request)?;
+    let paths = validate_paths(request, true)?;
     let receipt_path = request.data_root.join(RECEIPT_FILE);
     if paths.destination.exists() {
-        return existing_destination_result(request, &paths, &receipt_path);
+        return existing_destination_result(request, &paths, &receipt_path, true);
     }
     if !paths.source.is_dir() {
         return Err(MigrationError::new(
@@ -259,7 +253,10 @@ struct ValidatedPaths {
     destination: PathBuf,
 }
 
-fn validate_paths(request: &LegacyMigrationRequest) -> Result<ValidatedPaths, MigrationError> {
+fn validate_paths(
+    request: &LegacyMigrationRequest,
+    create_data_root: bool,
+) -> Result<ValidatedPaths, MigrationError> {
     if !request.data_root.is_absolute() || !request.source_dir.is_absolute() {
         return Err(MigrationError::new(
             MigrationErrorCode::InvalidPath,
@@ -281,7 +278,38 @@ fn validate_paths(request: &LegacyMigrationRequest) -> Result<ValidatedPaths, Mi
             "Copy the legacy data to a local fixed drive and choose that local directory.",
         ));
     }
-    let data_root = fs::canonicalize(&request.data_root).map_err(|error| {
+    if request
+        .data_root
+        .components()
+        .chain(request.source_dir.components())
+        .any(|component| matches!(component, Component::CurDir | Component::ParentDir))
+    {
+        return Err(MigrationError::new(
+            MigrationErrorCode::InvalidPath,
+            "Legacy migration paths must be normalized absolute paths.",
+            "Choose the source folder and Operations data folder without relative path segments.",
+        ));
+    }
+    if request.data_root.exists() && !request.data_root.is_dir() {
+        return Err(MigrationError::new(
+            MigrationErrorCode::DestinationInvalid,
+            format!(
+                "The Operations data root is not a directory: {}",
+                request.data_root.display()
+            ),
+            "Choose a writable directory for Operations data and retry.",
+        ));
+    }
+    if create_data_root {
+        fs::create_dir_all(&request.data_root).map_err(|error| {
+            MigrationError::new(
+                MigrationErrorCode::DestinationInvalid,
+                format!("The Operations data root could not be prepared: {error}"),
+                "Verify current-Owner write access and available disk space, then retry.",
+            )
+        })?;
+    }
+    let data_root = canonicalize_allow_missing(&request.data_root).map_err(|error| {
         MigrationError::new(
             MigrationErrorCode::DestinationInvalid,
             format!("The Operations data root could not be resolved: {error}"),
@@ -310,6 +338,29 @@ fn validate_paths(request: &LegacyMigrationRequest) -> Result<ValidatedPaths, Mi
     })
 }
 
+fn canonicalize_allow_missing(path: &Path) -> std::io::Result<PathBuf> {
+    let mut current = path;
+    let mut missing = Vec::new();
+    loop {
+        match fs::canonicalize(current) {
+            Ok(mut resolved) => {
+                for component in missing.iter().rev() {
+                    resolved.push(component);
+                }
+                return Ok(resolved);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let Some(name) = current.file_name() else {
+                    return Err(error);
+                };
+                missing.push(name.to_os_string());
+                current = current.parent().ok_or(error)?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 fn has_unc_prefix(path: &Path) -> bool {
     matches!(path.components().next(), Some(Component::Prefix(prefix)) if prefix.as_os_str().to_string_lossy().starts_with("\\\\"))
 }
@@ -332,22 +383,11 @@ fn validate_source_database(
     connection: &Connection,
     expected_migration_hashes: &[String],
 ) -> Result<(), MigrationError> {
-    let quick_check: String = connection
-        .query_row("PRAGMA quick_check", [], |row| row.get(0))
-        .map_err(|error| {
-            MigrationError::new(
-                MigrationErrorCode::SourceInvalid,
-                format!("The legacy Gateway database could not be validated: {error}"),
-                "Restore a valid Gateway backup or choose a valid data directory.",
-            )
-        })?;
-    if quick_check != "ok" {
-        return Err(MigrationError::new(
-            MigrationErrorCode::SourceInvalid,
-            format!("The legacy Gateway database failed SQLite quick_check: {quick_check}"),
-            "Restore a valid Gateway backup or choose a valid data directory.",
-        ));
-    }
+    ensure_quick_check_ok(
+        connection,
+        MigrationErrorCode::SourceInvalid,
+        "legacy Gateway",
+    )?;
     ensure_required_tables(connection)?;
     let hashes = gateway_migration_hashes(connection)?;
     if expected_migration_hashes.is_empty() {
@@ -504,14 +544,19 @@ fn perform_copy(
             })?;
     }
     destination
-        .execute_batch("PRAGMA journal_mode = DELETE; PRAGMA quick_check;")
+        .execute_batch("PRAGMA journal_mode = DELETE;")
         .map_err(|error| {
             MigrationError::new(
                 MigrationErrorCode::BackupFailed,
-                format!("The staged Gateway database could not be validated: {error}"),
+                format!("The staged Gateway database could not be finalized: {error}"),
                 "Free disk space and retry; the source was not modified.",
             )
         })?;
+    ensure_quick_check_ok(
+        &destination,
+        MigrationErrorCode::BackupFailed,
+        "staged Gateway",
+    )?;
     ensure_required_tables(&destination)?;
     if table_counts(&source)? != table_counts(&destination)? {
         return Err(MigrationError::new(
@@ -563,6 +608,48 @@ fn perform_copy(
         wal_rows_included,
         destination_database_sha256: destination_hash,
     })
+}
+
+fn ensure_quick_check_ok(
+    connection: &Connection,
+    code: MigrationErrorCode,
+    label: &str,
+) -> Result<(), MigrationError> {
+    let mut statement = connection.prepare("PRAGMA quick_check").map_err(|error| {
+        MigrationError::new(
+            code,
+            format!("The {label} database could not be validated: {error}"),
+            "Restore a valid Gateway backup or choose a valid data directory.",
+        )
+    })?;
+    let rows = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|error| {
+            MigrationError::new(
+                code,
+                format!("The {label} database quick_check could not be queried: {error}"),
+                "Restore a valid Gateway backup or choose a valid data directory.",
+            )
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|error| {
+            MigrationError::new(
+                code,
+                format!("The {label} database quick_check returned invalid data: {error}"),
+                "Restore a valid Gateway backup or choose a valid data directory.",
+            )
+        })?;
+    if rows.as_slice() != ["ok"] {
+        return Err(MigrationError::new(
+            code,
+            format!(
+                "The {label} database failed SQLite quick_check: {}",
+                rows.join("; ")
+            ),
+            "Restore a valid Gateway backup or choose a valid data directory.",
+        ));
+    }
+    Ok(())
 }
 
 fn copy_companion_file(
@@ -677,17 +764,31 @@ fn existing_destination_result(
     request: &LegacyMigrationRequest,
     paths: &ValidatedPaths,
     receipt_path: &Path,
+    repair_root_receipt: bool,
 ) -> Result<MigrationReport, MigrationError> {
-    let receipt_bytes = fs::read(receipt_path).map_err(|_| {
-        MigrationError::new(
-            MigrationErrorCode::DestinationExists,
-            format!(
-                "Gateway data already exists at {} and has no matching migration receipt.",
-                paths.destination.display()
-            ),
-            "Back up or move the existing destination outside the installer, then retry or use it without copying.",
-        )
-    })?;
+    let root_receipt_exists = receipt_path.is_file();
+    let receipt_bytes = match fs::read(receipt_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::read(paths.destination.join(RECEIPT_FILE)).map_err(|_| {
+                MigrationError::new(
+                    MigrationErrorCode::DestinationExists,
+                    format!(
+                        "Gateway data already exists at {} and has no matching migration receipt.",
+                        paths.destination.display()
+                    ),
+                    "Back up or move the existing destination outside the installer, then retry or use it without copying.",
+                )
+            })?
+        }
+        Err(_) => {
+            return Err(MigrationError::new(
+                MigrationErrorCode::DestinationExists,
+                "The existing destination migration receipt could not be read.",
+                "Back up or move the existing destination outside the installer, then retry.",
+            ));
+        }
+    };
     let receipt: MigrationReceipt = serde_json::from_slice(&receipt_bytes).map_err(|_| {
         MigrationError::new(
             MigrationErrorCode::DestinationExists,
@@ -721,6 +822,9 @@ fn existing_destination_result(
             "The existing migrated Gateway database no longer matches its receipt.",
             "Restore the migrated destination from a backup or move it aside and migrate again explicitly.",
         ));
+    }
+    if repair_root_receipt && !root_receipt_exists {
+        write_receipt(receipt_path, &receipt)?;
     }
     Ok(MigrationReport {
         destination: paths.destination.clone(),

@@ -217,6 +217,24 @@ fn preflight_rejects_future_supervisor_schema_without_mutating_data() {
 }
 
 #[test]
+fn preflight_rejects_an_unknown_supervisor_migration_gap_without_mutating_data() {
+    let fixture = Fixture::compatible_upgrade();
+    let connection =
+        Connection::open(fixture.data_root.join("data/supervisor.db")).expect("open supervisor db");
+    connection
+        .execute("DELETE FROM schema_migrations WHERE version = 4", [])
+        .expect("remove a known migration row");
+    drop(connection);
+    let before = fixture.data_file_hash("data/supervisor.db");
+
+    let error = preflight_upgrade(&fixture.request()).expect_err("migration gap must fail");
+
+    assert_eq!(error.code, PackageErrorCode::SupervisorSchemaTooOld);
+    assert!(error.message.contains("ordered prefix"));
+    assert_eq!(fixture.data_file_hash("data/supervisor.db"), before);
+}
+
+#[test]
 fn preflight_rejects_unknown_gateway_hash_without_mutating_data() {
     let fixture = Fixture::compatible_upgrade();
     let connection = Connection::open(fixture.data_root.join("gateway-data/gpt-remote.db"))

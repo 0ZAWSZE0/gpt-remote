@@ -376,8 +376,8 @@ fn helper_migrates_wal_backed_gateway_data_without_touching_source() {
     let version_root = install_root.join("versions/0.1.0");
     let local_app_data = root.path().join("local");
     fs::create_dir_all(&source).unwrap();
-    fs::create_dir_all(&data_root).unwrap();
     fs::create_dir_all(&version_root).unwrap();
+    assert!(!data_root.exists());
     let writer = rusqlite::Connection::open(source.join("gpt-remote.db")).unwrap();
     writer
         .execute_batch(
@@ -450,6 +450,10 @@ fn helper_migrates_wal_backed_gateway_data_without_touching_source() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(
+        data_root.is_dir(),
+        "migration helper must create the data root"
+    );
     let result: Value = serde_json::from_slice(&fs::read(result_path).unwrap()).unwrap();
     assert_eq!(result["code"], "migration_complete");
     let destination =
@@ -472,4 +476,82 @@ fn helper_migrates_wal_backed_gateway_data_without_touching_source() {
     );
     drop(destination);
     drop(writer);
+}
+
+#[test]
+fn helper_deletes_only_the_fixed_operations_data_root() {
+    let root = tempfile::tempdir().unwrap();
+    let local_app_data = root.path().join("local");
+    let data_root = local_app_data.join("GPT Remote Operations");
+    let install_root = root.path().join("Programs/GPT Remote Operations");
+    let codex_home = root.path().join("profile/.codex");
+    fs::create_dir_all(data_root.join("gateway-data")).unwrap();
+    fs::create_dir_all(&install_root).unwrap();
+    fs::create_dir_all(&codex_home).unwrap();
+    fs::write(data_root.join("gateway-data/gpt-remote.db"), b"operations").unwrap();
+    fs::write(codex_home.join("auth.json"), b"external").unwrap();
+    let request_path = root.path().join("delete-request.json");
+    let result_path = root.path().join("delete-result.json");
+    write_json(
+        &request_path,
+        &json!({
+            "dataRoot": data_root,
+            "installRoot": install_root,
+            "confirmed": true,
+            "resultPath": result_path
+        }),
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_gpt-remote-operations-recovery"))
+        .arg("delete-operations-data")
+        .arg(&request_path)
+        .env("LOCALAPPDATA", &local_app_data)
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: Value = serde_json::from_slice(&fs::read(result_path).unwrap()).unwrap();
+    assert_eq!(result["code"], "operations_data_deleted");
+    assert!(!data_root.exists());
+    assert!(install_root.exists());
+    assert_eq!(fs::read(codex_home.join("auth.json")).unwrap(), b"external");
+}
+
+#[test]
+fn helper_rejects_a_same_named_delete_target_outside_local_app_data() {
+    let root = tempfile::tempdir().unwrap();
+    let local_app_data = root.path().join("local");
+    let data_root = root.path().join("victim/GPT Remote Operations");
+    let install_root = root.path().join("Programs/GPT Remote Operations");
+    fs::create_dir_all(&data_root).unwrap();
+    fs::create_dir_all(&install_root).unwrap();
+    let marker = data_root.join("must-remain.txt");
+    fs::write(&marker, b"keep").unwrap();
+    let request_path = root.path().join("delete-request.json");
+    let result_path = root.path().join("delete-result.json");
+    write_json(
+        &request_path,
+        &json!({
+            "dataRoot": data_root,
+            "installRoot": install_root,
+            "confirmed": true,
+            "resultPath": result_path
+        }),
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_gpt-remote-operations-recovery"))
+        .arg("delete-operations-data")
+        .arg(&request_path)
+        .env("LOCALAPPDATA", &local_app_data)
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let result: Value = serde_json::from_slice(&fs::read(result_path).unwrap()).unwrap();
+    assert_eq!(result["code"], "operations_data_target_invalid");
+    assert_eq!(fs::read(marker).unwrap(), b"keep");
 }

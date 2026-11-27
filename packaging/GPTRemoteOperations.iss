@@ -297,9 +297,10 @@ var
 begin
   TextPath := ChangeFileExt(ResultPath, '.txt');
   if FileExists(TextPath) then begin
-    if not LoadStringFromFile(TextPath, Text) then
+    if LoadStringFromFile(TextPath, Text) then
+      Result := Text
+    else
       Result := 'The installer helper result file could not be read.';
-    Result := Text;
   end else
     Result := 'The installer helper did not provide a result file. Check the setup log and supervisor-recovery-status.json.';
 end;

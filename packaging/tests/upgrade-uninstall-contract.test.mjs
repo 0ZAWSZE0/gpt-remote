@@ -174,6 +174,9 @@ test("uninstall smoke exercises real default preservation and explicit deletion"
   assert.match(smoke, /-ConfirmDeleteData/);
   assert.match(smoke, /externalCodexDataPreserved/);
   assert.match(smoke, /operationsDataRootRemoved/);
+  assert.match(smoke, /defaultInstallRemoved/);
+  assert.match(smoke, /defaultTasksRemoved/);
+  assert.match(smoke, /defaultRegistryRemoved/);
 });
 
 test("packaging enforces one suite version across every component", () => {

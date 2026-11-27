@@ -96,6 +96,12 @@ try {
   Invoke-UninstallWrapper
   $preservationPassed = (Test-Path -LiteralPath $preserveSentinel -PathType Leaf) -and (Test-Path -LiteralPath $codexSentinel -PathType Leaf)
   if (-not $preservationPassed) { throw 'Default uninstall did not preserve operational data and external Codex data.' }
+  $defaultInstallRemoved = -not (Test-Path -LiteralPath $installRoot)
+  $defaultTasksRemoved = -not (@($taskNames | Where-Object { Get-TaskPresent $_ }).Count -gt 0)
+  $defaultRegistryRemoved = -not (@($registryKeys | Where-Object { Test-Path -LiteralPath $_ }).Count -gt 0)
+  if (-not $defaultInstallRemoved) { throw 'Default uninstall left the application install root in place.' }
+  if (-not $defaultTasksRemoved) { throw 'Default uninstall left login tasks registered.' }
+  if (-not $defaultRegistryRemoved) { throw 'Default uninstall left registered identities in HKCU.' }
 
   Invoke-Installer
   New-Item -ItemType Directory -Path (Split-Path -Parent $deleteSentinel) -Force | Out-Null
@@ -123,6 +129,9 @@ try {
     defaultUninstall = [ordered]@{
       operationalDataPreserved = $preservationPassed
       externalCodexDataPreserved = (Test-Path -LiteralPath $codexSentinel -PathType Leaf)
+      installRootRemoved = $defaultInstallRemoved
+      tasksRemoved = $defaultTasksRemoved
+      registryRemoved = $defaultRegistryRemoved
     }
     explicitDeleteUninstall = [ordered]@{
       deleteData = $true

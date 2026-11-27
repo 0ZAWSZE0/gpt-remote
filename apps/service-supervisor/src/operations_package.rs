@@ -371,6 +371,30 @@ fn validate_supervisor_schema(data_root: &Path, new_schema: u32) -> Result<u32, 
             "Install the matching newer suite or restore the documented pre-upgrade backup.",
         ));
     }
+    if let Some((index, _)) = versions
+        .iter()
+        .enumerate()
+        .find(|(index, version)| u32::try_from(index + 1).ok() != Some(**version))
+    {
+        return Err(PackageError::new(
+            PackageErrorCode::SupervisorSchemaTooOld,
+            format!(
+                "The Supervisor migration history is not an ordered prefix at migration {}.",
+                index + 1
+            ),
+            "Restore the documented pre-upgrade backup or reinstall the active suite before upgrading.",
+        ));
+    }
+    let highest_migration = versions.last().copied().unwrap_or_default();
+    if user_version != highest_migration {
+        return Err(PackageError::new(
+            PackageErrorCode::SupervisorSchemaTooOld,
+            format!(
+                "The Supervisor database user_version {user_version} does not match its highest migration {highest_migration}."
+            ),
+            "Restore the documented pre-upgrade backup or reinstall the active suite before upgrading.",
+        ));
+    }
     Ok(user_version)
 }
 
