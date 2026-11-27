@@ -1,6 +1,8 @@
 use anyhow::{Context, Result, bail};
+use serde::Deserialize;
 use std::env;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 
 pub const TASK_NAME: &str = "Service Supervisor";
 pub const OPERATIONS_APP_TASK_NAME: &str = "Operations App";
@@ -9,6 +11,13 @@ pub const TASK_TRIGGER_DELAY: &str = "PT10S";
 pub const TASK_EXECUTION_TIME_LIMIT: &str = "PT0S";
 pub const TASK_RESTART_INTERVAL: &str = "PT1M";
 pub const TASK_RESTART_COUNT: i32 = 3;
+const ACTIVE_VERSION_FILE: &str = "active-version.json";
+const MAX_ACTIVE_VERSION_BYTES: u64 = 16 * 1024;
+
+#[derive(Debug, Deserialize)]
+struct ActiveVersionManifest {
+    path: String,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TaskSpec {
@@ -75,14 +84,56 @@ impl TaskSpec {
 }
 
 fn install_root() -> Result<PathBuf> {
-    env::var_os("GPT_REMOTE_OPERATIONS_INSTALL_ROOT")
+    let base = env::var_os("GPT_REMOTE_OPERATIONS_INSTALL_ROOT")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::current_exe()
                 .ok()
                 .and_then(|path| path.parent().map(PathBuf::from))
         })
-        .context("could not determine the installed Operations root")
+        .context("could not determine the installed Operations root")?;
+    resolve_active_version_root(&base)
+}
+
+fn resolve_active_version_root(base: &Path) -> Result<PathBuf> {
+    let manifest_path = base.join(ACTIVE_VERSION_FILE);
+    if !manifest_path.exists() {
+        return Ok(base.to_path_buf());
+    }
+
+    let metadata = fs::metadata(&manifest_path)
+        .with_context(|| format!("read active version metadata {}", manifest_path.display()))?;
+    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_ACTIVE_VERSION_BYTES {
+        bail!("active-version.json must be a bounded regular file");
+    }
+    let bytes = fs::read(&manifest_path)
+        .with_context(|| format!("read active version metadata {}", manifest_path.display()))?;
+    let manifest: ActiveVersionManifest =
+        serde_json::from_slice(&bytes).context("parse active-version.json")?;
+    let relative = Path::new(manifest.path.trim());
+    if relative.as_os_str().is_empty()
+        || relative.is_absolute()
+        || relative.components().any(|component| {
+            matches!(
+                component,
+                Component::Prefix(_) | Component::RootDir | Component::ParentDir
+            )
+        })
+    {
+        bail!("active-version.json path must be a relative child of the install root");
+    }
+
+    let canonical_base = fs::canonicalize(base)
+        .with_context(|| format!("resolve install root {}", base.display()))?;
+    let candidate =
+        fs::canonicalize(base.join(relative)).context("resolve active suite payload directory")?;
+    if !candidate.starts_with(&canonical_base) {
+        bail!("active suite payload must remain inside the install root");
+    }
+    if !candidate.is_dir() {
+        bail!("active suite payload is not a directory");
+    }
+    Ok(candidate)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

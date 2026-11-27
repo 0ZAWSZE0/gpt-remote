@@ -250,6 +250,11 @@ const trackerCheck = {
   executable: "pnpm",
   args: ["check:tracker"],
 };
+const packageTests = {
+  label: "packaging contract tests",
+  executable: "pnpm",
+  args: ["test:package"],
+};
 const verifierTests = {
   label: "verification gate tests",
   executable: "pnpm",
@@ -269,6 +274,7 @@ const REQUIRED_FULL_COMMANDS = [
   flutterAnalyze,
   flutterTests,
   flutterWindowsBuild,
+  packageTests,
 ];
 
 const PROFILES = {
@@ -326,6 +332,10 @@ const PROFILES = {
       commands: [lanTests],
     },
     {
+      name: "Packaging",
+      commands: [packageTests],
+    },
+    {
       name: "Tracker",
       commands: [trackerTests, trackerCheck, verifierTests],
     },
@@ -356,6 +366,10 @@ const PROFILES = {
     {
       name: "PowerShell",
       commands: [powershellSyntax],
+    },
+    {
+      name: "Packaging",
+      commands: [packageTests],
     },
     {
       name: "Tracker",

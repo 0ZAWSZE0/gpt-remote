@@ -90,8 +90,8 @@ impl SupervisorConfig {
                     .and_then(|path| path.parent().map(PathBuf::from))
             })
             .context("could not determine the installed Supervisor directory")?;
-        let node_program =
-            env_path("GPT_REMOTE_OPERATIONS_NODE").unwrap_or_else(|| PathBuf::from("node"));
+        let node_program = env_path("GPT_REMOTE_OPERATIONS_NODE")
+            .unwrap_or_else(|| install_root.join("node").join("node.exe"));
         let entrypoint = env_path("GPT_REMOTE_OPERATIONS_GATEWAY_ENTRYPOINT")
             .unwrap_or_else(|| install_root.join("gateway").join("dist").join("index.js"));
         let data_dir = env_path("GPT_REMOTE_OPERATIONS_GATEWAY_DATA_DIR")

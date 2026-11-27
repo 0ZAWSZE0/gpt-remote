@@ -1,4 +1,4 @@
-use crate::control::{ControlClient, ControlStatus};
+use crate::control::{ControlClient, ControlStatus, control_pipe_name_for_runtime};
 use crate::operations_contract::SessionDescriptor;
 use crate::task_scheduler::TaskSchedulerPort;
 use std::fmt;
@@ -129,6 +129,12 @@ impl NamedPipeSupervisorControl {
     pub fn current_user() -> anyhow::Result<Self> {
         Ok(Self {
             client: ControlClient::current_user()?,
+        })
+    }
+
+    pub fn for_runtime(runtime_dir: &Path) -> anyhow::Result<Self> {
+        Ok(Self {
+            client: ControlClient::new(control_pipe_name_for_runtime(runtime_dir)?)?,
         })
     }
 }

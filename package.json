@@ -14,6 +14,7 @@
     "pretest": "pnpm prepare:protocol",
     "test": "pnpm -r test",
     "test:tracker": "node --test scripts/check-tracker-durability.test.mjs",
+    "test:package": "node --test packaging/tests/*.test.mjs",
     "test:verify": "node --test scripts/verify.test.mjs",
     "test:lan": "node scripts/run-lan-tests.mjs",
     "check:tracker": "node scripts/check-tracker-durability.mjs",
