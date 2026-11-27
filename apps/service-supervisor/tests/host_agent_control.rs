@@ -169,6 +169,10 @@ async fn wait_ready(client: &reqwest::Client, port: u16, token: &str) -> Value {
             && host["gatewayConnectivity"] == "connected"
             && app["healthState"] == "healthy"
         {
+            // Startup reconciliation publishes healthy evidence just before it
+            // releases the Host Agent operation gate. Let that boot task settle
+            // so the first explicit operation is not mistaken for a conflict.
+            sleep(Duration::from_millis(250)).await;
             return snapshot;
         }
         sleep(Duration::from_millis(25)).await;
