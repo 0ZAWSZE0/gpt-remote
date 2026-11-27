@@ -13,10 +13,12 @@ use serde_json::Value;
 use crate::operations_contract::{
     AuditEntry, AuditEntryPage, AuditOutcome, AuditSeverity, ConfigurationAttempt,
     ConfigurationAttemptStatus, ConfigurationRevision, DesiredState, EventEnvelope, EventSeverity,
-    EventType, FailureCategory, GatewayConfiguration, GlobalSettings, GlobalSettingsState,
-    HealthState, HostAgentConfiguration, LifecycleState, OperationAction, OperationStatus,
+    EventType, FailureCategory, GatewayConfiguration, GlobalSettings, GlobalSettingsEffects,
+    GlobalSettingsState, HealthState, HostAgentConfiguration, LifecycleState,
+    NetworkReadinessReport, NetworkReadinessState, OperationAction, OperationStatus,
     PROTOCOL_MAJOR, PROTOCOL_VERSION, ServiceConfigurationState, ServiceEvent, ServiceEventKind,
-    ServiceEventPage, ServiceId, ServiceOperation, StackStepStatus,
+    ServiceEventPage, ServiceId, ServiceOperation, SettingEffect, SettingEffectStatus,
+    StackStepStatus, StartupSettingEffect,
 };
 use crate::redaction::{REDACTION_VERSION, redact_text};
 
@@ -276,6 +278,30 @@ const MIGRATIONS: &[(i64, &str)] = &[
          );
          INSERT OR IGNORE INTO app_meta(key, value)
              VALUES ('replay_floor_sequence', '0');",
+    ),
+    (
+        7,
+        "ALTER TABLE app_settings
+             ADD COLUMN operations_app_login_start INTEGER NOT NULL DEFAULT 0
+             CHECK (operations_app_login_start IN (0, 1));
+         CREATE TABLE IF NOT EXISTS network_readiness_result (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             sequence INTEGER NOT NULL UNIQUE REFERENCES stream_item(sequence),
+             input_hash TEXT NOT NULL,
+             lan_address TEXT NOT NULL,
+             gateway_port INTEGER NOT NULL CHECK (gateway_port BETWEEN 1 AND 65535),
+             overall TEXT NOT NULL,
+             checked_at_ms INTEGER NOT NULL,
+             report_json TEXT NOT NULL,
+             created_at_ms INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS network_readiness_result_created
+             ON network_readiness_result(created_at_ms DESC);
+         CREATE TABLE IF NOT EXISTS network_readiness_latest (
+             singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+             result_id INTEGER NOT NULL REFERENCES network_readiness_result(id),
+             updated_at_ms INTEGER NOT NULL
+         );",
     ),
 ];
 
@@ -910,6 +936,108 @@ impl StateStore {
         transaction.commit()?;
         Ok(result)
     }
+    pub fn append_network_readiness(
+        &self,
+        report: &NetworkReadinessReport,
+        input_hash: &str,
+    ) -> Result<NetworkReadinessState> {
+        let checked_at_ms = DateTime::parse_from_rfc3339(&report.checked_at)
+            .with_context(|| format!("parse Network Readiness timestamp {}", report.checked_at))?
+            .timestamp_millis()
+            .max(0) as u64;
+        let report_json = serde_json::to_string(report)?;
+        let mut connection = self.inner.lock().expect("state store poisoned");
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let sequence = allocate_sequence(&transaction)?;
+        insert_stream_item(
+            &transaction,
+            sequence,
+            "network_readiness",
+            Some(ServiceId::Gateway),
+            None,
+            None,
+            Some(wire_value(report.overall)?),
+            None,
+            None,
+            &report.checked_at,
+            checked_at_ms,
+            report,
+            "network_readiness",
+        )?;
+        let now = now_ms();
+        transaction.execute(
+            "INSERT INTO network_readiness_result(
+                sequence, input_hash, lan_address, gateway_port, overall,
+                checked_at_ms, report_json, created_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                to_i64(sequence),
+                input_hash,
+                report.input.lan_address,
+                i64::from(report.input.gateway_port),
+                wire_value(report.overall)?,
+                to_i64(checked_at_ms),
+                report_json,
+                to_i64(now),
+            ],
+        )?;
+        let result_id = transaction.last_insert_rowid();
+        transaction.execute(
+            "INSERT INTO network_readiness_latest(singleton, result_id, updated_at_ms)
+             VALUES (1, ?1, ?2)
+             ON CONFLICT(singleton) DO UPDATE SET
+                result_id = excluded.result_id,
+                updated_at_ms = excluded.updated_at_ms",
+            params![result_id, to_i64(now)],
+        )?;
+        transaction.commit()?;
+        Ok(NetworkReadinessState {
+            result: Some(report.clone()),
+            sequence: Some(sequence),
+            input_hash: Some(input_hash.to_string()),
+            stale: false,
+        })
+    }
+
+    pub fn latest_network_readiness(
+        &self,
+        current_input_hash: &str,
+    ) -> Result<NetworkReadinessState> {
+        let connection = self.inner.lock().expect("state store poisoned");
+        let row = connection
+            .query_row(
+                "SELECT result.sequence, result.input_hash, result.report_json
+                 FROM network_readiness_latest AS latest
+                 JOIN network_readiness_result AS result ON result.id = latest.result_id
+                 WHERE latest.singleton = 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((sequence, input_hash, report_json)) = row else {
+            return Ok(NetworkReadinessState {
+                result: None,
+                sequence: None,
+                input_hash: None,
+                stale: false,
+            });
+        };
+        let report = serde_json::from_str::<NetworkReadinessReport>(&report_json)
+            .context("decode persisted Network Readiness report")?;
+        Ok(NetworkReadinessState {
+            result: Some(report),
+            sequence: Some(u64::try_from(sequence).context("invalid readiness sequence")?),
+            input_hash: Some(input_hash.clone()),
+            stale: input_hash != current_input_hash,
+        })
+    }
+
     pub fn bootstrap_configuration(
         &self,
         gateway: GatewayConfiguration,
@@ -957,14 +1085,16 @@ impl StateStore {
         transaction.execute(
             "INSERT INTO app_settings(
                 id, revision, health_interval_seconds, log_retention_days,
-                lan_address, supervisor_login_start, updated_at_ms
-             ) VALUES (1, 1, ?1, ?2, ?3, ?4, ?5)
+                lan_address, supervisor_login_start, operations_app_login_start,
+                updated_at_ms
+             ) VALUES (1, 1, ?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(id) DO NOTHING",
             params![
                 i64::from(settings.health_interval_seconds),
                 i64::from(settings.log_retention_days),
                 settings.lan_address,
                 i64::from(settings.supervisor_login_start),
+                i64::from(settings.operations_app_login_start),
                 i64::try_from(now).unwrap_or(i64::MAX),
             ],
         )?;
@@ -1321,20 +1451,23 @@ impl StateStore {
         transaction.execute(
             "INSERT INTO app_settings(
                 id, revision, health_interval_seconds, log_retention_days,
-                lan_address, supervisor_login_start, updated_at_ms
-             ) VALUES (1, 1, ?1, ?2, ?3, ?4, ?5)
+                lan_address, supervisor_login_start, operations_app_login_start,
+                updated_at_ms
+             ) VALUES (1, 1, ?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(id) DO UPDATE SET
                 revision = app_settings.revision + 1,
                 health_interval_seconds = excluded.health_interval_seconds,
                 log_retention_days = excluded.log_retention_days,
                 lan_address = excluded.lan_address,
                 supervisor_login_start = excluded.supervisor_login_start,
+               operations_app_login_start = excluded.operations_app_login_start,
                 updated_at_ms = excluded.updated_at_ms",
             params![
                 i64::from(settings.health_interval_seconds),
                 i64::from(settings.log_retention_days),
                 settings.lan_address,
                 i64::from(settings.supervisor_login_start),
+                i64::from(settings.operations_app_login_start),
                 i64::try_from(now).unwrap_or(i64::MAX)
             ],
         )?;
@@ -1622,6 +1755,9 @@ fn wire_value<T: Serialize>(value: T) -> Result<&'static str> {
         "configuration_invalid" => "configuration_invalid",
         "insufficient_privileges" => "insufficient_privileges",
         "unknown_failure" => "unknown_failure",
+        "pass" => "pass",
+        "partial" => "partial",
+        "fail" => "fail",
         other => bail!("unexpected wire enum value {other}"),
     })
 }
@@ -1835,7 +1971,8 @@ fn global_settings_from_connection(connection: &Connection) -> Result<GlobalSett
     let row = connection
         .query_row(
             "SELECT revision, health_interval_seconds, log_retention_days,
-                    lan_address, supervisor_login_start, updated_at_ms
+                    lan_address, supervisor_login_start, operations_app_login_start,
+                    updated_at_ms
              FROM app_settings WHERE id = 1",
             [],
             |row| {
@@ -1846,22 +1983,53 @@ fn global_settings_from_connection(connection: &Connection) -> Result<GlobalSett
                     row.get::<_, Option<String>>(3)?,
                     row.get::<_, i64>(4)?,
                     row.get::<_, i64>(5)?,
+                    row.get::<_, i64>(6)?,
                 ))
             },
         )
         .optional()?
         .context("global settings have not been bootstrapped")?;
+    let settings = GlobalSettings {
+        health_interval_seconds: u16::try_from(row.1).context("invalid health interval setting")?,
+        log_retention_days: u8::try_from(row.2).context("invalid log retention setting")?,
+        lan_address: row.3,
+        supervisor_login_start: row.4 != 0,
+        operations_app_login_start: row.5 != 0,
+    };
     Ok(GlobalSettingsState {
         revision: u64::try_from(row.0).context("invalid global settings revision")?,
-        updated_at: timestamp_from_ms(row.5),
-        settings: GlobalSettings {
-            health_interval_seconds: u16::try_from(row.1)
-                .context("invalid health interval setting")?,
-            log_retention_days: u8::try_from(row.2).context("invalid log retention setting")?,
-            lan_address: row.3,
-            supervisor_login_start: row.4 != 0,
-        },
+        updated_at: timestamp_from_ms(row.6),
+        effects: settings_effects(&settings),
+        settings,
     })
+}
+
+fn settings_effects(settings: &GlobalSettings) -> GlobalSettingsEffects {
+    GlobalSettingsEffects {
+        health_interval: SettingEffect {
+            status: SettingEffectStatus::Applied,
+            message: format!(
+                "Health probes use {} seconds after the next scheduling wake-up.",
+                settings.health_interval_seconds
+            ),
+        },
+        log_retention: SettingEffect {
+            status: SettingEffectStatus::Unsupported,
+            message: "Log Excerpt retention is persisted and will be enforced by the redacted log journal capability.".to_string(),
+        },
+        supervisor_login_start: StartupSettingEffect {
+            requested: settings.supervisor_login_start,
+            observed: None,
+            status: SettingEffectStatus::Unsupported,
+            message: "Task Scheduler trigger evidence is provided by the running Supervisor settings service.".to_string(),
+        },
+        operations_app_login_start: StartupSettingEffect {
+            requested: settings.operations_app_login_start,
+            observed: None,
+            status: SettingEffectStatus::Unsupported,
+            message: "Task Scheduler trigger evidence is provided by the running Supervisor settings service.".to_string(),
+        },
+    }
 }
 
 fn parse_attempt_status(value: &str) -> Result<ConfigurationAttemptStatus> {

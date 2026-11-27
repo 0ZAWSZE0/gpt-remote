@@ -39,6 +39,12 @@ const enumNames = [
   "ServiceEventKind",
   "EventSeverity",
   "HealthProbeResult",
+  "SettingEffectStatus",
+  "NetworkReadinessOverall",
+  "NetworkReadinessCheckStatus",
+  "NetworkReadinessPrivilege",
+  "NetworkReadinessActionKind",
+  "NetworkReadinessFailureCategory",
   "ErrorCode",
 ];
 const check = process.argv.includes("--check");
@@ -101,6 +107,8 @@ pub const OPERATION_PATH_PREFIX: &str = "/v1/operations/";
 pub const EVENTS_PATH: &str = "/v1/events";
 pub const SERVICE_CONFIGURATION_PATH_SUFFIX: &str = "/configuration";
 pub const GLOBAL_SETTINGS_PATH: &str = "/v1/settings";
+pub const NETWORK_READINESS_CHECK_PATH: &str = "/v1/network-readiness/check";
+pub const NETWORK_READINESS_LATEST_PATH: &str = "/v1/network-readiness/latest";
 pub const SERVICE_EVENTS_PATH_SUFFIX: &str = "/events";
 pub const SERVICE_AUDIT_PATH_SUFFIX: &str = "/audit";
 pub const HOST_AGENT_HEALTH_PATH: &str = "/v1/health";
@@ -351,11 +359,37 @@ pub struct ServiceConfigurationState {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SettingEffect {
+    pub status: SettingEffectStatus,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StartupSettingEffect {
+    pub requested: bool,
+    pub observed: Option<bool>,
+    pub status: SettingEffectStatus,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GlobalSettingsEffects {
+    pub health_interval: SettingEffect,
+    pub log_retention: SettingEffect,
+    pub supervisor_login_start: StartupSettingEffect,
+    pub operations_app_login_start: StartupSettingEffect,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GlobalSettings {
     pub health_interval_seconds: u16,
     pub log_retention_days: u8,
     pub lan_address: Option<String>,
     pub supervisor_login_start: bool,
+    pub operations_app_login_start: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -364,6 +398,55 @@ pub struct GlobalSettingsState {
     pub revision: u64,
     pub updated_at: String,
     pub settings: GlobalSettings,
+    pub effects: GlobalSettingsEffects,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NetworkReadinessInput {
+    pub lan_address: String,
+    pub gateway_port: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NetworkReadinessAction {
+    pub action_id: String,
+    pub kind: NetworkReadinessActionKind,
+    pub text: String,
+    pub command: Option<String>,
+    pub requires_elevation: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NetworkReadinessCheck {
+    pub id: String,
+    pub status: NetworkReadinessCheckStatus,
+    pub failure_category: Option<NetworkReadinessFailureCategory>,
+    pub summary: String,
+    pub evidence: serde_json::Value,
+    pub next_actions: Vec<NetworkReadinessAction>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NetworkReadinessReport {
+    pub schema_version: u16,
+    pub checked_at: String,
+    pub input: NetworkReadinessInput,
+    pub overall: NetworkReadinessOverall,
+    pub privilege: NetworkReadinessPrivilege,
+    pub checks: Vec<NetworkReadinessCheck>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NetworkReadinessState {
+    pub result: Option<NetworkReadinessReport>,
+    pub sequence: Option<u64>,
+    pub input_hash: Option<String>,
+    pub stale: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -442,6 +525,8 @@ const String operationsOperationPathPrefix = '/v1/operations/';
 const String operationsEventsPath = '/v1/events';
 const String operationsServiceConfigurationPathSuffix = '/configuration';
 const String operationsGlobalSettingsPath = '/v1/settings';
+const String operationsNetworkReadinessCheckPath = '/v1/network-readiness/check';
+const String operationsNetworkReadinessLatestPath = '/v1/network-readiness/latest';
 const String operationsServiceEventsPathSuffix = '/events';
 const String operationsServiceAuditPathSuffix = '/audit';
 const String hostAgentHealthPath = '/v1/health';
@@ -1433,12 +1518,113 @@ class ServiceConfigurationState {
   };
 }
 
+class SettingEffect {
+  const SettingEffect({required this.status, required this.message});
+
+  factory SettingEffect.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{'status', 'message'});
+    return SettingEffect(
+      status: SettingEffectStatus.fromJson(_requiredValue(json, 'status')),
+      message: _requiredString(json, 'message'),
+    );
+  }
+
+  final SettingEffectStatus status;
+  final String message;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'status': status.wireValue,
+    'message': message,
+  };
+}
+
+class StartupSettingEffect {
+  const StartupSettingEffect({
+    required this.requested,
+    required this.observed,
+    required this.status,
+    required this.message,
+  });
+
+  factory StartupSettingEffect.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'requested',
+      'observed',
+      'status',
+      'message',
+    });
+    return StartupSettingEffect(
+      requested: _requiredBool(json, 'requested'),
+      observed: _nullableBool(json, 'observed'),
+      status: SettingEffectStatus.fromJson(_requiredValue(json, 'status')),
+      message: _requiredString(json, 'message'),
+    );
+  }
+
+  final bool requested;
+  final bool? observed;
+  final SettingEffectStatus status;
+  final String message;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'requested': requested,
+    'observed': observed,
+    'status': status.wireValue,
+    'message': message,
+  };
+}
+
+class GlobalSettingsEffects {
+  const GlobalSettingsEffects({
+    required this.healthInterval,
+    required this.logRetention,
+    required this.supervisorLoginStart,
+    required this.operationsAppLoginStart,
+  });
+
+  factory GlobalSettingsEffects.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'healthInterval',
+      'logRetention',
+      'supervisorLoginStart',
+      'operationsAppLoginStart',
+    });
+    return GlobalSettingsEffects(
+      healthInterval: SettingEffect.fromJson(
+        _requiredMap(json, 'healthInterval'),
+      ),
+      logRetention: SettingEffect.fromJson(
+        _requiredMap(json, 'logRetention'),
+      ),
+      supervisorLoginStart: StartupSettingEffect.fromJson(
+        _requiredMap(json, 'supervisorLoginStart'),
+      ),
+      operationsAppLoginStart: StartupSettingEffect.fromJson(
+        _requiredMap(json, 'operationsAppLoginStart'),
+      ),
+    );
+  }
+
+  final SettingEffect healthInterval;
+  final SettingEffect logRetention;
+  final StartupSettingEffect supervisorLoginStart;
+  final StartupSettingEffect operationsAppLoginStart;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'healthInterval': healthInterval.toJson(),
+    'logRetention': logRetention.toJson(),
+    'supervisorLoginStart': supervisorLoginStart.toJson(),
+    'operationsAppLoginStart': operationsAppLoginStart.toJson(),
+  };
+}
+
 class GlobalSettings {
   const GlobalSettings({
     required this.healthIntervalSeconds,
     required this.logRetentionDays,
     required this.lanAddress,
     required this.supervisorLoginStart,
+    required this.operationsAppLoginStart,
   });
 
   factory GlobalSettings.fromJson(Map<String, dynamic> json) {
@@ -1447,12 +1633,17 @@ class GlobalSettings {
       'logRetentionDays',
       'lanAddress',
       'supervisorLoginStart',
+      'operationsAppLoginStart',
     });
     return GlobalSettings(
       healthIntervalSeconds: _requiredInt(json, 'healthIntervalSeconds'),
       logRetentionDays: _requiredInt(json, 'logRetentionDays'),
       lanAddress: _nullableString(json, 'lanAddress'),
       supervisorLoginStart: _requiredBool(json, 'supervisorLoginStart'),
+      operationsAppLoginStart: _requiredBool(
+        json,
+        'operationsAppLoginStart',
+      ),
     );
   }
 
@@ -1460,12 +1651,14 @@ class GlobalSettings {
   final int logRetentionDays;
   final String? lanAddress;
   final bool supervisorLoginStart;
+  final bool operationsAppLoginStart;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
     'healthIntervalSeconds': healthIntervalSeconds,
     'logRetentionDays': logRetentionDays,
     'lanAddress': lanAddress,
     'supervisorLoginStart': supervisorLoginStart,
+    'operationsAppLoginStart': operationsAppLoginStart,
   };
 }
 
@@ -1474,6 +1667,7 @@ class GlobalSettingsState {
     required this.revision,
     required this.updatedAt,
     required this.settings,
+    required this.effects,
   });
 
   factory GlobalSettingsState.fromJson(Map<String, dynamic> json) {
@@ -1481,22 +1675,242 @@ class GlobalSettingsState {
       'revision',
       'updatedAt',
       'settings',
+      'effects',
     });
     return GlobalSettingsState(
       revision: _requiredInt(json, 'revision'),
       updatedAt: _requiredString(json, 'updatedAt'),
       settings: GlobalSettings.fromJson(_requiredMap(json, 'settings')),
+      effects: GlobalSettingsEffects.fromJson(_requiredMap(json, 'effects')),
     );
   }
 
   final int revision;
   final String updatedAt;
   final GlobalSettings settings;
+  final GlobalSettingsEffects effects;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
     'revision': revision,
     'updatedAt': updatedAt,
     'settings': settings.toJson(),
+    'effects': effects.toJson(),
+  };
+}
+
+class NetworkReadinessInput {
+  const NetworkReadinessInput({
+    required this.lanAddress,
+    required this.gatewayPort,
+  });
+
+  factory NetworkReadinessInput.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{'lanAddress', 'gatewayPort'});
+    return NetworkReadinessInput(
+      lanAddress: _requiredString(json, 'lanAddress'),
+      gatewayPort: _requiredInt(json, 'gatewayPort'),
+    );
+  }
+
+  final String lanAddress;
+  final int gatewayPort;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'lanAddress': lanAddress,
+    'gatewayPort': gatewayPort,
+  };
+}
+
+class NetworkReadinessAction {
+  const NetworkReadinessAction({
+    required this.actionId,
+    required this.kind,
+    required this.text,
+    required this.command,
+    required this.requiresElevation,
+  });
+
+  factory NetworkReadinessAction.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'actionId',
+      'kind',
+      'text',
+      'command',
+      'requiresElevation',
+    });
+    return NetworkReadinessAction(
+      actionId: _requiredString(json, 'actionId'),
+      kind: NetworkReadinessActionKind.fromJson(_requiredValue(json, 'kind')),
+      text: _requiredString(json, 'text'),
+      command: _nullableString(json, 'command'),
+      requiresElevation: _requiredBool(json, 'requiresElevation'),
+    );
+  }
+
+  final String actionId;
+  final NetworkReadinessActionKind kind;
+  final String text;
+  final String? command;
+  final bool requiresElevation;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'actionId': actionId,
+    'kind': kind.wireValue,
+    'text': text,
+    'command': command,
+    'requiresElevation': requiresElevation,
+  };
+}
+
+class NetworkReadinessCheck {
+  const NetworkReadinessCheck({
+    required this.id,
+    required this.status,
+    required this.failureCategory,
+    required this.summary,
+    required this.evidence,
+    required this.nextActions,
+  });
+
+  factory NetworkReadinessCheck.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'id',
+      'status',
+      'failureCategory',
+      'summary',
+      'evidence',
+      'nextActions',
+    });
+    return NetworkReadinessCheck(
+      id: _requiredString(json, 'id'),
+      status: NetworkReadinessCheckStatus.fromJson(
+        _requiredValue(json, 'status'),
+      ),
+      failureCategory: _nullableValue(
+        json,
+        'failureCategory',
+        NetworkReadinessFailureCategory.fromJson,
+      ),
+      summary: _requiredString(json, 'summary'),
+      evidence: _requiredMap(json, 'evidence'),
+      nextActions: _requiredObjectList(
+        json,
+        'nextActions',
+        NetworkReadinessAction.fromJson,
+      ),
+    );
+  }
+
+  final String id;
+  final NetworkReadinessCheckStatus status;
+  final NetworkReadinessFailureCategory? failureCategory;
+  final String summary;
+  final Map<String, dynamic> evidence;
+  final List<NetworkReadinessAction> nextActions;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'id': id,
+    'status': status.wireValue,
+    'failureCategory': failureCategory?.wireValue,
+    'summary': summary,
+    'evidence': evidence,
+    'nextActions': nextActions
+        .map((NetworkReadinessAction action) => action.toJson())
+        .toList(growable: false),
+  };
+}
+
+class NetworkReadinessReport {
+  const NetworkReadinessReport({
+    required this.schemaVersion,
+    required this.checkedAt,
+    required this.input,
+    required this.overall,
+    required this.privilege,
+    required this.checks,
+  });
+
+  factory NetworkReadinessReport.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'schemaVersion',
+      'checkedAt',
+      'input',
+      'overall',
+      'privilege',
+      'checks',
+    });
+    return NetworkReadinessReport(
+      schemaVersion: _requiredInt(json, 'schemaVersion'),
+      checkedAt: _requiredString(json, 'checkedAt'),
+      input: NetworkReadinessInput.fromJson(_requiredMap(json, 'input')),
+      overall: NetworkReadinessOverall.fromJson(_requiredValue(json, 'overall')),
+      privilege: NetworkReadinessPrivilege.fromJson(
+        _requiredValue(json, 'privilege'),
+      ),
+      checks: _requiredObjectList(
+        json,
+        'checks',
+        NetworkReadinessCheck.fromJson,
+      ),
+    );
+  }
+
+  final int schemaVersion;
+  final String checkedAt;
+  final NetworkReadinessInput input;
+  final NetworkReadinessOverall overall;
+  final NetworkReadinessPrivilege privilege;
+  final List<NetworkReadinessCheck> checks;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'schemaVersion': schemaVersion,
+    'checkedAt': checkedAt,
+    'input': input.toJson(),
+    'overall': overall.wireValue,
+    'privilege': privilege.wireValue,
+    'checks': checks
+        .map((NetworkReadinessCheck check) => check.toJson())
+        .toList(growable: false),
+  };
+}
+
+class NetworkReadinessState {
+  const NetworkReadinessState({
+    required this.result,
+    required this.sequence,
+    required this.inputHash,
+    required this.stale,
+  });
+
+  factory NetworkReadinessState.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'result',
+      'sequence',
+      'inputHash',
+      'stale',
+    });
+    return NetworkReadinessState(
+      result: _nullableObject(
+        json,
+        'result',
+        NetworkReadinessReport.fromJson,
+      ),
+      sequence: _nullableInt(json, 'sequence'),
+      inputHash: _nullableString(json, 'inputHash'),
+      stale: _requiredBool(json, 'stale'),
+    );
+  }
+
+  final NetworkReadinessReport? result;
+  final int? sequence;
+  final String? inputHash;
+  final bool stale;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'result': result?.toJson(),
+    'sequence': sequence,
+    'inputHash': inputHash,
+    'stale': stale,
   };
 }
 
@@ -1798,6 +2212,13 @@ int? _nullableInt(Map<String, dynamic> json, String key) {
   if (value == null) return null;
   if (value is int) return value;
   throw FormatException('Missing or invalid nullable integer field: ' + key);
+}
+
+bool? _nullableBool(Map<String, dynamic> json, String key) {
+  final Object? value = _requiredValue(json, key);
+  if (value == null) return null;
+  if (value is bool) return value;
+  throw FormatException('Missing or invalid nullable boolean field: ' + key);
 }
 
 double _requiredDouble(Map<String, dynamic> json, String key) {

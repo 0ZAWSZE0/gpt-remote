@@ -82,6 +82,7 @@ void main() {
                 logRetentionDays: 3,
                 lanAddress: '192.168.1.20',
                 supervisorLoginStart: false,
+                operationsAppLoginStart: true,
               ),
             ).toJson(),
           ),
@@ -100,15 +101,57 @@ void main() {
         logRetentionDays: 3,
         lanAddress: '192.168.1.20',
         supervisorLoginStart: false,
+        operationsAppLoginStart: true,
       ),
     );
     expect(saved.settings.lanAddress, '192.168.1.20');
+    expect(saved.settings.operationsAppLoginStart, isTrue);
     expect(bodies.single, <String, dynamic>{
       'healthIntervalSeconds': 30,
       'logRetentionDays': 3,
       'lanAddress': '192.168.1.20',
       'supervisorLoginStart': false,
+      'operationsAppLoginStart': true,
     });
+  });
+
+  test('uses only loopback Network Readiness endpoints', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final requests = <String>[];
+    server.listen((request) async {
+      requests.add('${request.method} ${request.uri.path}');
+      request.response
+        ..statusCode = HttpStatus.ok
+        ..headers.contentType = ContentType.json
+        ..write(
+          jsonEncode(
+            testNetworkReadinessState(
+              result: testNetworkReadinessReport(
+                overall: NetworkReadinessOverall.insufficientPrivileges,
+              ),
+              sequence: 17,
+            ).toJson(),
+          ),
+        );
+      await request.response.close();
+    });
+    final client = LoopbackSupervisorConfigurationClient(
+      testConnectedSession(port: server.port),
+    );
+
+    final latest = await client.getLatestNetworkReadiness();
+    final checked = await client.checkNetworkReadiness();
+
+    expect(latest.sequence, 17);
+    expect(
+      checked.result?.overall,
+      NetworkReadinessOverall.insufficientPrivileges,
+    );
+    expect(requests, <String>[
+      'GET /v1/network-readiness/latest',
+      'POST /v1/network-readiness/check',
+    ]);
   });
 
   test('surfaces strict validation errors from the Supervisor', () async {

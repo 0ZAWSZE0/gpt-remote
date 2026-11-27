@@ -1703,6 +1703,156 @@
           }
         }
       }
+    },
+    "/v1/network-readiness/check": {
+      "post": {
+        "operationId": "checkNetworkReadiness",
+        "summary": "Run the fixed read-only LAN preflight and persist its structured result",
+        "parameters": [
+          {
+            "name": "X-Operations-Protocol-Major",
+            "in": "header",
+            "required": true,
+            "description": "Major version implemented by the Operations App.",
+            "schema": {
+              "type": "integer",
+              "const": 1
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Persisted Network Readiness result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkReadinessState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "LAN address is not configured or the result cannot be accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Untrusted browser Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Unsupported operations protocol major",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Read-only preflight could not produce a valid structured report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/network-readiness/latest": {
+      "get": {
+        "operationId": "getLatestNetworkReadiness",
+        "summary": "Read the latest persisted Network Readiness result and detect stale inputs",
+        "parameters": [
+          {
+            "name": "X-Operations-Protocol-Major",
+            "in": "header",
+            "required": true,
+            "description": "Major version implemented by the Operations App.",
+            "schema": {
+              "type": "integer",
+              "const": 1
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Latest Network Readiness result, or null when no check has run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkReadinessState"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Untrusted browser Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Unsupported operations protocol major",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2927,7 +3077,8 @@
           "healthIntervalSeconds",
           "logRetentionDays",
           "lanAddress",
-          "supervisorLoginStart"
+          "supervisorLoginStart",
+          "operationsAppLoginStart"
         ],
         "properties": {
           "healthIntervalSeconds": {
@@ -2945,13 +3096,17 @@
           },
           "supervisorLoginStart": {
             "type": "boolean"
+          },
+          "operationsAppLoginStart": {
+            "type": "boolean",
+            "default": false
           }
         }
       },
       "GlobalSettingsState": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["revision", "updatedAt", "settings"],
+        "required": ["revision", "updatedAt", "settings", "effects"],
         "properties": {
           "revision": {
             "type": "integer",
@@ -2963,6 +3118,248 @@
           },
           "settings": {
             "$ref": "#/components/schemas/GlobalSettings"
+          },
+          "effects": {
+            "$ref": "#/components/schemas/GlobalSettingsEffects"
+          }
+        }
+      },
+      "SettingEffectStatus": {
+        "type": "string",
+        "enum": ["applied", "failed", "unsupported"]
+      },
+      "SettingEffect": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status", "message"],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/SettingEffectStatus"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "StartupSettingEffect": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requested", "observed", "status", "message"],
+        "properties": {
+          "requested": {
+            "type": "boolean"
+          },
+          "observed": {
+            "type": ["boolean", "null"]
+          },
+          "status": {
+            "$ref": "#/components/schemas/SettingEffectStatus"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "GlobalSettingsEffects": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "healthInterval",
+          "logRetention",
+          "supervisorLoginStart",
+          "operationsAppLoginStart"
+        ],
+        "properties": {
+          "healthInterval": {
+            "$ref": "#/components/schemas/SettingEffect"
+          },
+          "logRetention": {
+            "$ref": "#/components/schemas/SettingEffect"
+          },
+          "supervisorLoginStart": {
+            "$ref": "#/components/schemas/StartupSettingEffect"
+          },
+          "operationsAppLoginStart": {
+            "$ref": "#/components/schemas/StartupSettingEffect"
+          }
+        }
+      },
+      "NetworkReadinessOverall": {
+        "type": "string",
+        "enum": ["pass", "partial", "insufficient_privileges", "fail"]
+      },
+      "NetworkReadinessCheckStatus": {
+        "type": "string",
+        "enum": ["pass", "partial", "insufficient_privileges", "fail"]
+      },
+      "NetworkReadinessPrivilege": {
+        "type": "string",
+        "enum": ["elevated", "standard"]
+      },
+      "NetworkReadinessActionKind": {
+        "type": "string",
+        "enum": ["instruction", "action"]
+      },
+      "NetworkReadinessFailureCategory": {
+        "type": "string",
+        "enum": [
+          "target_invalid",
+          "network_unavailable",
+          "listener_missing",
+          "health_unreachable",
+          "firewall_unavailable",
+          "firewall_misconfigured",
+          "public_exposure",
+          "preflight_incomplete",
+          "insufficient_privileges"
+        ]
+      },
+      "NetworkReadinessInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["lanAddress", "gatewayPort"],
+        "properties": {
+          "lanAddress": {
+            "type": "string"
+          },
+          "gatewayPort": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        }
+      },
+      "NetworkReadinessAction": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "actionId",
+          "kind",
+          "text",
+          "command",
+          "requiresElevation"
+        ],
+        "properties": {
+          "actionId": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/NetworkReadinessActionKind"
+          },
+          "text": {
+            "type": "string"
+          },
+          "command": {
+            "type": ["string", "null"]
+          },
+          "requiresElevation": {
+            "type": "boolean"
+          }
+        }
+      },
+      "NetworkReadinessCheck": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "status",
+          "failureCategory",
+          "summary",
+          "evidence",
+          "nextActions"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/NetworkReadinessCheckStatus"
+          },
+          "failureCategory": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NetworkReadinessFailureCategory"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "object"
+          },
+          "nextActions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NetworkReadinessAction"
+            }
+          }
+        }
+      },
+      "NetworkReadinessReport": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "checkedAt",
+          "input",
+          "overall",
+          "privilege",
+          "checks"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "checkedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "input": {
+            "$ref": "#/components/schemas/NetworkReadinessInput"
+          },
+          "overall": {
+            "$ref": "#/components/schemas/NetworkReadinessOverall"
+          },
+          "privilege": {
+            "$ref": "#/components/schemas/NetworkReadinessPrivilege"
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NetworkReadinessCheck"
+            }
+          }
+        }
+      },
+      "NetworkReadinessState": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["result", "sequence", "inputHash", "stale"],
+        "properties": {
+          "result": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NetworkReadinessReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sequence": {
+            "type": ["integer", "null"],
+            "minimum": 1
+          },
+          "inputHash": {
+            "type": ["string", "null"]
+          },
+          "stale": {
+            "type": "boolean"
           }
         }
       }

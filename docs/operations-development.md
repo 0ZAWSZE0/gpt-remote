@@ -76,7 +76,7 @@ The only editable startup fields are:
 - Gateway: `port` and `dataDirectory`.
 - Host Agent: `displayName` and `codexCliPath`.
 - Codex app-server: no independent fields; it inherits the Host Agent Codex CLI path.
-- Global hot settings: `healthIntervalSeconds`, `logRetentionDays`, `lanAddress`, and `supervisorLoginStart`.
+- Global hot settings: `healthIntervalSeconds`, `logRetentionDays`, `lanAddress`, `supervisorLoginStart`, and `operationsAppLoginStart`.
 
 Requests reject unknown fields, arbitrary arguments, environment maps, command snippets, relative paths, and unsupported service IDs. The Codex CLI path must be an existing absolute file. Gateway data directories must be absolute, non-root directories without `.` or `..` components. LAN addresses are accepted only when they are explicit RFC1918 IPv4 literals.
 
@@ -101,6 +101,33 @@ Rollback never happens automatically. The Owner confirms `rollback`, the Supervi
 
 Supervisor schema migration `3` owns these revision/pointer/attempt tables and the separate hot `app_settings` row. Migration number `2` remains reserved; ticket 09 owns migration `4`. The migration runner applies any missing numbered entry rather than assuming contiguous versions.
 
+## Global Settings and Network Readiness
+
+Migration `7` owns the ticket 13 additions: `app_settings.operations_app_login_start`, `network_readiness_result`, and `network_readiness_latest`. It does not renumber versions `1` through `4`; versions `5` and `6` remain reserved for other tickets. The migration runner applies missing numbered entries, so a database that has the ticket 09 journal can upgrade without losing its stream cursor or Desired State.
+
+Global settings remain hot settings rather than restartable Service Configuration revisions. `GET /v1/settings` and `PUT /v1/settings` return the persisted settings plus explicit effect evidence:
+
+- `healthIntervalSeconds`: validated to 5-60 seconds and applied immediately to steady probes. The stale threshold is raised when necessary so it cannot be shorter than the probe interval plus timeout and grace.
+- `logRetentionDays`: validated to 1-7 days and persisted. Ticket 10 owns redacted Log Excerpt retention, so this runtime reports `unsupported` instead of claiming that no logs are being retained.
+- `lanAddress`: null or an explicit RFC1918 IPv4 literal. Public, wildcard, loopback, and malformed addresses are rejected; no adapter is guessed.
+- `supervisorLoginStart`: toggles the fixed current-user `Service Supervisor` task's AtLogOn trigger. It never stores a password, changes the principal away from `InteractiveToken`, requests elevation, removes the task, or changes its manual `Run` capability.
+- `operationsAppLoginStart`: defaults to false and toggles the fixed current-user `Operations App` task's AtLogOn trigger with the same restrictions.
+
+If an explicit `GPT_REMOTE_OPERATIONS_HEALTH_INTERVAL_MS` runtime override is present, that schedule remains authoritative for the process. The persisted health interval is still validated and stored, but its effect reports `unsupported` for that process instead of silently overriding the explicit schedule. Without the override, saved health settings apply immediately to new and existing probe loops.
+
+Network Readiness is manual and read-only:
+
+```text
+POST /v1/network-readiness/check
+GET  /v1/network-readiness/latest
+```
+
+The Supervisor invokes the packaged `scripts/Test-LanReadiness.ps1 -OutputFormat Json` with the saved LAN address, Gateway port, and fixed timeout. It uses `powershell.exe` with fixed arguments and no shell, hidden-window creation, a 30-second process timeout, and bounded stdout/stderr reads. Oversized output terminates the process; it is not buffered without limit.
+
+The PowerShell preflight uses the configured address to inspect the intended interface and returns only structured evidence. The Supervisor validates schema version, input echo, timestamp, check IDs, duplicate checks, failure-category/remediation consistency, overall aggregation, and bounded redacted summaries before persisting. The report maps to `pass`, `partial`, `insufficient_privileges`, or `fail`; non-pass checks must include a failure category and a `Next:` remediation action. Standard users receive `insufficient_privileges` where firewall evidence cannot be trusted and are told to rerun from a separate elevated PowerShell.
+
+The check does not call `configure-firewall.ps1`, create/remove/modify firewall rules, change network profiles, start the Gateway, guess an adapter, or request UAC. The latest result is persisted with a stable hash of the preflight schema version, LAN address, and Gateway port; changing either input marks the latest result `stale`. The Operations App renders overall and per-check PASS, partial, insufficient-privilege, and failure states separately, including remediation commands and the no-auto-elevation warning.
+
 ## Desired State, Recovery, and Unmanaged Instances
 
 The Supervisor owns `%LOCALAPPDATA%\GPT Remote Operations\data\supervisor.db`. It opens and migrates this SQLite database before publishing the session descriptor. The database is separate from Gateway data and persists Desired State, recovery-attempt timestamps, the recovery-exhausted marker, stable-health evidence, immutable Service Configuration revisions and pointers, configuration attempts, hot global settings, the global stream sequence, durable Service Events, and durable Audit Entries.
@@ -121,7 +148,7 @@ A matching Gateway or Host Agent process that is already listening on the config
 
 ## Login Startup and Supervisor Recovery
 
-The Service Supervisor and fixed recovery helper are Windows GUI-subsystem release binaries. The current-user Task Scheduler adapter registers `Service Supervisor` under the current SID's `GPT Remote Operations` folder with an AtLogOn trigger, a ten-second delay, `IgnoreNew`, unlimited runtime, and `InteractiveToken` logon. It never stores a Windows password and never requests elevation. The task action is the absolute installed Supervisor executable with no arguments; the task remains manually runnable when startup is disabled by a later settings ticket.
+The Service Supervisor and fixed recovery helper are Windows GUI-subsystem release binaries. The current-user Task Scheduler adapter registers `Service Supervisor` under the current SID's `GPT Remote Operations` folder with an AtLogOn trigger, a ten-second delay, `IgnoreNew`, unlimited runtime, and `InteractiveToken` logon. It never stores a Windows password and never requests elevation. The task action is the absolute installed Supervisor executable with no arguments; ticket 13 toggles the trigger while leaving the task registered and manually runnable. A second fixed `Operations App` current-user task uses the same InteractiveToken, no-credential, least-privilege boundary and defaults to a disabled AtLogOn trigger.
 
 The fixed control endpoint is a current-user-only named pipe:
 

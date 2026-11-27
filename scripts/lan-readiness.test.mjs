@@ -109,6 +109,7 @@ function runPreflight({
   rawFacts,
   lanAddress = "192.168.110.101",
   port = 8787,
+  outputFormat = "Human",
 } = {}) {
   const fixtureRoot = mkdtempSync(
     path.join(tmpdir(), "gpt-remote-lan-preflight-")
@@ -132,6 +133,8 @@ function runPreflight({
         String(port),
         "-FactsPath",
         factsPath,
+        "-OutputFormat",
+        outputFormat,
       ],
       {
         cwd: repoRoot,
@@ -142,6 +145,35 @@ function runPreflight({
   } finally {
     rmSync(fixtureRoot, { recursive: true, force: true });
   }
+}
+
+function runPreflightJson(options = {}) {
+  const result = runPreflight({ ...options, outputFormat: "Json" });
+  let report;
+  try {
+    report = JSON.parse(result.stdout);
+  } catch (error) {
+    assert.fail(
+      `preflight did not emit JSON: ${error}\n${result.stdout}${result.stderr}`
+    );
+  }
+  return { result, report };
+}
+
+function readFirewallState() {
+  const command = [
+    "$ErrorActionPreference = 'Stop'",
+    "@(Get-NetFirewallRule | Sort-Object Name | Select-Object Name,Enabled,Direction,Action,Profile) | ConvertTo-Json -Depth 4 -Compress",
+  ].join("; ");
+  return spawnSync(
+    powershell,
+    ["-NoProfile", "-NonInteractive", "-Command", command],
+    {
+      cwd: repoRoot,
+      encoding: "utf8",
+      windowsHide: true,
+    }
+  );
 }
 
 function runConfigurePlan(facts = healthyFacts()) {
@@ -188,6 +220,120 @@ test("reports READY and exits zero when all LAN readiness checks pass", () => {
   assert.match(result.stdout, /PASS local health/);
   assert.match(result.stdout, /PASS LAN health/);
   assert.match(result.stdout, /PASS firewall rule/);
+});
+
+test("emits a structured PASS report in JSON mode", () => {
+  const { result, report } = runPreflightJson();
+
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.equal(report.schemaVersion, 1);
+  assert.equal(report.overall, "pass");
+  assert.equal(report.privilege, "elevated");
+  assert.deepEqual(report.input, {
+    lanAddress: "192.168.110.101",
+    gatewayPort: 8787,
+  });
+  assert.ok(report.checks.length >= 7);
+  assert.ok(report.checks.every((check) => check.status === "pass"));
+  assert.match(report.checkedAt, /^\d{4}-\d{2}-\d{2}T/);
+});
+
+test("maps unavailable non-privileged firewall evidence to partial", () => {
+  const facts = healthyFacts();
+  facts.firewall.activePolicyError = "Access is denied";
+  const { result, report } = runPreflightJson({ facts });
+
+  assert.equal(result.status, 1);
+  assert.equal(report.overall, "partial");
+  const exposure = report.checks.find(
+    (check) => check.id === "public_exposure"
+  );
+  assert.equal(exposure.status, "partial");
+  assert.equal(exposure.failureCategory, "firewall_unavailable");
+  assert.ok(exposure.nextActions.some((action) => action.requiresElevation));
+});
+
+test("maps standard-user firewall evidence to insufficient_privileges", () => {
+  const facts = healthyFacts();
+  facts.administrator = false;
+  facts.firewall.queryError = "Access is denied";
+  facts.firewall.rules = [];
+  facts.firewall.activePolicyError = "Access is denied";
+  const { result, report } = runPreflightJson({ facts });
+
+  assert.equal(result.status, 1);
+  assert.equal(report.overall, "insufficient_privileges");
+  assert.equal(report.privilege, "standard");
+  for (const id of ["privilege", "firewall_rule", "public_exposure"]) {
+    const check = report.checks.find((candidate) => candidate.id === id);
+    assert.equal(check.status, "insufficient_privileges", id);
+    assert.ok(check.nextActions.length > 0, id);
+  }
+  assert.ok(
+    report.checks
+      .flatMap((check) => check.nextActions)
+      .some((action) => action.text.includes("never elevates automatically"))
+  );
+});
+
+test("maps a LAN health failure to fail with Next remediation", () => {
+  const facts = healthyFacts();
+  facts.health.lan = {
+    reached: false,
+    statusCode: null,
+    ok: false,
+    service: null,
+    error: "request timed out",
+  };
+  const { result, report } = runPreflightJson({ facts });
+
+  assert.equal(result.status, 1);
+  assert.equal(report.overall, "fail");
+  const lanHealth = report.checks.find((check) => check.id === "lan_health");
+  assert.equal(lanHealth.status, "fail");
+  assert.equal(lanHealth.failureCategory, "health_unreachable");
+  assert.ok(
+    lanHealth.nextActions.some(
+      (action) =>
+        action.actionId === "open-firewall-remediation" &&
+        action.requiresElevation
+    )
+  );
+});
+
+test("keeps invalid target and incomplete facts machine-readable", () => {
+  const invalid = runPreflightJson({ lanAddress: "8.8.8.8" });
+  assert.equal(invalid.result.status, 2);
+  assert.equal(invalid.report.overall, "fail");
+  assert.equal(invalid.report.checks[0].id, "preflight");
+  assert.equal(
+    invalid.report.checks[0].failureCategory,
+    "preflight_incomplete"
+  );
+
+  const facts = healthyFacts();
+  delete facts.health.local;
+  const incomplete = runPreflightJson({ facts });
+  assert.equal(incomplete.result.status, 2);
+  assert.equal(incomplete.report.overall, "fail");
+  assert.match(incomplete.report.checks[0].summary, /incomplete/i);
+  assert.deepEqual(incomplete.report.checks[0].evidence.missingFacts, [
+    "health.local",
+  ]);
+});
+
+test("JSON readiness inspection leaves Windows firewall state unchanged", () => {
+  const before = readFirewallState();
+  assert.equal(before.status, 0, before.stderr || before.stdout);
+
+  const facts = healthyFacts();
+  facts.firewall.activePolicyError = "Access is denied";
+  const check = runPreflightJson({ facts });
+  assert.equal(check.result.status, 1);
+
+  const after = readFirewallState();
+  assert.equal(after.status, 0, after.stderr || after.stdout);
+  assert.equal(after.stdout, before.stdout);
 });
 
 test("fails with a start remediation when local health is missing", () => {
@@ -636,7 +782,6 @@ test("rejects an incomplete injected facts snapshot with exit code 2", () => {
   );
   assert.match(result.stdout, /LAN readiness: NOT READY/);
 });
-
 
 function assertRemediation(result, expected) {
   const output = `${result.stdout}${result.stderr}`;

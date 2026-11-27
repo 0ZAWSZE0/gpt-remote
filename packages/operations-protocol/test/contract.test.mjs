@@ -105,6 +105,11 @@ test("contract exposes confirmed, idempotent service operations and audit eviden
     websocket.properties.payload["x-contract-schemas"]["audit.entry"],
     "AuditEntry"
   );
+
+  assert.equal(
+    websocket.properties.payload["x-contract-schemas"]["network.readiness"],
+    "NetworkReadinessReport"
+  );
 });
 test("contract exposes paginated durable Service Event and Audit history", () => {
   const openapi = readJson("openapi.json");
@@ -414,7 +419,74 @@ test("contract exposes strict service configuration and hot global settings", ()
     "logRetentionDays",
     "lanAddress",
     "supervisorLoginStart",
+    "operationsAppLoginStart",
   ]);
+  assert.deepEqual(schemas.GlobalSettingsState.required, [
+    "revision",
+    "updatedAt",
+    "settings",
+    "effects",
+  ]);
+  assert.deepEqual(schemas.SettingEffectStatus.enum, [
+    "applied",
+    "failed",
+    "unsupported",
+  ]);
+  assert.ok(schemas.GlobalSettingsEffects);
   assert.ok(settings.get);
   assert.ok(settings.put);
+});
+
+test("contract exposes read-only Network Readiness results and remediation", () => {
+  const openapi = readJson("openapi.json");
+  const schemas = openapi.components.schemas;
+  const check = openapi.paths["/v1/network-readiness/check"];
+  const latest = openapi.paths["/v1/network-readiness/latest"];
+
+  assert.ok(check.post);
+  assert.ok(latest.get);
+  assert.equal(
+    check.post.responses["200"].content["application/json"].schema.$ref,
+    "#/components/schemas/NetworkReadinessState"
+  );
+  assert.equal(
+    latest.get.responses["200"].content["application/json"].schema.$ref,
+    "#/components/schemas/NetworkReadinessState"
+  );
+  assert.deepEqual(schemas.NetworkReadinessOverall.enum, [
+    "pass",
+    "partial",
+    "insufficient_privileges",
+    "fail",
+  ]);
+  assert.deepEqual(schemas.NetworkReadinessCheckStatus.enum, [
+    "pass",
+    "partial",
+    "insufficient_privileges",
+    "fail",
+  ]);
+  assert.deepEqual(schemas.NetworkReadinessAction.required, [
+    "actionId",
+    "kind",
+    "text",
+    "command",
+    "requiresElevation",
+  ]);
+  assert.deepEqual(schemas.NetworkReadinessReport.required, [
+    "schemaVersion",
+    "checkedAt",
+    "input",
+    "overall",
+    "privilege",
+    "checks",
+  ]);
+
+  const rust = readText("generated/rust/operations_contract.rs");
+  const dart = readText("dart/lib/operations_protocol.dart");
+  for (const source of [rust, dart]) {
+    assert.match(source, /SettingEffectStatus/);
+    assert.match(source, /NetworkReadinessReport/);
+    assert.match(source, /NetworkReadinessState/);
+    assert.match(source, /NetworkReadinessAction/);
+  }
 });

@@ -43,6 +43,9 @@ final class ServiceTreeController extends ChangeNotifier {
   final Map<ServiceId, ServiceConfigurationState> _configurations =
       <ServiceId, ServiceConfigurationState>{};
   GlobalSettingsState? _globalSettings;
+  NetworkReadinessState? _networkReadiness;
+  bool _checkingNetwork = false;
+  String? _networkError;
   _PendingSubmission? _pendingSubmission;
 
   ServiceTreeSnapshot? get snapshot => _snapshot;
@@ -71,6 +74,9 @@ final class ServiceTreeController extends ChangeNotifier {
   ServiceConfigurationState? configuration(ServiceId serviceId) =>
       _configurations[serviceId];
   GlobalSettingsState? get globalSettings => _globalSettings;
+  NetworkReadinessState? get networkReadiness => _networkReadiness;
+  bool get checkingNetwork => _checkingNetwork;
+  String? get networkError => _networkError;
 
   void start() {
     _listen();
@@ -131,9 +137,16 @@ final class ServiceTreeController extends ChangeNotifier {
         case EventType.serviceEvent:
         case EventType.logExcerpt:
         case EventType.notification:
-        case EventType.networkReadiness:
         case EventType.auditEntry:
           break;
+        case EventType.networkReadiness:
+          final report = NetworkReadinessReport.fromJson(envelope.payload);
+          _networkReadiness = NetworkReadinessState(
+            result: report,
+            sequence: envelope.sequence,
+            inputHash: _networkReadiness?.inputHash,
+            stale: false,
+          );
       }
       if (!isSnapshot) {
         _lastSequence = envelope.sequence;
@@ -248,6 +261,8 @@ final class ServiceTreeController extends ChangeNotifier {
     _notify();
     try {
       _globalSettings = await _configurationClient.saveGlobalSettings(settings);
+      _networkReadiness = await _configurationClient
+          .getLatestNetworkReadiness();
     } on SupervisorConfigurationException catch (error) {
       _configurationError = error.remediation == null
           ? '${error.code}：${error.message}'
@@ -256,6 +271,25 @@ final class ServiceTreeController extends ChangeNotifier {
       _configurationError = 'configuration_failed：$error';
     } finally {
       _savingConfiguration = false;
+      _notify();
+    }
+  }
+
+  Future<void> runNetworkReadinessCheck() async {
+    if (_checkingNetwork) return;
+    _checkingNetwork = true;
+    _networkError = null;
+    _notify();
+    try {
+      _networkReadiness = await _configurationClient.checkNetworkReadiness();
+    } on SupervisorConfigurationException catch (error) {
+      _networkError = error.remediation == null
+          ? '${error.code}：${error.message}'
+          : '${error.code}：${error.message} ${error.remediation}';
+    } on Object catch (error) {
+      _networkError = 'network_preflight_unavailable：$error';
+    } finally {
+      _checkingNetwork = false;
       _notify();
     }
   }
@@ -288,12 +322,14 @@ final class ServiceTreeController extends ChangeNotifier {
         _configurationClient.getServiceConfiguration(ServiceId.gateway),
         _configurationClient.getServiceConfiguration(ServiceId.hostAgent),
         _configurationClient.getGlobalSettings(),
+        _configurationClient.getLatestNetworkReadiness(),
       ]);
       _configurations[ServiceId.gateway] =
           results[0] as ServiceConfigurationState;
       _configurations[ServiceId.hostAgent] =
           results[1] as ServiceConfigurationState;
       _globalSettings = results[2] as GlobalSettingsState;
+      _networkReadiness = results[3] as NetworkReadinessState;
       _configurationError = null;
     } on SupervisorConfigurationException catch (error) {
       _configurationError = error.remediation == null

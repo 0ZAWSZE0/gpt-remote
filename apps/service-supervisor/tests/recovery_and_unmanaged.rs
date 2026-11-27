@@ -270,6 +270,10 @@ impl TaskSchedulerPort for SpawnTaskScheduler {
     fn query(&self) -> anyhow::Result<Option<TaskSnapshot>> {
         Ok(Some(enabled_task_snapshot()))
     }
+
+    fn set_logon_trigger_enabled(&self, _enabled: bool) -> anyhow::Result<TaskSnapshot> {
+        Ok(enabled_task_snapshot())
+    }
 }
 
 fn enabled_task_snapshot() -> TaskSnapshot {
@@ -289,6 +293,7 @@ fn enabled_task_snapshot() -> TaskSnapshot {
         restart_interval: "PT1M".to_string(),
         trigger_type: 9,
         trigger_delay: "PT10S".to_string(),
+        trigger_enabled: true,
         action_path: "test-supervisor.exe".to_string(),
         action_arguments: String::new(),
         action_working_directory: "C:\\test".to_string(),

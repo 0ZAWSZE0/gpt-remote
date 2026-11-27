@@ -9,13 +9,26 @@ param(
   [ValidateRange(1, 30)]
   [int]$TimeoutSeconds = 3,
 
-  [string]$FactsPath
+  [string]$FactsPath,
+
+  [ValidateSet("Human", "Json")]
+  [string]$OutputFormat = "Human"
 )
 
 $ErrorActionPreference = "Stop"
 Import-Module (Join-Path $PSScriptRoot "lan-readiness.psm1") -Force
+Import-Module (Join-Path $PSScriptRoot "lan-readiness-report.psm1") -Force
 
 if (-not (Test-GptRemoteRfc1918IPv4 -AddressText $LanAddress)) {
+  if ($OutputFormat -eq "Json") {
+    $report = New-GptRemotePreflightFailureReport `
+      -LanAddress $LanAddress `
+      -Port $Port `
+      -Summary "$LanAddress is not an explicit RFC1918 private IPv4 address." `
+      -MissingFacts @("input.lanAddress")
+    Write-GptRemoteReadinessJson -Report $report
+    exit 2
+  }
   Write-Host "FAIL target: $LanAddress is not an RFC1918 private IPv4 address"
   Write-Host "LAN readiness: NOT READY"
   Write-Host "Next: pass the intended private-LAN IPv4 address assigned to the Gateway host."
@@ -33,6 +46,15 @@ try {
   }
 } catch {
   $message = ([string]$_.Exception.Message -split "`r?`n")[0].Trim()
+  if ($OutputFormat -eq "Json") {
+    $report = New-GptRemotePreflightFailureReport `
+      -LanAddress $LanAddress `
+      -Port $Port `
+      -Summary "LAN readiness facts could not be collected ($message)." `
+      -MissingFacts @("facts")
+    Write-GptRemoteReadinessJson -Report $report
+    exit 2
+  }
   Write-Host "FAIL facts: could not collect LAN readiness facts ($message)"
   Write-Host "LAN readiness: NOT READY"
   Write-Host "Next: rerun with valid facts or check that the Windows network cmdlets are available"
@@ -76,10 +98,31 @@ if ($facts.firewall) {
 
 $missingFacts = @($missingFacts) + @($nestedMissing)
 if ($missingFacts.Count -gt 0) {
+  if ($OutputFormat -eq "Json") {
+    $report = New-GptRemotePreflightFailureReport `
+      -LanAddress $LanAddress `
+      -Port $Port `
+      -Summary "LAN readiness facts are incomplete and cannot be mapped safely." `
+      -MissingFacts $missingFacts
+    Write-GptRemoteReadinessJson -Report $report
+    exit 2
+  }
   Write-Host "FAIL facts: missing required fields: $($missingFacts -join ', ')"
   Write-Host "LAN readiness: NOT READY"
   Write-Host "Next: provide a complete LAN readiness facts fixture"
   exit 2
+}
+
+if ($OutputFormat -eq "Json") {
+  $report = New-GptRemoteReadinessReport `
+    -LanAddress $LanAddress `
+    -Port $Port `
+    -Facts $facts
+  Write-GptRemoteReadinessJson -Report $report
+  if ($report.overall -eq "pass") {
+    exit 0
+  }
+  exit 1
 }
 
 $targetInterface = $facts.targetInterface

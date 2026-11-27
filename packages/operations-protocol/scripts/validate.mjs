@@ -240,8 +240,44 @@ assert(
       "logRetentionDays",
       "lanAddress",
       "supervisorLoginStart",
+      "operationsAppLoginStart",
     ]),
   "Global Settings fields are not frozen"
+);
+assert(
+  JSON.stringify(openapi.components.schemas.GlobalSettingsState.required) ===
+    JSON.stringify(["revision", "updatedAt", "settings", "effects"]),
+  "Global Settings effect state is not frozen"
+);
+for (const route of [
+  "/v1/network-readiness/check",
+  "/v1/network-readiness/latest",
+]) {
+  assert(openapi.paths[route], `${route} must be present`);
+}
+for (const name of [
+  "GlobalSettingsEffects",
+  "NetworkReadinessReport",
+  "NetworkReadinessCheck",
+  "NetworkReadinessAction",
+  "NetworkReadinessState",
+]) {
+  const schema = openapi.components?.schemas?.[name];
+  assert(schema?.type === "object", name + " must be an object schema");
+  assert(
+    schema.additionalProperties === false,
+    name + " must reject unknown fields"
+  );
+}
+assert(
+  JSON.stringify(openapi.components?.schemas?.SettingEffectStatus?.enum) ===
+    JSON.stringify(["applied", "failed", "unsupported"]),
+  "Setting effect states are not frozen"
+);
+assert(
+  JSON.stringify(openapi.components.schemas.NetworkReadinessOverall.enum) ===
+    JSON.stringify(["pass", "partial", "insufficient_privileges", "fail"]),
+  "Network Readiness overall states are not frozen"
 );
 assert(
   openapi.components.schemas.OperationAction.enum.includes("rollback"),

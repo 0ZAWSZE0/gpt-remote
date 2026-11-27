@@ -23,6 +23,10 @@ abstract interface class SupervisorConfigurationClient {
   Future<GlobalSettingsState> getGlobalSettings();
 
   Future<GlobalSettingsState> saveGlobalSettings(GlobalSettings settings);
+
+  Future<NetworkReadinessState> getLatestNetworkReadiness();
+
+  Future<NetworkReadinessState> checkNetworkReadiness();
 }
 
 typedef SupervisorConfigurationClientFactory =
@@ -127,6 +131,24 @@ final class LoopbackSupervisorConfigurationClient
       body: settings.toJson(),
     );
     return GlobalSettingsState.fromJson(body);
+  }
+
+  @override
+  Future<NetworkReadinessState> getLatestNetworkReadiness() async {
+    final body = await _request(
+      method: 'GET',
+      path: operationsNetworkReadinessLatestPath,
+    );
+    return NetworkReadinessState.fromJson(body);
+  }
+
+  @override
+  Future<NetworkReadinessState> checkNetworkReadiness() async {
+    final body = await _request(
+      method: 'POST',
+      path: operationsNetworkReadinessCheckPath,
+    );
+    return NetworkReadinessState.fromJson(body);
   }
 
   Future<Map<String, dynamic>> _request({

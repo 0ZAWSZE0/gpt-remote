@@ -2,7 +2,8 @@ use crate::definition::ServiceDefinition;
 use crate::operations_contract::{
     AppServerInitializationState, AppServerObservation, AuditEntry, AuditOutcome, AuditSeverity,
     DesiredState, EventEnvelope, EventSeverity, EventType, FailureCategory, GatewayConnectivity,
-    HealthEvidence, HealthProbeResult, HealthState, InstanceKind, LifecycleState, OperationAction,
+    HealthEvidence, HealthProbeResult, HealthState, InstanceKind, LifecycleState,
+    NetworkReadinessOverall, NetworkReadinessReport, NetworkReadinessState, OperationAction,
     OperationStatus, PROTOCOL_MAJOR, PROTOCOL_VERSION, ServiceEvent, ServiceEventKind, ServiceId,
     ServiceObservation, ServiceOperation, ServiceTreeSnapshot, StackSummary,
 };
@@ -807,6 +808,56 @@ impl ObservationStore {
         message: impl Into<String>,
     ) -> Option<AuditEntry> {
         self.record_operation_audit(operation, outcome, message, AuditSeverity::High)
+    }
+
+    pub fn publish_network_readiness(
+        &self,
+        report: &NetworkReadinessReport,
+        input_hash: &str,
+    ) -> anyhow::Result<NetworkReadinessState> {
+        let state_store = self.state_store.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("Network Readiness requires durable Supervisor state")
+        })?;
+        let state = state_store.append_network_readiness(report, input_hash)?;
+        let sequence = state.sequence.unwrap_or_default();
+        let payload = serde_json::to_value(report).expect("serialize Network Readiness report");
+        let mut inner = self.inner.lock().expect("observation store poisoned");
+        inner.sequence = inner.sequence.max(sequence);
+        inner.broadcast(sequence, EventType::NetworkReadiness, payload);
+        Ok(state)
+    }
+
+    pub fn record_network_readiness_audit(
+        &self,
+        state: &NetworkReadinessState,
+    ) -> Option<AuditEntry> {
+        let report = state.result.as_ref()?;
+        let overall = match report.overall {
+            NetworkReadinessOverall::Pass => "pass",
+            NetworkReadinessOverall::Partial => "partial",
+            NetworkReadinessOverall::InsufficientPrivileges => "insufficient_privileges",
+            NetworkReadinessOverall::Fail => "fail",
+        };
+        let operation_id = format!("network-readiness-{}", state.sequence.unwrap_or_default());
+        let mut inner = self.inner.lock().expect("observation store poisoned");
+        inner.publish_audit(AuditEntry {
+            id: Uuid::new_v4().to_string(),
+            sequence: 0,
+            service_id: ServiceId::Gateway,
+            operation_id: operation_id.clone(),
+            client_operation_id: operation_id,
+            action: OperationAction::Inspect,
+            severity: AuditSeverity::High,
+            outcome: if report.overall == NetworkReadinessOverall::Pass {
+                AuditOutcome::Succeeded
+            } else {
+                AuditOutcome::Failed
+            },
+            occurred_at: timestamp(),
+            message: format!(
+                "Network Readiness read-only check completed with overall result {overall}."
+            ),
+        })
     }
 
     pub fn record_service_event(

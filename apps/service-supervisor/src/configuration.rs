@@ -57,7 +57,7 @@ pub fn parse_service_configuration(
 pub fn parse_global_settings(value: Value) -> Result<GlobalSettings, ConfigurationValidationError> {
     let settings = serde_json::from_value::<GlobalSettings>(value).map_err(|error| {
         ConfigurationValidationError::new(format!(
-            "Global settings must contain exactly healthIntervalSeconds, logRetentionDays, lanAddress, and supervisorLoginStart: {error}"
+            "Global settings must contain exactly healthIntervalSeconds, logRetentionDays, lanAddress, supervisorLoginStart, and operationsAppLoginStart: {error}"
         ))
     })?;
     if !(5..=60).contains(&settings.health_interval_seconds) {

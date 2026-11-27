@@ -8,6 +8,7 @@ use crate::operations_contract::{
 };
 use crate::persistence::StateStore;
 use crate::runtime::RootServiceRuntime;
+use crate::settings::HealthSchedule;
 use crate::stack::{StackOperationCoordinator, SubmittedStackOperation};
 use reqwest::Client;
 use std::sync::Arc;
@@ -43,6 +44,7 @@ impl ServiceRuntimeCoordinator {
         state_store: StateStore,
         host_management_port: u16,
         host_management_token: &str,
+        health_schedule: HealthSchedule,
     ) -> Self {
         let host_agent_definition =
             ServiceDefinition::host_agent(config, host_management_port, host_management_token);
@@ -50,12 +52,18 @@ impl ServiceRuntimeCoordinator {
             .management
             .clone()
             .expect("Host Agent definition must include management endpoint");
-        let gateway = RootServiceRuntime::start(config, observations.clone(), state_store.clone());
+        let gateway = RootServiceRuntime::start(
+            config,
+            observations.clone(),
+            state_store.clone(),
+            health_schedule.clone(),
+        );
         let host_agent = RootServiceRuntime::new(
             host_agent_definition,
             observations.clone(),
             state_store.clone(),
             config,
+            health_schedule,
         );
         let submission_gate = Arc::new(Mutex::new(()));
         let stack = StackOperationCoordinator::new(
