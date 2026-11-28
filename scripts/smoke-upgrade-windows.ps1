@@ -46,7 +46,7 @@ $taskNames = @("$taskRoot\Service Supervisor", "$taskRoot\Operations App")
 $httpClient = $null
 $originalEnvironment = @{}
 $launchEnvironmentNames = @(
-  'GPT_REMOTE_OPERATIONS_RUNTIME_DIR','GPT_REMOTE_OPERATIONS_DATA_DIR',
+  'GPT_REMOTE_OPERATIONS_RUNTIME_DIR','GPT_REMOTE_OPERATIONS_CONTROL_PIPE','GPT_REMOTE_OPERATIONS_DATA_DIR',
   'GPT_REMOTE_OPERATIONS_GATEWAY_DATA_DIR','GPT_REMOTE_OPERATIONS_HOST_AGENT_DATA_DIR',
   'GPT_REMOTE_OPERATIONS_GATEWAY_PORT','GPT_REMOTE_OPERATIONS_CODEX_PATH',
   'GPT_REMOTE_FIXTURE_APP_SERVER_PID_FILE','GPT_REMOTE_OPERATIONS_HEALTH_INTERVAL_MS',
@@ -218,6 +218,7 @@ try {
   $env:GPT_REMOTE_OPERATIONS_CODEX_PATH = $fixtureCommandPath
   $env:GPT_REMOTE_FIXTURE_APP_SERVER_PID_FILE = $appServerPidFile
   $env:GPT_REMOTE_OPERATIONS_RUNTIME_DIR = $runtimeDir
+  $env:GPT_REMOTE_OPERATIONS_CONTROL_PIPE = '\\.\pipe\GPTRemoteOperations.Upgrade.' + [guid]::NewGuid().ToString('N')
   $env:GPT_REMOTE_OPERATIONS_DATA_DIR = Join-Path $dataRoot 'data'
   $env:GPT_REMOTE_OPERATIONS_GATEWAY_DATA_DIR = Join-Path $dataRoot 'gateway-data'
   $env:GPT_REMOTE_OPERATIONS_HOST_AGENT_DATA_DIR = Join-Path $dataRoot 'host-agent-data'
@@ -279,7 +280,8 @@ try {
   $dataMarkerHash = (Get-FileHash -LiteralPath (Join-Path $dataRoot 'upgrade-data-marker.txt') -Algorithm SHA256).Hash.ToLowerInvariant()
   $supervisorAPid = [int]$initial.pid
   $taskXmlA = Get-TaskXml
-  if (-not $taskXmlA -or $taskXmlA -notmatch [regex]::Escape("versions\$versionA\gpt-remote-service-supervisor.exe")) { throw 'Task A does not target the active A Supervisor.' }
+  $taskAPattern = 'versions[/\\]' + [regex]::Escape($versionA) + '[/\\]gpt-remote-service-supervisor\.exe'
+  if (-not $taskXmlA -or $taskXmlA -notmatch $taskAPattern) { throw 'Task A does not target the active A Supervisor.' }
 
   $failureExitCode = Invoke-Installer -Path $failureInstallerB
   $rollback = Wait-GatewayRunning -Token ([string]$initial.instanceId)
@@ -288,7 +290,7 @@ try {
   if ($null -eq (Get-Process -Id $supervisorAPid -ErrorAction SilentlyContinue)) { } else { throw 'Old Supervisor A process survived the upgrade shutdown path.' }
   $failureState = Wait-ForValue -Label 'rollback upgrade state' -TimeoutSeconds 30 -Probe { if (Test-Path -LiteralPath $upgradeStatePath -PathType Leaf) { $candidate = Get-Content -LiteralPath $upgradeStatePath -Raw | ConvertFrom-Json; if ($candidate.phase -eq 'rolled_back') { return $candidate } }; return $null }
   $taskXmlAfterFailure = Get-TaskXml
-  if ($taskXmlAfterFailure -notmatch [regex]::Escape("versions\$versionA\gpt-remote-service-supervisor.exe")) { throw 'Rollback did not restore the A task action.' }
+  if ($taskXmlAfterFailure -notmatch $taskAPattern) { throw 'Rollback did not restore the A task action.' }
   $desiredAfterFailure = Assert-RestoredDesiredState -Label 'Rollback'
   if ((Get-FileHash -LiteralPath (Join-Path $dataRoot 'upgrade-data-marker.txt') -Algorithm SHA256).Hash.ToLowerInvariant() -ne $dataMarkerHash) { throw 'Rollback changed the operational data marker.' }
 
@@ -298,7 +300,8 @@ try {
   $activeB = Get-ActiveVersion
   if ($activeB.version -ne $versionB) { throw 'Normal upgrade did not activate version B.' }
   $taskXmlB = Get-TaskXml
-  if ($taskXmlB -notmatch [regex]::Escape("versions\$versionB\gpt-remote-service-supervisor.exe")) { throw 'Upgrade did not re-register the task to version B.' }
+  $taskBPattern = 'versions[/\\]' + [regex]::Escape($versionB) + '[/\\]gpt-remote-service-supervisor\.exe'
+  if ($taskXmlB -notmatch $taskBPattern) { throw 'Upgrade did not re-register the task to version B.' }
   $desiredAfterUpgrade = Assert-RestoredDesiredState -Label 'Normal upgrade'
   $activatedState = Wait-ForValue -Label 'activated upgrade state' -TimeoutSeconds 30 -Probe { if (Test-Path -LiteralPath $upgradeStatePath -PathType Leaf) { $candidate = Get-Content -LiteralPath $upgradeStatePath -Raw | ConvertFrom-Json; if ($candidate.phase -eq 'activated') { return $candidate } }; return $null }
   $manifestA = Assert-ManifestIntegrity -Version $versionA
