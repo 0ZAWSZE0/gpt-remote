@@ -67,6 +67,22 @@ pnpm host-agent
 
 Operations App、Service Supervisor 与 operations protocol 的开发说明见 `docs/operations-development.md`。Flutter 必须通过仓库内 wrapper 调用，不得依赖 PATH 中的环境版本。
 
+当前 Windows 发布流程提供 per-user Inno Setup 安装包：
+
+```powershell
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/package-windows.ps1
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/install-windows.ps1 `
+  -InstallerPath output/installer/GPT-Remote-Operations-0.1.0-x64.exe
+```
+
+安装包会注册当前用户 Supervisor 登录任务、Operations App 快捷方式和通知身份，无需管理员权限。卸载默认保留本地 Operations 数据：
+
+```powershell
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/uninstall-windows.ps1
+```
+
+正常升级备份只包含 Supervisor 状态、Host Agent identity、Desired State、任务状态和 Operations 自己的回滚记录，不读取或恢复 Gateway SQLite。只有安装器中显式确认的一次性 legacy migration 会以只读 SQLite backup 复制旧 Gateway 数据到新目标，并校验源数据库/WAL/SHM 未改变。
+
 ## 局域网访问
 
 Gateway 启动后，在**管理员 PowerShell** 中用明确的本机局域网 IPv4 地址运行只读预检：
@@ -255,12 +271,13 @@ pnpm live:smoke
 
 ## 当前限制
 
-- 尚未提供 Tauri Tray 和 Windows 安装包。
+- 已提供 per-user Windows 安装包、Operations App 和 Supervisor 登录任务；尚未提供 tray 模式。
 - 附件上传与 24 小时 Host 临时文件清理尚未完成；附件按钮会显示为未启用。
 - 公网访问、TLS、内网穿透、Passkey、MFA、设备审批、PWA 和 Web Push 不在首版。
 - 页面内完成/审批提示与标题徽标已提供；后台和锁屏通知未提供。
 - Host 必须声明核心能力集合；缺失时会标记为 Incompatible 并拒绝执行。逐方法的 app-server 版本协商矩阵仍是后续工作。
 - 手机真机验收需要由 Owner 在同一局域网设备上完成；仓库内的 Chromium 手机仿真不能替代真机证据。
+- Windows release 仍保留 Ticket 16 的人工门禁：干净标准用户登录、可见通知中心截图、真实 DPI/辅助功能审查、代码签名和 Owner 发布签署。
 
 ## 故障排查
 

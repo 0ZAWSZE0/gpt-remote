@@ -20,6 +20,17 @@ test("package manifest carries explicit upgrade schema and Gateway migration has
   assert.match(script, /Get-FileHash[^\n]*\.FullName/i);
 });
 
+test("package manifest derives the Supervisor schema from the migration source", () => {
+  const script = read("scripts/package-windows.ps1");
+  assert.match(script, /apps\\service-supervisor\\src\\persistence\.rs/);
+  assert.match(script, /MIGRATIONS/);
+  assert.match(
+    script,
+    /Measure-Object\s+-Maximum|Sort-Object[^\n]*-Descending/
+  );
+  assert.doesNotMatch(script, /supervisorSchemaVersion\s*=\s*7/);
+});
+
 test("package manifest is UTF-8 without BOM so artifact paths remain exact", () => {
   const packageScript = read("scripts/package-windows.ps1");
   assert.match(
@@ -227,4 +238,52 @@ test("packaging exposes reproducible release and rollback failure seams", () => 
   );
   assert.match(innoScript, /FAIL_AT_ACTIVATION/);
   assert.match(innoScript, /rollback-upgrade/);
+});
+
+test("an upgrade that ends after shutdown restarts the old active version without force-killing", () => {
+  const packageScript = read("scripts/package-windows.ps1");
+  const innoScript = read("packaging/GPTRemoteOperations.iss");
+  const smoke = read("scripts/smoke-upgrade-windows.ps1");
+  assert.match(packageScript, /post-shutdown/);
+  assert.match(packageScript, /FAIL_AT_POST_SHUTDOWN/);
+  assert.match(innoScript, /FAIL_AT_POST_SHUTDOWN/);
+
+  const deinitialize = innoScript.match(
+    /procedure DeinitializeSetup\(\);[\s\S]*?\nend;/
+  );
+  assert.ok(deinitialize, "DeinitializeSetup must exist");
+  assert.match(deinitialize[0], /PreUpgradeShutdownCompleted/);
+  assert.match(deinitialize[0], /UpgradeActivationCompleted/);
+  assert.match(deinitialize[0], /RestartOldSuite\(\)/);
+  assert.doesNotMatch(
+    deinitialize[0],
+    /taskkill|Stop-Process|TerminateProcess/i
+  );
+
+  const prepare = innoScript.match(
+    /function PrepareToInstall\(var NeedsRestart: Boolean\): String;[\s\S]*?\nend;/
+  );
+  assert.ok(prepare, "PrepareToInstall must exist");
+  assert.match(prepare[0], /PreUpgradeShutdownCompleted := True/);
+  assert.match(prepare[0], /FAIL_AT_POST_SHUTDOWN/);
+  assert.match(prepare[0], /backup-upgrade/);
+  assert.match(smoke, /InterruptionInstallerB/);
+  assert.match(smoke, /UPGRADE_INTERRUPTION_RESTART=true/);
+  assert.match(smoke, /rollbackPhase = \$interruptionState\.phase/);
+});
+
+test("activation recovery marks the old suite restart as attempted before setup exits", () => {
+  const innoScript = read("packaging/GPTRemoteOperations.iss");
+  const activationRecovery = innoScript.match(
+    /procedure CurStepChanged\(CurStep: TSetupStep\);[\s\S]*?\nend;/
+  );
+  assert.ok(activationRecovery, "CurStepChanged must exist");
+  assert.match(
+    activationRecovery[0],
+    /if RunHelper\('rollback-upgrade'[\s\S]*?then\s+UpgradeRestartAttempted := True[\s\S]*?else\s+SuppressibleMsgBox/i
+  );
+  assert.match(
+    activationRecovery[0],
+    /if ActivationWasRolledBack\(\) then\s+UpgradeRestartAttempted := True/i
+  );
 });

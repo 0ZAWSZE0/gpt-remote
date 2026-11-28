@@ -50,7 +50,9 @@ void main() {
         findsOneWidget,
       );
 
-      await tester.tap(find.byKey(const Key('operation-restart-host-agent')));
+      final restart = find.byKey(const Key('operation-restart-host-agent'));
+      await tester.ensureVisible(restart);
+      await tester.tap(restart);
       await tester.pumpAndSettle();
       expect(find.text('重新启动 Host Agent？'), findsOneWidget);
       expect(find.textContaining('Codex app-server'), findsWidgets);
@@ -108,9 +110,11 @@ void main() {
       );
       expect(find.textContaining('直接启动、停止或强制停止不可用'), findsOneWidget);
 
-      await tester.tap(
-        find.byKey(const Key('operation-restart-codex-app-server')),
+      final restart = find.byKey(
+        const Key('operation-restart-codex-app-server'),
       );
+      await tester.ensureVisible(restart);
+      await tester.tap(restart);
       await tester.pumpAndSettle();
       expect(find.text('重新启动 Codex app-server？'), findsOneWidget);
       expect(find.textContaining('正在进行的 Codex Turn'), findsOneWidget);

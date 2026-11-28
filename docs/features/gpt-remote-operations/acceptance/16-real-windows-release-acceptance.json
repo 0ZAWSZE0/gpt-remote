@@ -1,28 +1,35 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "ticket": "16",
-  "branch": "codex/gpt-remote-operations-16",
+  "branch": "codex/gpt-remote-operations-review-fixes",
   "status": "ready-for-human",
   "releaseAccepted": false,
-  "sourceCommit": "faa0bed598e1da99a2abaa1d4d97d13f1d3b8904",
-  "integrationTip": "4646d7f27e48f9b3ca8a9b67786a0dd02f891fef",
+  "sourceCommit": "72331f3c665f7bf62a59c4434405342973729e0b",
+  "integrationTip": "03e93c99613c0bb3a3abd4ddddff4a6f181a740d",
   "integrationTipIsAncestor": true,
-  "verificationTree": "faa0bed plus finalization-only test harness changes",
+  "verificationTree": "72331f3 final implementation and Windows evidence; acceptance report follows on the review-fix branch",
   "artifacts": {
     "a": {
       "version": "0.1.0",
-      "sha256": "fdeb148ee242d2606561aec954898464b6eff63697c6dc90abf77df4f59e650f",
-      "sourceCommit": "faa0bed598e1da99a2abaa1d4d97d13f1d3b8904"
+      "sha256": "a0d0ffac3fb4f4d6b86acf6441cf877c696813819bd0704bd821371961d6a019",
+      "sourceCommit": "72331f3c665f7bf62a59c4434405342973729e0b"
     },
     "b": {
       "version": "0.1.1",
-      "sha256": "68c81a7bad2b222f0a6e70ba238479982d03cf9277989aef753e6ee4ff8ea336",
-      "sourceCommit": "faa0bed598e1da99a2abaa1d4d97d13f1d3b8904"
+      "sha256": "8f1ffeaaea082a1e242cdc688e6176a8b7a9c7063452f7760a73d18214a56f16",
+      "sourceCommit": "72331f3c665f7bf62a59c4434405342973729e0b"
     },
     "failureB": {
       "version": "0.1.1",
-      "sha256": "5b3d4511611e16abf58e4a1256914474cee709f4589a16d1380082f358b9bec8",
-      "sourceCommit": "faa0bed598e1da99a2abaa1d4d97d13f1d3b8904"
+      "sha256": "f50fc9fea4fbc279db29f04a417c5f3bebb094f93f575a937fc7c00b30845a14",
+      "sourceCommit": "72331f3c665f7bf62a59c4434405342973729e0b",
+      "injection": "activation"
+    },
+    "interruptionB": {
+      "version": "0.1.1",
+      "sha256": "e3bcdc233a273c07f4f0609da5ef0dbe7b726f46a674fe2f754c6528e23a73dd",
+      "sourceCommit": "72331f3c665f7bf62a59c4434405342973729e0b",
+      "injection": "post-shutdown"
     }
   },
   "automated": {
@@ -30,7 +37,7 @@
       "profile": "full",
       "status": "passed",
       "exitCode": 0,
-      "logSha256": "0dd3d5eb6f7a75527d4640a82ecbbbbd748e047e153e4cfdab78ef91a3512677",
+      "logSha256": "18e57381e6ed091fd9b0e1150ed13231dc1187588ec9714c5eca58bdaa4e0f14",
       "layers": [
         "TypeScript",
         "Rust",
@@ -44,25 +51,26 @@
         "Worktree"
       ]
     },
-    "goldens": {
-      "total": 38,
-      "addedByTicket": 24,
-      "autoUpdated": false
-    },
     "protocolTests": 17,
     "gatewayTests": 26,
     "webTests": 8,
-    "flutterTests": 94,
+    "rustHostAgentTests": 22,
+    "rustTestResults": {
+      "passed": 181,
+      "failed": 0,
+      "ignored": 2,
+      "ignoredReason": "interactive Windows toast tests"
+    },
+    "flutterTests": 100,
     "browserE2eTests": 7,
     "lanTestsPerShell": 29,
     "powershellFiles": 18,
-    "packagingTests": 26,
+    "packagingTests": 29,
     "trackerTests": 8,
     "verificationGateTests": 10,
     "processFixture": {
       "status": "passed",
-      "evidenceSha256": "67e28f520f0c4d0add26e631ae6d311d65e45b4752ff10c252048f0b893e4873",
-      "consecutivePasses": 3,
+      "evidenceSha256": "26556b8cdfe277546ee3f654513d3a1d2e0815b34ec53eeee945abf9db2930a5",
       "scenarios": [
         "timeout",
         "forceStop",
@@ -74,9 +82,9 @@
   "windowsIntegration": {
     "fresh": {
       "status": "passed",
-      "evidenceSha256": "3454e8d29702c2e168ed52c54165f6b60085f989f4e892707cc702783d4e677a",
-      "commit": "faa0bed598e1da99a2abaa1d4d97d13f1d3b8904",
-      "installerSha256": "fdeb148ee242d2606561aec954898464b6eff63697c6dc90abf77df4f59e650f",
+      "evidenceSha256": "826c7e2803389720f0ba30e9ec574d743869a4364e89bde977e7f07622b3ae1a",
+      "commit": "72331f3c665f7bf62a59c4434405342973729e0b",
+      "installerSha256": "a0d0ffac3fb4f4d6b86acf6441cf877c696813819bd0704bd821371961d6a019",
       "serviceSummary": "healthy",
       "managedServices": 3,
       "managementListenersLoopbackOnly": true,
@@ -92,17 +100,15 @@
       }
     },
     "firewall": {
-      "unchanged": true,
-      "profileAndRuleHashesMatched": true
+      "unchanged": true
     },
     "network": {
-      "unchanged": true,
-      "interfaceRouteProxyAndHklmHashesMatched": true
+      "unchanged": true
     },
     "upgrade": {
       "status": "passed",
-      "evidenceSha256": "5dabf64fb949811cdc84685cd4837eedac8b26d92fd01b491e7c1e3df8931b75",
-      "commit": "faa0bed598e1da99a2abaa1d4d97d13f1d3b8904",
+      "evidenceSha256": "50175452ac918e66b9729d27304df3ff279e4d43dacd0b0d3c8c081e3bec3c1b",
+      "commit": "72331f3c665f7bf62a59c4434405342973729e0b",
       "failureRollback": true,
       "rolledBackToVersion": "0.1.0",
       "activatedVersion": "0.1.1",
@@ -113,12 +119,15 @@
       "desiredStateRestored": true,
       "dataMarkerPreserved": true,
       "manifestAArtifacts": 6723,
-      "manifestBArtifacts": 6722
+      "manifestBArtifacts": 6722,
+      "interruptionActiveVersion": "0.1.0",
+      "interruptionRollbackPhase": "backup_complete",
+      "noForceKill": true
     },
     "migration": {
       "status": "passed",
-      "evidenceSha256": "21689f3fc7076db1377479439b82aa2e84ffea3a97f66d666cc756ad3c08b013",
-      "commit": "faa0bed598e1da99a2abaa1d4d97d13f1d3b8904",
+      "evidenceSha256": "9ad5523dbd439b6822b725970ae50f73c2bdfac4d967cb7433ca5d6b23813231",
+      "commit": "72331f3c665f7bf62a59c4434405342973729e0b",
       "defaultRejected": true,
       "defaultCreatedDestination": false,
       "explicitAcceptSucceeded": true,
@@ -126,16 +135,13 @@
       "walRowsIncluded": true,
       "migrationCount": 1,
       "walOnlyMarker": "present",
-      "receiptSha256": "8843e6553926d90641ec4033ae557e55b91df5aeb4574c702a48f1a238394430",
+      "receiptSha256": "fa86d4360a7fb9e934709bee331d304228f52810ef47741d86613bd82113276b",
       "destinationDatabaseSha256": "bb0a94864c37ec01500ee9de8b363037e47fb36a0ca9d988be148ec3cbe18078"
     },
     "uninstall": {
       "status": "passed",
-      "evidenceSha256": "f0d5301a72d8f8a97500396c4859a528900fcc767fed981eb9c447c658a3341f",
-      "sourceArtifactSha256": "fdeb148ee242d2606561aec954898464b6eff63697c6dc90abf77df4f59e650f",
-      "artifactSourceCommit": "faa0bed598e1da99a2abaa1d4d97d13f1d3b8904",
-      "reusedEvidence": true,
-      "reuseReason": "Evidence has no commit field but records final A hash; uninstall wrapper and recovery helper are unchanged from integration tip and the final A payload contains the tested uninstaller.",
+      "evidenceSha256": "09ded1c2a30aa23f478ef4cd50837283cd34eeadcb9d3fc50482e0d705b5d387",
+      "sourceArtifactSha256": "a0d0ffac3fb4f4d6b86acf6441cf877c696813819bd0704bd821371961d6a019",
       "defaultPreservedOperationsData": true,
       "defaultPreservedExternalCodexData": true,
       "defaultRemovedInstallRoot": true,
@@ -145,13 +151,17 @@
       "explicitDeleteRemovedOperationsData": true,
       "explicitDeletePreservedExternalCodexData": true
     },
+    "composedSummary": {
+      "status": "passed",
+      "evidenceSha256": "9761e09edf665145212d46e06c26c5521d813c0ea0e43a0eb32277fff857578f",
+      "commit": "72331f3c665f7bf62a59c4434405342973729e0b",
+      "installerSha256": "a0d0ffac3fb4f4d6b86acf6441cf877c696813819bd0704bd821371961d6a019",
+      "screenshotWidth": 1264,
+      "screenshotHeight": 761
+    },
     "toast": {
-      "status": "partial",
-      "evidenceSha256": "704d5a05b253fc3d0ebaa1311a3a88b0877dd5c8be8bef018bedd5ff5c6dcc04",
+      "status": "pending-human-visual",
       "aumid": "GPTRemote.Operations",
-      "historyCount": 1,
-      "markerMatched": true,
-      "operationsAppRunning": false,
       "notificationCenterVisibleScreenshot": false,
       "humanSignoffRequired": true
     }
@@ -185,7 +195,7 @@
     {
       "id": "owner-release-signoff",
       "status": "pending",
-      "requirement": "Owner approves final hashes, residual decisions, and the release decision."
+      "requirement": "Owner approves final hashes, residual decisions, and the release disposition."
     }
   ]
 }

@@ -36,3 +36,7 @@ Desired State, bounded recovery, and Unmanaged Instance handling are implemented
 ### Residual risk
 
 The production ten-minute wall-clock windows are covered by deterministic state-machine tests and shortened process fixtures rather than a ten-minute real-time wait. Full durable event replay and audit retention remain ticket 09 work. Host Agent lifecycle controls remain ticket 05 work.
+
+## Comments
+
+- 2026-11-28 review fix: Unmanaged recovery is now explicitly manual. The Owner stops the external process, refreshes and confirms it exited, then starts the Managed Service. The UI and API remediation provide that guidance, ADR-0019 records the rationale, and no PID/process-name signal, adoption, or termination path was added.

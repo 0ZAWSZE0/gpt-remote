@@ -21,14 +21,19 @@ struct RunningSupervisor {
     descriptor_path: PathBuf,
     gateway_data_dir: PathBuf,
     control_file: PathBuf,
+    gateway_port: u16,
+    entrypoint: PathBuf,
+    options: SupervisorOptions,
 }
 
+#[derive(Clone, Copy)]
 struct SupervisorOptions {
     fixture_mode: &'static str,
     health_timeout_ms: u64,
     health_stale_ms: u64,
     start_timeout_ms: u64,
     stop_timeout_ms: u64,
+    mutation_delay_ms: u64,
 }
 
 impl Default for SupervisorOptions {
@@ -39,6 +44,7 @@ impl Default for SupervisorOptions {
             health_stale_ms: 2_000,
             start_timeout_ms: 600,
             stop_timeout_ms: 300,
+            mutation_delay_ms: 0,
         }
     }
 }
@@ -88,6 +94,10 @@ impl RunningSupervisor {
                 "GPT_REMOTE_OPERATIONS_STOP_TIMEOUT_MS",
                 options.stop_timeout_ms.to_string(),
             )
+            .env(
+                "GPT_REMOTE_OPERATIONS_MUTATION_DELAY_MS",
+                options.mutation_delay_ms.to_string(),
+            )
             .env("GPT_REMOTE_FIXTURE_MODE", options.fixture_mode)
             .env("GPT_REMOTE_FIXTURE_CONTROL_FILE", &control_file)
             .stdout(Stdio::piped())
@@ -100,6 +110,9 @@ impl RunningSupervisor {
             descriptor_path: runtime_path.join(DESCRIPTOR_NAME),
             gateway_data_dir,
             control_file,
+            gateway_port,
+            entrypoint,
+            options,
         }
     }
 
@@ -122,6 +135,57 @@ impl RunningSupervisor {
 
     fn wait_for_descriptor(&self) -> Value {
         wait_for_descriptor(&self.descriptor_path, Duration::from_secs(10))
+    }
+
+    fn restart_preserving_state(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_file(&self.descriptor_path);
+        let runtime_path = self._runtime.path();
+        self.child = Command::new(env!("CARGO_BIN_EXE_gpt-remote-service-supervisor"))
+            .env("GPT_REMOTE_OPERATIONS_RUNTIME_DIR", runtime_path)
+            .env("GPT_REMOTE_OPERATIONS_GATEWAY_ENTRYPOINT", &self.entrypoint)
+            .env(
+                "GPT_REMOTE_OPERATIONS_GATEWAY_DATA_DIR",
+                &self.gateway_data_dir,
+            )
+            .env(
+                "GPT_REMOTE_OPERATIONS_GATEWAY_WEB_DIST",
+                runtime_path.join("web-dist"),
+            )
+            .env(
+                "GPT_REMOTE_OPERATIONS_GATEWAY_PORT",
+                self.gateway_port.to_string(),
+            )
+            .env("GPT_REMOTE_OPERATIONS_NODE", "node")
+            .env("GPT_REMOTE_OPERATIONS_HEALTH_INTERVAL_MS", "40")
+            .env(
+                "GPT_REMOTE_OPERATIONS_HEALTH_TIMEOUT_MS",
+                self.options.health_timeout_ms.to_string(),
+            )
+            .env(
+                "GPT_REMOTE_OPERATIONS_HEALTH_STALE_MS",
+                self.options.health_stale_ms.to_string(),
+            )
+            .env(
+                "GPT_REMOTE_OPERATIONS_START_TIMEOUT_MS",
+                self.options.start_timeout_ms.to_string(),
+            )
+            .env(
+                "GPT_REMOTE_OPERATIONS_STOP_TIMEOUT_MS",
+                self.options.stop_timeout_ms.to_string(),
+            )
+            .env(
+                "GPT_REMOTE_OPERATIONS_MUTATION_DELAY_MS",
+                self.options.mutation_delay_ms.to_string(),
+            )
+            .env("GPT_REMOTE_FIXTURE_MODE", self.options.fixture_mode)
+            .env("GPT_REMOTE_FIXTURE_CONTROL_FILE", &self.control_file)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("restart supervisor");
+        self.wait_for_descriptor();
     }
 }
 
@@ -255,6 +319,179 @@ async fn stop_uses_fixed_shutdown_command_and_idempotent_retry_returns_same_oper
         "operation progress and result must stream"
     );
     assert!(saw_stop_observation, "stopped observation must stream");
+}
+
+#[tokio::test]
+async fn interrupted_service_operation_is_failed_after_restart_and_same_client_id_never_reexecutes()
+{
+    let mut supervisor = RunningSupervisor::start_with(SupervisorOptions {
+        stop_timeout_ms: 5_000,
+        ..SupervisorOptions::default()
+    });
+    let client = reqwest::Client::new();
+    let port = supervisor.port();
+    let token = supervisor.token();
+    wait_for_gateway_health(&client, port, &token, "healthy").await;
+    supervisor.set_fixture_mode("ignore-shutdown");
+
+    let (status, operation) = submit_operation(
+        &client,
+        port,
+        &token,
+        "gateway",
+        "interrupted-stop-001",
+        "stop",
+        Some("gateway"),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::ACCEPTED, "{operation}");
+    assert_eq!(operation["status"], "running");
+    let shutdown_marker = supervisor
+        .gateway_data_dir
+        .join("gateway-fixture-shutdown.json");
+    for _ in 0..120 {
+        if shutdown_marker.is_file() {
+            break;
+        }
+        sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        shutdown_marker.is_file(),
+        "the operation must reach the process mutation boundary before restart"
+    );
+
+    supervisor.restart_preserving_state();
+    let restarted_port = supervisor.port();
+    let restarted_token = supervisor.token();
+    let persisted = client
+        .get(format!(
+            "http://127.0.0.1:{restarted_port}/v1/operations/{}",
+            operation["id"].as_str().unwrap()
+        ))
+        .bearer_auth(&restarted_token)
+        .header(PROTOCOL_HEADER, "1")
+        .send()
+        .await
+        .expect("GET interrupted operation")
+        .json::<Value>()
+        .await
+        .expect("interrupted operation JSON");
+    assert_eq!(persisted["status"], "failed");
+    assert_eq!(persisted["id"], operation["id"]);
+    assert!(
+        persisted["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("Supervisor restarted"))
+    );
+
+    let (duplicate_status, duplicate) = submit_operation(
+        &client,
+        restarted_port,
+        &restarted_token,
+        "gateway",
+        "interrupted-stop-001",
+        "stop",
+        Some("gateway"),
+    )
+    .await;
+    assert_eq!(duplicate_status, reqwest::StatusCode::OK, "{duplicate}");
+    assert_eq!(duplicate["id"], operation["id"]);
+    assert_eq!(duplicate["status"], "failed");
+}
+
+#[tokio::test]
+async fn cancel_accepts_only_pre_mutation_operations_and_distinguishes_terminal_too_late_and_unknown()
+ {
+    let supervisor = RunningSupervisor::start_with(SupervisorOptions {
+        stop_timeout_ms: 5_000,
+        mutation_delay_ms: 500,
+        fixture_mode: "ignore-shutdown",
+        ..SupervisorOptions::default()
+    });
+    let client = reqwest::Client::new();
+    let port = supervisor.port();
+    let token = supervisor.token();
+    wait_for_gateway_health(&client, port, &token, "healthy").await;
+
+    let (status, cancellable) = submit_operation(
+        &client,
+        port,
+        &token,
+        "gateway",
+        "cancel-before-mutation-001",
+        "stop",
+        Some("gateway"),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::ACCEPTED, "{cancellable}");
+    let (status, cancelled) =
+        cancel_operation(&client, port, &token, cancellable["id"].as_str().unwrap()).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{cancelled}");
+    assert_eq!(cancelled["status"], "cancelled");
+    sleep(Duration::from_millis(700)).await;
+    assert_eq!(
+        get_gateway(&client, port, &token).await["lifecycleState"],
+        "running"
+    );
+
+    let (status, terminal) = submit_operation(
+        &client,
+        port,
+        &token,
+        "gateway",
+        "cancel-terminal-001",
+        "inspect",
+        None,
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::ACCEPTED, "{terminal}");
+    let (status, terminal_rejection) =
+        cancel_operation(&client, port, &token, terminal["id"].as_str().unwrap()).await;
+    assert_eq!(
+        status,
+        reqwest::StatusCode::CONFLICT,
+        "{terminal_rejection}"
+    );
+    assert_eq!(terminal_rejection["error"]["code"], "operation_terminal");
+
+    let shutdown_marker = supervisor
+        .gateway_data_dir
+        .join("gateway-fixture-shutdown.json");
+    let _ = fs::remove_file(&shutdown_marker);
+    let (status, too_late) = submit_operation(
+        &client,
+        port,
+        &token,
+        "gateway",
+        "cancel-too-late-001",
+        "stop",
+        Some("gateway"),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::ACCEPTED, "{too_late}");
+    for _ in 0..160 {
+        if shutdown_marker.is_file() {
+            break;
+        }
+        sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        shutdown_marker.is_file(),
+        "test must reach the irreversible boundary"
+    );
+    let (status, late_rejection) =
+        cancel_operation(&client, port, &token, too_late["id"].as_str().unwrap()).await;
+    assert_eq!(status, reqwest::StatusCode::CONFLICT, "{late_rejection}");
+    assert_eq!(late_rejection["error"]["code"], "operation_too_late");
+
+    let (status, unknown_rejection) =
+        cancel_operation(&client, port, &token, "operation-does-not-exist").await;
+    assert_eq!(
+        status,
+        reqwest::StatusCode::NOT_FOUND,
+        "{unknown_rejection}"
+    );
+    assert_eq!(unknown_rejection["error"]["code"], "operation_not_found");
 }
 
 #[tokio::test]
@@ -671,6 +908,27 @@ async fn submit_operation(
         .expect("submit operation");
     let status = response.status();
     let body = response.json().await.expect("operation response JSON");
+    (status, body)
+}
+
+async fn cancel_operation(
+    client: &reqwest::Client,
+    port: u16,
+    token: &str,
+    operation_id: &str,
+) -> (reqwest::StatusCode, Value) {
+    let response = client
+        .post(format!(
+            "http://127.0.0.1:{port}/v1/operations/{operation_id}/cancel"
+        ))
+        .bearer_auth(token)
+        .header(PROTOCOL_HEADER, "1")
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("cancel operation");
+    let status = response.status();
+    let body = response.json().await.expect("cancel response JSON");
     (status, body)
 }
 

@@ -137,8 +137,12 @@ fn version_two_appends_stack_storage_without_renumbering_core_migrations() {
         .expect("query migrations")
         .collect::<Result<Vec<_>, _>>()
         .expect("read migrations");
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7]);
-    for table in ["service_desired_state", "stack_operation"] {
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+    for table in [
+        "service_desired_state",
+        "stack_operation",
+        "service_operation",
+    ] {
         let exists: i64 = connection
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
@@ -148,6 +152,75 @@ fn version_two_appends_stack_storage_without_renumbering_core_migrations() {
             .expect("query table existence");
         assert_eq!(exists, 1, "missing migrated table {table}");
     }
+}
+
+fn service_operation_fixture(id: &str, status: OperationStatus) -> ServiceOperation {
+    ServiceOperation {
+        id: id.to_string(),
+        client_operation_id: format!("client-{id}"),
+        service_id: Some(ServiceId::Gateway),
+        action: OperationAction::Stop,
+        status,
+        progress: 0.4,
+        message: Some("Stopping Gateway.".to_string()),
+        created_at: "2026-11-27T10:00:00.000Z".to_string(),
+        updated_at: "2026-11-27T10:00:01.000Z".to_string(),
+        stack: None,
+    }
+}
+
+#[test]
+fn service_operation_idempotency_and_restart_recovery_survive_reopen() {
+    let directory = tempfile::tempdir().expect("state directory");
+    let operation = service_operation_fixture("service-1", OperationStatus::Running);
+    {
+        let store = StateStore::open(directory.path()).expect("open state store");
+        store
+            .upsert_service_operation(&operation)
+            .expect("persist service operation");
+        assert_eq!(
+            store
+                .service_operation_for_client("client-service-1")
+                .expect("load by client ID"),
+            Some(operation.clone())
+        );
+    }
+
+    let reopened = StateStore::open(directory.path()).expect("reopen state store");
+    let interrupted = reopened
+        .fail_interrupted_service_operations()
+        .expect("fail interrupted service operations");
+    assert_eq!(interrupted.len(), 1);
+    assert_eq!(interrupted[0].status, OperationStatus::Failed);
+    assert_eq!(
+        reopened
+            .service_operation_for_client("client-service-1")
+            .expect("load failed client operation"),
+        Some(interrupted[0].clone())
+    );
+    assert_eq!(
+        reopened
+            .service_operation("service-1")
+            .expect("load by operation ID"),
+        Some(interrupted[0].clone())
+    );
+}
+
+#[test]
+fn service_operation_client_ids_are_unique_across_operation_ids() {
+    let store = StateStore::open_in_memory().expect("in-memory state store");
+    let first = service_operation_fixture("service-1", OperationStatus::Running);
+    let mut conflicting = service_operation_fixture("service-2", OperationStatus::Running);
+    conflicting.client_operation_id = first.client_operation_id.clone();
+
+    store
+        .upsert_service_operation(&first)
+        .expect("persist first operation");
+
+    assert!(
+        store.upsert_service_operation(&conflicting).is_err(),
+        "one client operation ID must map to at most one durable operation"
+    );
 }
 
 fn stack_operation_fixture(id: &str, status: OperationStatus) -> ServiceOperation {

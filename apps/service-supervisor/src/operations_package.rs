@@ -67,7 +67,6 @@ pub struct PreflightReport {
     pub previous_version: String,
     pub new_version: String,
     pub supervisor_schema_version: u32,
-    pub gateway_migrations: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -77,8 +76,6 @@ pub enum PackageErrorCode {
     ProtocolMajorIncompatible,
     SupervisorSchemaTooNew,
     SupervisorSchemaTooOld,
-    GatewaySchemaUnknown,
-    GatewaySchemaTooNew,
 }
 
 impl PackageErrorCode {
@@ -89,8 +86,6 @@ impl PackageErrorCode {
             Self::ProtocolMajorIncompatible => "protocol_major_incompatible",
             Self::SupervisorSchemaTooNew => "supervisor_schema_too_new",
             Self::SupervisorSchemaTooOld => "supervisor_schema_too_old",
-            Self::GatewaySchemaUnknown => "gateway_schema_unknown",
-            Self::GatewaySchemaTooNew => "gateway_schema_too_new",
         }
     }
 }
@@ -171,14 +166,11 @@ pub fn preflight_upgrade(request: &UpgradeRequest) -> Result<PreflightReport, Pa
 
     let supervisor_schema_version =
         validate_supervisor_schema(&request.data_root, manifest.supervisor_schema_version)?;
-    let gateway_migrations =
-        validate_gateway_schema(&request.data_root, &manifest.gateway_migrations)?;
 
     Ok(PreflightReport {
         previous_version: previous.version,
         new_version: manifest.version,
         supervisor_schema_version,
-        gateway_migrations,
     })
 }
 
@@ -441,96 +433,6 @@ fn read_schema_migrations(connection: &Connection) -> Result<Vec<u32>, PackageEr
         })
 }
 
-fn validate_gateway_schema(
-    data_root: &Path,
-    packaged_migrations: &[GatewayMigration],
-) -> Result<usize, PackageError> {
-    let database = data_root.join("gateway-data").join("gpt-remote.db");
-    if !database.exists() {
-        return Ok(0);
-    }
-    let connection = open_read_only(&database).map_err(|error| {
-        PackageError::new(
-            PackageErrorCode::GatewaySchemaUnknown,
-            format!("The Gateway database could not be read: {error:#}"),
-            "Stop the legacy Gateway, verify the database with SQLite quick_check, and retry.",
-        )
-    })?;
-    let seed = connection
-        .query_row(
-            "SELECT name FROM pragma_table_info('__drizzle_migrations') LIMIT 1",
-            [],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(|error| {
-            PackageError::new(
-                PackageErrorCode::GatewaySchemaUnknown,
-                format!("The Gateway migration table could not be inspected: {error}"),
-                "Restore a valid Gateway backup or migrate the legacy database explicitly.",
-            )
-        })?;
-    if seed.is_none() {
-        return Err(PackageError::new(
-            PackageErrorCode::GatewaySchemaUnknown,
-            "The Gateway database has no __drizzle_migrations table.",
-            "Restore a valid Gateway backup or select a valid legacy Gateway data directory.",
-        ));
-    }
-    let mut statement = connection
-        .prepare("SELECT hash FROM __drizzle_migrations ORDER BY id")
-        .map_err(|error| {
-            PackageError::new(
-                PackageErrorCode::GatewaySchemaUnknown,
-                format!("The Gateway migration history could not be queried: {error}"),
-                "Restore a valid Gateway backup and retry.",
-            )
-        })?;
-    let hashes = statement
-        .query_map([], |row| row.get::<_, String>(0))
-        .map_err(|error| {
-            PackageError::new(
-                PackageErrorCode::GatewaySchemaUnknown,
-                format!("The Gateway migration history could not be read: {error}"),
-                "Restore a valid Gateway backup and retry.",
-            )
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|error| {
-            PackageError::new(
-                PackageErrorCode::GatewaySchemaUnknown,
-                format!("The Gateway migration history contains invalid hashes: {error}"),
-                "Restore a valid Gateway backup and retry.",
-            )
-        })?;
-    if hashes.len() > packaged_migrations.len() {
-        return Err(PackageError::new(
-            PackageErrorCode::GatewaySchemaTooNew,
-            format!(
-                "The Gateway database has {} migrations but the package supports {}.",
-                hashes.len(),
-                packaged_migrations.len()
-            ),
-            "Install the matching newer suite or restore the documented pre-upgrade backup.",
-        ));
-    }
-    for (index, (actual, expected)) in hashes.iter().zip(packaged_migrations).enumerate() {
-        if !actual.eq_ignore_ascii_case(&expected.sha256) {
-            return Err(PackageError::new(
-                PackageErrorCode::GatewaySchemaUnknown,
-                format!(
-                    "Gateway migration {} hash {} is not the packaged migration {}.",
-                    index + 1,
-                    actual,
-                    expected.tag
-                ),
-                "Restore the documented backup or use the suite version that created this database.",
-            ));
-        }
-    }
-    Ok(hashes.len())
-}
-
 fn read_active_version(install_root: &Path) -> Result<ActiveVersion, PackageError> {
     read_json(&install_root.join(ACTIVE_VERSION_FILE)).map_err(|error| {
         PackageError::new(
@@ -567,20 +469,6 @@ fn parse_version(value: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
-trait OptionalRow<T> {
-    fn optional(self) -> rusqlite::Result<Option<T>>;
-}
-
-impl<T> OptionalRow<T> for rusqlite::Result<T> {
-    fn optional(self) -> rusqlite::Result<Option<T>> {
-        match self {
-            Ok(value) => Ok(Some(value)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct UpgradeBackupRequest {
     pub install_root: PathBuf,
@@ -595,7 +483,6 @@ pub struct UpgradeBackupReport {
     pub path: PathBuf,
     pub previous_version: String,
     pub supervisor_database_sha256: Option<String>,
-    pub gateway_database_sha256: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -614,7 +501,6 @@ struct UpgradeBackupManifest {
     created_at: String,
     source_modified: bool,
     supervisor_database: Option<BackupFileRecord>,
-    gateway_database: Option<BackupFileRecord>,
     host_agent_data_included: bool,
     logon_trigger_enabled: bool,
     desired_states: std::collections::BTreeMap<String, String>,
@@ -872,17 +758,6 @@ pub fn create_upgrade_backup(
         } else {
             None
         };
-        let gateway_source = request.data_root.join("gateway-data").join("gpt-remote.db");
-        let gateway_record = if gateway_source.is_file() {
-            let destination = backup_path.join("gateway-data").join("gpt-remote.db");
-            backup_database(&gateway_source, &destination)?;
-            Some(BackupFileRecord {
-                relative_path: "gateway-data/gpt-remote.db".to_string(),
-                sha256: sha256_file(&destination).map_err(package_io_error)?,
-            })
-        } else {
-            None
-        };
         let host_agent_source = request.data_root.join("host-agent-data");
         let host_agent_data_included = host_agent_source.is_dir();
         if host_agent_data_included {
@@ -895,7 +770,6 @@ pub fn create_upgrade_backup(
             created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
             source_modified: false,
             supervisor_database: supervisor_record.clone(),
-            gateway_database: gateway_record.clone(),
             host_agent_data_included,
             logon_trigger_enabled: request.logon_trigger_enabled,
             desired_states: read_desired_states(&request.data_root)?,
@@ -913,7 +787,6 @@ pub fn create_upgrade_backup(
             path: backup_path.clone(),
             previous_version: previous.version,
             supervisor_database_sha256: supervisor_record.map(|record| record.sha256),
-            gateway_database_sha256: gateway_record.map(|record| record.sha256),
         })
     })();
     if result.is_err() {
@@ -942,13 +815,6 @@ pub fn restore_upgrade_backup(backup_path: &Path, data_root: &Path) -> Result<()
         restore_database(
             &backup_path.join(&record.relative_path),
             &data_root.join("data").join("supervisor.db"),
-            &record.sha256,
-        )?;
-    }
-    if let Some(record) = &manifest.gateway_database {
-        restore_database(
-            &backup_path.join(&record.relative_path),
-            &data_root.join("gateway-data").join("gpt-remote.db"),
             &record.sha256,
         )?;
     }

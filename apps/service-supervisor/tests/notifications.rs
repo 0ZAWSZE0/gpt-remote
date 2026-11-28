@@ -285,7 +285,7 @@ fn all_migrations_include_notifications_logs_and_readiness_storage() {
         .expect("query migrations")
         .collect::<rusqlite::Result<Vec<_>>>()
         .expect("read migrations");
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8]);
     for table in [
         "notification_suppression",
         "service_log_retention",

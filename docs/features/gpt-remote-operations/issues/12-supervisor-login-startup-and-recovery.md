@@ -50,3 +50,7 @@ Implemented current-user login startup and fixed-path Supervisor recovery.
 - The production Task Scheduler action is registered by the installer in ticket 14; this ticket proves the adapter and a disposable current-user task, not an installed login task after sign-out/sign-in.
 - The fixed URI handler and actual sign-out/sign-in hidden-launch acceptance remain ticket 14/16 work.
 - The controlled-restart integration uses a deterministic process-launch adapter around the real Supervisor and real named pipe rather than a production Task Scheduler child; the real Task Scheduler COM shape is tested separately.
+
+## Comments
+
+- 2026-11-28 review fix: Supervisor process output is now appended to the fixed current-user file `%LOCALAPPDATA%\GPT Remote Operations\logs\supervisor.log` with current-user ACLs. The unavailable-Supervisor UI exposes `打开 Supervisor 日志` through a fixed-path native method channel only.

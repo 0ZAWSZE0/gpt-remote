@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../session/supervisor_configuration_client.dart';
 import '../../session/supervisor_connector.dart';
+import '../../session/supervisor_log_opener.dart';
 import '../../session/recovery_launcher.dart';
 import '../../session/recovery_status_store.dart';
 import '../../session/supervisor_observation_client.dart';
@@ -18,6 +19,7 @@ final class ConnectionPage extends StatefulWidget {
     required this.observationClientFactory,
     required this.operationClientFactory,
     required this.recoveryLauncher,
+    required this.supervisorLogOpener,
     this.recoveryStatusReader,
     this.configurationClientFactory = createLoopbackConfigurationClient,
   });
@@ -26,6 +28,7 @@ final class ConnectionPage extends StatefulWidget {
   final SupervisorObservationClientFactory observationClientFactory;
   final SupervisorOperationClientFactory operationClientFactory;
   final SupervisorRecoveryLauncher recoveryLauncher;
+  final SupervisorLogOpener supervisorLogOpener;
   final SupervisorRecoveryStatusReader? recoveryStatusReader;
   final SupervisorConfigurationClientFactory configurationClientFactory;
 
@@ -38,6 +41,8 @@ final class _ConnectionPageState extends State<ConnectionPage> {
   late final SupervisorRecoveryStatusReader? _recoveryStatusReader;
   bool _recoveryInProgress = false;
   String? _recoveryMessage;
+  bool _openingSupervisorLog = false;
+  String? _supervisorLogError;
 
   @override
   void initState() {
@@ -90,6 +95,27 @@ final class _ConnectionPageState extends State<ConnectionPage> {
     );
     if (confirmed == true) {
       await _launchRecovery(SupervisorRecoveryAction.restart);
+    }
+  }
+
+  Future<void> _openSupervisorLog() async {
+    if (_openingSupervisorLog) return;
+    setState(() {
+      _openingSupervisorLog = true;
+      _supervisorLogError = null;
+    });
+    try {
+      await widget.supervisorLogOpener.open();
+    } on SupervisorLogOpenException catch (error) {
+      if (mounted) {
+        setState(() => _supervisorLogError = '${error.code}：${error.message}');
+      }
+    } on Object catch (error) {
+      if (mounted) {
+        setState(() => _supervisorLogError = 'Supervisor 日志打开失败：$error');
+      }
+    } finally {
+      if (mounted) setState(() => _openingSupervisorLog = false);
     }
   }
 
@@ -213,8 +239,11 @@ final class _ConnectionPageState extends State<ConnectionPage> {
                               onRetry: _controller.refresh,
                               onStartSupervisor: _startSupervisor,
                               onRestartSupervisor: _restartSupervisor,
+                              onOpenSupervisorLog: _openSupervisorLog,
                               recoveryInProgress: _recoveryInProgress,
                               recoveryMessage: _recoveryMessage,
+                              openingSupervisorLog: _openingSupervisorLog,
+                              supervisorLogError: _supervisorLogError,
                             ),
                             const SizedBox(height: 16),
                             const _LoopbackNotice(),
@@ -237,8 +266,11 @@ final class _StatusCard extends StatelessWidget {
     required this.onRetry,
     required this.onStartSupervisor,
     required this.onRestartSupervisor,
+    required this.onOpenSupervisorLog,
     required this.recoveryInProgress,
     required this.recoveryMessage,
+    required this.openingSupervisorLog,
+    required this.supervisorLogError,
   });
 
   final SupervisorConnectionPhase phase;
@@ -246,8 +278,11 @@ final class _StatusCard extends StatelessWidget {
   final Future<void> Function() onRetry;
   final Future<void> Function() onStartSupervisor;
   final Future<void> Function() onRestartSupervisor;
+  final Future<void> Function() onOpenSupervisorLog;
   final bool recoveryInProgress;
   final String? recoveryMessage;
+  final bool openingSupervisorLog;
+  final String? supervisorLogError;
 
   @override
   Widget build(BuildContext context) {
@@ -315,8 +350,11 @@ final class _StatusCard extends StatelessWidget {
                 onRetry: onRetry,
                 onStartSupervisor: onStartSupervisor,
                 onRestartSupervisor: onRestartSupervisor,
+                onOpenSupervisorLog: onOpenSupervisorLog,
                 recoveryInProgress: recoveryInProgress,
                 recoveryMessage: recoveryMessage,
+                openingSupervisorLog: openingSupervisorLog,
+                supervisorLogError: supervisorLogError,
               ),
           ],
         ),
@@ -349,16 +387,22 @@ final class _DisconnectedContent extends StatelessWidget {
     required this.onRetry,
     required this.onStartSupervisor,
     required this.onRestartSupervisor,
+    required this.onOpenSupervisorLog,
     required this.recoveryInProgress,
     required this.recoveryMessage,
+    required this.openingSupervisorLog,
+    required this.supervisorLogError,
   });
 
   final ConnectionFailure failure;
   final Future<void> Function() onRetry;
   final Future<void> Function() onStartSupervisor;
   final Future<void> Function() onRestartSupervisor;
+  final Future<void> Function() onOpenSupervisorLog;
   final bool recoveryInProgress;
   final String? recoveryMessage;
+  final bool openingSupervisorLog;
+  final String? supervisorLogError;
 
   @override
   Widget build(BuildContext context) {
@@ -384,12 +428,31 @@ final class _DisconnectedContent extends StatelessWidget {
           style: Theme.of(context).textTheme.bodySmall
               ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
+        if (supervisorLogError != null) ...[
+          const SizedBox(height: 10),
+          Text(
+            supervisorLogError!,
+            key: const Key('supervisor-log-error'),
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        ],
         const SizedBox(height: 20),
         Wrap(
           alignment: WrapAlignment.end,
           spacing: 12,
           runSpacing: 12,
           children: [
+            OutlinedButton.icon(
+              key: const Key('open-supervisor-log'),
+              onPressed: openingSupervisorLog ? null : onOpenSupervisorLog,
+              icon: openingSupervisorLog
+                  ? const SizedBox.square(
+                      dimension: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.description_outlined),
+              label: const Text('打开 Supervisor 日志'),
+            ),
             OutlinedButton.icon(
               key: const Key('restart-supervisor'),
               onPressed: recoveryInProgress ? null : onRestartSupervisor,

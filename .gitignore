@@ -13,6 +13,7 @@ target/
 coverage/
 playwright-report/
 test-results/
+apps/operations-app/test/golden/failures/
 apps/gateway/data/
 apps/host-agent/src-tauri/target/
 .DS_Store

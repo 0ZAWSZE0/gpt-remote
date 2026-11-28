@@ -1,3 +1,4 @@
+use crate::cancellation::OperationCancellationRegistry;
 use crate::config::SupervisorConfig;
 use crate::definition::ServiceDefinition;
 use crate::health::{probe_gateway, probe_host_agent, probe_unmanaged_gateway};
@@ -84,6 +85,7 @@ struct RootServiceRuntimeInner {
     healthy_reset: Duration,
     health_schedule: HealthSchedule,
     recovery_scheduled: AtomicBool,
+    cancellations: OperationCancellationRegistry,
 }
 
 #[derive(Default)]
@@ -223,6 +225,7 @@ impl RootServiceRuntime {
         observations: ObservationStore,
         state_store: StateStore,
         health_schedule: HealthSchedule,
+        cancellations: OperationCancellationRegistry,
     ) -> Self {
         Self::new(
             ServiceDefinition::gateway(config),
@@ -230,6 +233,7 @@ impl RootServiceRuntime {
             state_store,
             config,
             health_schedule,
+            cancellations,
         )
     }
 
@@ -239,6 +243,7 @@ impl RootServiceRuntime {
         state_store: StateStore,
         config: &SupervisorConfig,
         health_schedule: HealthSchedule,
+        cancellations: OperationCancellationRegistry,
     ) -> Self {
         let recovery_policy = RecoveryPolicy::new(
             config.recovery.delays,
@@ -268,6 +273,7 @@ impl RootServiceRuntime {
                 healthy_reset: config.recovery.healthy_reset,
                 health_schedule,
                 recovery_scheduled: AtomicBool::new(false),
+                cancellations,
             }),
         };
         runtime.spawn_process_monitor();
@@ -391,7 +397,7 @@ impl RootServiceRuntime {
                 code: "unmanaged_instance_present",
                 message: "A matching process is running outside the Service Supervisor."
                     .to_string(),
-                remediation: "Stop the external process, then refresh the Service Tree and retry.",
+                remediation: "Ask the Owner to stop the Unmanaged process manually, refresh and confirm it exited, then Start it under the Supervisor. The Supervisor never signals, adopts, or terminates an external process.",
             });
         }
         if observation.lifecycle_state == LifecycleState::StopTimedOut
@@ -451,6 +457,9 @@ impl RootServiceRuntime {
         action: OperationAction,
         gate: OwnedMutexGuard<()>,
     ) -> anyhow::Result<()> {
+        if self.inner.cancellations.is_cancelled(operation_id) {
+            return Ok(());
+        }
         match action {
             OperationAction::Start => self.run_start(operation_id, gate).await,
             OperationAction::Stop => self.run_stop(operation_id, gate).await,
@@ -464,11 +473,17 @@ impl RootServiceRuntime {
     }
 
     async fn run_start(&self, operation_id: &str, gate: OwnedMutexGuard<()>) -> anyhow::Result<()> {
+        if !self.inner.cancellations.claim_mutation(operation_id).await {
+            return Ok(());
+        }
         self.start_and_wait(Some(operation_id), gate, LaunchSelection::PendingOrActive)
             .await
     }
 
     async fn run_stop(&self, operation_id: &str, gate: OwnedMutexGuard<()>) -> anyhow::Result<()> {
+        if !self.inner.cancellations.claim_mutation(operation_id).await {
+            return Ok(());
+        }
         let (stopped, _gate) = self
             .graceful_stop(operation_id, DesiredState::Stopped, gate)
             .await?;
@@ -488,6 +503,9 @@ impl RootServiceRuntime {
         operation_id: &str,
         gate: OwnedMutexGuard<()>,
     ) -> anyhow::Result<()> {
+        if !self.inner.cancellations.claim_mutation(operation_id).await {
+            return Ok(());
+        }
         let (stopped, gate) = self
             .graceful_stop(operation_id, DesiredState::Running, gate)
             .await?;
@@ -509,6 +527,9 @@ impl RootServiceRuntime {
         operation_id: &str,
         gate: OwnedMutexGuard<()>,
     ) -> anyhow::Result<()> {
+        if !self.inner.cancellations.claim_mutation(operation_id).await {
+            return Ok(());
+        }
         let operation = self
             .inner
             .observations
@@ -586,6 +607,9 @@ impl RootServiceRuntime {
         operation_id: &str,
         _gate: OwnedMutexGuard<()>,
     ) -> anyhow::Result<()> {
+        if !self.inner.cancellations.claim_mutation(operation_id).await {
+            return Ok(());
+        }
         let operation = self
             .inner
             .observations

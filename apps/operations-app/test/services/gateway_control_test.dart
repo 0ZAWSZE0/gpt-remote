@@ -21,9 +21,25 @@ void main() {
       await tester.tap(find.byKey(const Key('operation-stop-gateway')));
       await tester.pumpAndSettle();
       expect(find.text('停止 Gateway？'), findsOneWidget);
-      expect(find.textContaining('Host Agent'), findsOneWidget);
-      expect(find.textContaining('Gateway Connectivity'), findsOneWidget);
-      expect(find.textContaining('Turn'), findsOneWidget);
+      final dialog = find.byType(AlertDialog);
+      expect(
+        find.descendant(
+          of: dialog,
+          matching: find.textContaining('Host Agent'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: dialog,
+          matching: find.textContaining('Gateway Connectivity'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: dialog, matching: find.textContaining('Turn')),
+        findsOneWidget,
+      );
       await tester.tap(find.byKey(const Key('confirm-operation')));
       await tester.pumpAndSettle();
 
@@ -57,8 +73,18 @@ void main() {
       await tester.tap(find.byKey(const Key('operation-force-stop-gateway')));
       await tester.pumpAndSettle();
       expect(find.text('强制停止 Gateway？'), findsOneWidget);
-      expect(find.textContaining('Host Agent'), findsOneWidget);
-      expect(find.textContaining('优雅停止'), findsOneWidget);
+      final dialog = find.byType(AlertDialog);
+      expect(
+        find.descendant(
+          of: dialog,
+          matching: find.textContaining('Host Agent'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: dialog, matching: find.textContaining('优雅停止')),
+        findsOneWidget,
+      );
       final confirm = find.byKey(const Key('confirm-force-stop'));
       expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
 

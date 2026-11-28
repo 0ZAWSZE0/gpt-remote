@@ -369,10 +369,19 @@ test("stack operations expose ordered steps and an explicit timeout choice", () 
     "#/components/schemas/StackChoice"
   );
   assert.ok(schemas.ErrorCode.enum.includes("unmanaged_instance_present"));
+  assert.ok(schemas.ErrorCode.enum.includes("operation_not_found"));
+  assert.ok(schemas.ErrorCode.enum.includes("operation_terminal"));
+  assert.ok(schemas.ErrorCode.enum.includes("operation_too_late"));
   assert.ok(contract.paths["/v1/stack/operations"].post);
   assert.ok(contract.paths["/v1/operations/{id}/choice"].post);
-  assert.equal(contract.paths["/v1/operations/{id}/cancel"], undefined);
-  assert.equal(schemas.OperationCancelRequest, undefined);
+  assert.ok(contract.paths["/v1/operations/{id}/cancel"].post);
+  assert.ok(schemas.OperationCancelRequest);
+  assert.equal(
+    contract.paths["/v1/operations/{id}/cancel"].post.requestBody.content[
+      "application/json"
+    ].schema.$ref,
+    "#/components/schemas/OperationCancelRequest"
+  );
 
   const rust = readText("generated/rust/operations_contract.rs");
   const dart = readText("dart/lib/operations_protocol.dart");
@@ -380,6 +389,7 @@ test("stack operations expose ordered steps and an explicit timeout choice", () 
     assert.match(source, /StackStepStatus/);
     assert.match(source, /StackOperationView/);
     assert.match(source, /StackChoiceRequest/);
+    assert.match(source, /OperationCancelRequest/);
   }
 });
 

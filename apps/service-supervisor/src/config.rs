@@ -17,6 +17,7 @@ const DEFAULT_RECOVERY_HEALTHY_RESET: Duration = Duration::from_secs(10 * 60);
 pub struct SupervisorConfig {
     pub runtime_dir: PathBuf,
     pub data_dir: PathBuf,
+    pub supervisor_log_path: PathBuf,
     pub gateway: GatewayConfig,
     pub host_agent: HostAgentConfig,
     pub health: HealthCheckConfig,
@@ -152,9 +153,20 @@ impl SupervisorConfig {
             bail!("recovery window must not be shorter than the third retry delay");
         }
 
+        let supervisor_log_path =
+            env_path("GPT_REMOTE_OPERATIONS_SUPERVISOR_LOG").unwrap_or_else(|| {
+                let log_root = if runtime_override.is_some() {
+                    runtime_dir.join("logs")
+                } else {
+                    data_root.join("logs")
+                };
+                log_root.join("supervisor.log")
+            });
+
         Ok(Self {
             runtime_dir,
             data_dir: operations_data_dir,
+            supervisor_log_path,
             gateway: GatewayConfig {
                 node_program,
                 entrypoint,

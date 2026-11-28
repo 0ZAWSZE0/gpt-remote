@@ -36,6 +36,9 @@ const List<String> operationsErrorCodes = <String>[
   "stale_operation",
   "supervisor_unavailable",
   "unmanaged_instance_present",
+  "operation_not_found",
+  "operation_terminal",
+  "operation_too_late",
 ];
 
 enum ServiceId {
@@ -656,7 +659,10 @@ enum ErrorCode {
   serviceNotFound("service_not_found"),
   staleOperation("stale_operation"),
   supervisorUnavailable("supervisor_unavailable"),
-  unmanagedInstancePresent("unmanaged_instance_present");
+  unmanagedInstancePresent("unmanaged_instance_present"),
+  operationNotFound("operation_not_found"),
+  operationTerminal("operation_terminal"),
+  operationTooLate("operation_too_late");
 
   const ErrorCode(this.wireValue);
 
@@ -678,6 +684,9 @@ enum ErrorCode {
       "stale_operation" => ErrorCode.staleOperation,
       "supervisor_unavailable" => ErrorCode.supervisorUnavailable,
       "unmanaged_instance_present" => ErrorCode.unmanagedInstancePresent,
+      "operation_not_found" => ErrorCode.operationNotFound,
+      "operation_terminal" => ErrorCode.operationTerminal,
+      "operation_too_late" => ErrorCode.operationTooLate,
       _ => throw FormatException('Invalid ErrorCode value.'),
     };
   }
@@ -1663,6 +1672,17 @@ class StackChoiceRequest {
     'choice': choice.wireValue,
     'confirmation': confirmation,
   };
+}
+
+class OperationCancelRequest {
+  const OperationCancelRequest();
+
+  factory OperationCancelRequest.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{});
+    return const OperationCancelRequest();
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{};
 }
 
 class GatewayConfiguration {

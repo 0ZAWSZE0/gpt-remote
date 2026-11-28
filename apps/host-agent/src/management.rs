@@ -261,8 +261,10 @@ async fn not_found() -> Response {
     error_response(
         StatusCode::NOT_FOUND,
         "invalid_operation",
-        "The requested Host Agent management endpoint does not exist.",
-        Some("Only health, app-server observation, and app-server inspect/restart are available."),
+        "The requested Host Agent management endpoint is not part of the fixed loopback surface.",
+        Some(
+            "Use GET /v1/health, GET /v1/app-server, GET /v1/app-server/logs, POST /v1/app-server/operations, or GET /v1/app-server/operations/{id}.",
+        ),
     )
 }
 

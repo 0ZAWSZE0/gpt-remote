@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gpt_remote_operations/features/services/service_history_panel.dart';
+import 'package:gpt_remote_operations/features/services/service_event_audit_panel.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:operations_protocol/operations_protocol.dart';
 
@@ -24,7 +24,7 @@ void main() {
     await iconLoader.load();
   });
 
-  testWidgets('durable history detail golden at 1024x720 light', (
+  testWidgets('durable event and audit detail golden at 1024x720 light', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1024, 720);
@@ -45,7 +45,7 @@ void main() {
         home: Scaffold(
           body: Padding(
             padding: const EdgeInsets.all(32),
-            child: ServiceHistoryPanel(
+            child: ServiceEventAuditPanel(
               serviceId: ServiceId.gateway,
               loadEvents:
                   ({
@@ -109,12 +109,14 @@ void main() {
       ),
     );
 
-    await tester.tap(find.byKey(const Key('service-history-gateway')));
+    await tester.tap(find.byKey(const Key('service-event-audit-gateway')));
     await tester.pumpAndSettle();
 
     await expectLater(
-      find.byType(ServiceHistoryPanel),
-      matchesGoldenFile('goldens/service-history-events-light-1024x720.png'),
+      find.byType(ServiceEventAuditPanel),
+      matchesGoldenFile(
+        'goldens/service-event-audit-events-light-1024x720.png',
+      ),
     );
   });
 }

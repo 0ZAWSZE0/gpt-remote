@@ -40,6 +40,43 @@ bool FlutterWindow::OnCreate() {
       [](const flutter::MethodCall<flutter::EncodableValue>& call,
          std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
              result) {
+        if (call.method_name() == "openSupervisorLog") {
+          const DWORD required = GetEnvironmentVariableW(
+              L"LOCALAPPDATA", nullptr, 0);
+          if (required == 0) {
+            result->Error("log_path_unavailable",
+                          "LOCALAPPDATA is unavailable.");
+            return;
+          }
+          std::vector<wchar_t> local_app_data(required);
+          const DWORD copied = GetEnvironmentVariableW(
+              L"LOCALAPPDATA", local_app_data.data(), required);
+          if (copied == 0 || copied >= required) {
+            result->Error("log_path_unavailable",
+                          "LOCALAPPDATA could not be read.");
+            return;
+          }
+          std::wstring log_path(local_app_data.data(), copied);
+          log_path += L"\\GPT Remote Operations\\logs\\supervisor.log";
+          if (GetFileAttributesW(log_path.c_str()) ==
+              INVALID_FILE_ATTRIBUTES) {
+            result->Error(
+                "supervisor_log_missing",
+                "The fixed Supervisor log does not exist yet. Start the "
+                "Service Supervisor and retry.");
+            return;
+          }
+          const HINSTANCE open_result = ShellExecuteW(
+              nullptr, L"open", log_path.c_str(), nullptr, nullptr,
+              SW_SHOWNORMAL);
+          if (reinterpret_cast<INT_PTR>(open_result) <= 32) {
+            result->Error("supervisor_log_open_failed",
+                          "The Supervisor log could not be opened.");
+            return;
+          }
+          result->Success(flutter::EncodableValue("opened"));
+          return;
+        }
         if (call.method_name() != "launch") {
           result->NotImplemented();
           return;

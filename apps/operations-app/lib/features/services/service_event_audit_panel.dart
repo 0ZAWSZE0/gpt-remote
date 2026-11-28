@@ -23,28 +23,30 @@ typedef AuditEntriesLoader = Future<AuditEntryPage> Function({
   String? operationId,
 });
 
-enum _HistoryTab { events, audit }
+enum _EventAuditTab { events, audit }
 
-final class ServiceHistoryPanel extends StatefulWidget {
-  const ServiceHistoryPanel({
+final class ServiceEventAuditPanel extends StatefulWidget {
+  const ServiceEventAuditPanel({
     super.key,
     required this.serviceId,
     this.loadEvents,
     this.loadAudit,
+    this.initiallyExpanded = false,
   });
 
   final ServiceId serviceId;
   final ServiceEventsLoader? loadEvents;
   final AuditEntriesLoader? loadAudit;
+  final bool initiallyExpanded;
 
   @override
-  State<ServiceHistoryPanel> createState() => _ServiceHistoryPanelState();
+  State<ServiceEventAuditPanel> createState() => _ServiceEventAuditPanelState();
 }
 
-final class _ServiceHistoryPanelState extends State<ServiceHistoryPanel> {
+final class _ServiceEventAuditPanelState extends State<ServiceEventAuditPanel> {
   static const int _pageSize = 20;
 
-  _HistoryTab _tab = _HistoryTab.events;
+  _EventAuditTab _tab = _EventAuditTab.events;
   EventSeverity? _eventSeverity;
   FailureCategory? _failureCategory;
   AuditOutcome? _auditOutcome;
@@ -65,9 +67,10 @@ final class _ServiceHistoryPanelState extends State<ServiceHistoryPanel> {
     if (!_available) return const SizedBox.shrink();
     final scheme = Theme.of(context).colorScheme;
     return ExpansionTile(
-      key: Key('service-history-${widget.serviceId.wireValue}'),
+      key: Key('service-event-audit-${widget.serviceId.wireValue}'),
       tilePadding: const EdgeInsets.symmetric(horizontal: 4),
       childrenPadding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
+      initiallyExpanded: widget.initiallyExpanded,
       leading: Icon(Icons.manage_search_outlined, color: scheme.primary),
       title: const Text('事件与审计证据'),
       subtitle: const Text('持久记录、过滤与分页；内容在写入前已脱敏'),
@@ -77,21 +80,21 @@ final class _ServiceHistoryPanelState extends State<ServiceHistoryPanel> {
         }
       },
       children: <Widget>[
-        SegmentedButton<_HistoryTab>(
-          key: const Key('history-tab-selector'),
-          segments: const <ButtonSegment<_HistoryTab>>[
-            ButtonSegment<_HistoryTab>(
-              value: _HistoryTab.events,
+        SegmentedButton<_EventAuditTab>(
+          key: const Key('event-audit-tab-selector'),
+          segments: const <ButtonSegment<_EventAuditTab>>[
+            ButtonSegment<_EventAuditTab>(
+              value: _EventAuditTab.events,
               icon: Icon(Icons.timeline),
               label: Text('Service Events'),
             ),
-            ButtonSegment<_HistoryTab>(
-              value: _HistoryTab.audit,
+            ButtonSegment<_EventAuditTab>(
+              value: _EventAuditTab.audit,
               icon: Icon(Icons.policy_outlined),
               label: Text('审计'),
             ),
           ],
-          selected: <_HistoryTab>{_tab},
+          selected: <_EventAuditTab>{_tab},
           onSelectionChanged: (selection) {
             setState(() {
               _tab = selection.single;
@@ -105,7 +108,10 @@ final class _ServiceHistoryPanelState extends State<ServiceHistoryPanel> {
         const SizedBox(height: 10),
         if (_replayGap) const _GapNotice(),
         if (_error != null)
-          _HistoryError(message: _error!, onRetry: () => unawaited(_reload())),
+          _EventAuditError(
+            message: _error!,
+            onRetry: () => unawaited(_reload()),
+          ),
         if (_loading && !_loaded)
           const Padding(
             padding: EdgeInsets.all(20),
@@ -125,14 +131,14 @@ final class _ServiceHistoryPanelState extends State<ServiceHistoryPanel> {
               spacing: 8,
               children: <Widget>[
                 OutlinedButton.icon(
-                  key: const Key('history-refresh'),
+                  key: const Key('event-audit-refresh'),
                   onPressed: _loading ? null : () => unawaited(_reload()),
                   icon: const Icon(Icons.refresh),
                   label: const Text('刷新'),
                 ),
                 if (_nextCursor != null)
                   FilledButton.tonalIcon(
-                    key: const Key('history-load-more'),
+                    key: const Key('event-audit-load-more'),
                     onPressed: _loading ? null : () => unawaited(_loadMore()),
                     icon: _loading
                         ? const SizedBox.square(
@@ -150,10 +156,10 @@ final class _ServiceHistoryPanelState extends State<ServiceHistoryPanel> {
   }
 
   int get _currentCount =>
-      _tab == _HistoryTab.events ? _events.length : _audit.length;
+      _tab == _EventAuditTab.events ? _events.length : _audit.length;
 
   Widget _filters(BuildContext context) {
-    if (_tab == _HistoryTab.events) {
+    if (_tab == _EventAuditTab.events) {
       return Wrap(
         spacing: 12,
         runSpacing: 8,
@@ -258,7 +264,7 @@ final class _ServiceHistoryPanelState extends State<ServiceHistoryPanel> {
   }
 
   List<Widget> _items(BuildContext context) {
-    if (_tab == _HistoryTab.events) {
+    if (_tab == _EventAuditTab.events) {
       return _events
           .map(
             (event) => ListTile(
@@ -336,7 +342,7 @@ final class _ServiceHistoryPanelState extends State<ServiceHistoryPanel> {
       _error = null;
     });
     try {
-      if (_tab == _HistoryTab.events) {
+      if (_tab == _EventAuditTab.events) {
         final page = await widget.loadEvents!(
           serviceId: widget.serviceId,
           after: 0,
@@ -387,7 +393,7 @@ final class _ServiceHistoryPanelState extends State<ServiceHistoryPanel> {
     final request = ++_request;
     setState(() => _loading = true);
     try {
-      if (_tab == _HistoryTab.events) {
+      if (_tab == _EventAuditTab.events) {
         final page = await widget.loadEvents!(
           serviceId: widget.serviceId,
           after: cursor,
@@ -434,7 +440,7 @@ final class _GapNotice extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Container(
-      key: const Key('history-replay-gap'),
+      key: const Key('event-audit-replay-gap'),
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -442,15 +448,15 @@ final class _GapNotice extends StatelessWidget {
         borderRadius: BorderRadius.circular(10),
       ),
       child: Text(
-        '部分历史已按保留策略清理，当前列表不是完整回放。',
+        '部分持久证据已按保留策略清理，当前列表不是完整回放。',
         style: TextStyle(color: scheme.onTertiaryContainer),
       ),
     );
   }
 }
 
-final class _HistoryError extends StatelessWidget {
-  const _HistoryError({required this.message, required this.onRetry});
+final class _EventAuditError extends StatelessWidget {
+  const _EventAuditError({required this.message, required this.onRetry});
 
   final String message;
   final VoidCallback onRetry;
@@ -459,7 +465,7 @@ final class _HistoryError extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Container(
-      key: const Key('history-error'),
+      key: const Key('event-audit-error'),
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(

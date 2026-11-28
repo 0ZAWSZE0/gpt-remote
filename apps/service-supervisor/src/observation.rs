@@ -23,6 +23,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::broadcast;
+use tracing::error;
 use uuid::Uuid;
 
 const EVENT_BUFFER_CAPACITY: usize = 1024;
@@ -706,6 +707,16 @@ impl ObservationStore {
         }
     }
 
+    pub fn load_service_operations(&self, operations: Vec<ServiceOperation>) {
+        let mut inner = self.inner.lock().expect("observation store poisoned");
+        for operation in operations {
+            inner
+                .client_operations
+                .insert(operation.client_operation_id.clone(), operation.id.clone());
+            inner.operations.insert(operation.id.clone(), operation);
+        }
+    }
+
     pub fn operation_for_client(&self, client_operation_id: &str) -> Option<ServiceOperation> {
         let inner = self.inner.lock().expect("observation store poisoned");
         inner
@@ -725,12 +736,14 @@ impl ObservationStore {
         client_operation_id: &str,
         service_id: ServiceId,
         action: OperationAction,
-    ) -> ServiceOperation {
-        let mut inner = self.inner.lock().expect("observation store poisoned");
-        if let Some(existing_id) = inner.client_operations.get(client_operation_id)
-            && let Some(existing) = inner.operations.get(existing_id)
+    ) -> anyhow::Result<ServiceOperation> {
         {
-            return existing.clone();
+            let inner = self.inner.lock().expect("observation store poisoned");
+            if let Some(existing_id) = inner.client_operations.get(client_operation_id)
+                && let Some(existing) = inner.operations.get(existing_id)
+            {
+                return Ok(existing.clone());
+            }
         }
         let now = timestamp();
         let operation = ServiceOperation {
@@ -745,6 +758,10 @@ impl ObservationStore {
             updated_at: now,
             stack: None,
         };
+        if let Some(state_store) = &self.state_store {
+            state_store.upsert_service_operation(&operation)?;
+        }
+        let mut inner = self.inner.lock().expect("observation store poisoned");
         inner
             .client_operations
             .insert(client_operation_id.to_string(), operation.id.clone());
@@ -762,7 +779,7 @@ impl ObservationStore {
         {
             inner.publish_observation(index);
         }
-        operation
+        Ok(operation)
     }
 
     pub fn update_operation(
@@ -788,6 +805,13 @@ impl ObservationStore {
                 status.is_terminal(),
             )
         };
+        drop(inner);
+        if let Some(state_store) = &self.state_store
+            && let Err(error) = state_store.upsert_service_operation(&updated)
+        {
+            error!(%error, operation_id = %operation_id, "could not persist Service Operation");
+        }
+        let mut inner = self.inner.lock().expect("observation store poisoned");
         inner.publish_operation(&updated);
         if terminal
             && let Some(service_id) = service_id

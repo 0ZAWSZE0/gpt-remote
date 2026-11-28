@@ -184,6 +184,71 @@ void main() {
       expect(find.byKey(const Key('stack-choice-continue')), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'a running Stack Operation exposes the same best-effort cancellation control',
+    (tester) async {
+      final running = testStackOperation(
+        status: OperationStatus.running,
+        progress: 0.1,
+        message: 'Stopping Host Agent.',
+        currentStepId: 'host-agent-stop',
+        steps: <StackStep>[
+          testStackStep(
+            stepId: 'host-agent-stop',
+            serviceId: ServiceId.hostAgent,
+            status: StackStepStatus.running,
+          ),
+          testStackStep(
+            stepId: 'codex-app-server-stop',
+            serviceId: ServiceId.codexAppServer,
+          ),
+          testStackStep(stepId: 'gateway-stop', serviceId: ServiceId.gateway),
+        ],
+      );
+      final cancelled = <String>[];
+      final operationClient = OperationClientDriver(
+        onSubmit: ({
+          required serviceId,
+          required action,
+          required clientOperationId,
+          confirmation,
+        }) async => testOperation(),
+        onSubmitStack: ({
+          required action,
+          required clientOperationId,
+          confirmation,
+        }) async => running,
+        onCancel: (operationId) async {
+          cancelled.add(operationId);
+          return testStackOperation(
+            id: operationId,
+            status: OperationStatus.cancelled,
+            progress: 1,
+            message: 'Cancelled before process mutation.',
+          );
+        },
+      );
+      await _pumpApp(tester, operationClient);
+
+      await tester.tap(find.byKey(const Key('stack-stop-all')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('confirm-stack-stop-all')));
+      await tester.pumpAndSettle();
+
+      final cancel = find.byKey(const Key('cancel-operation'));
+      expect(cancel, findsOneWidget);
+      expect(
+        find.byKey(const Key('operation-cancel-guidance')),
+        findsOneWidget,
+      );
+      await tester.tap(cancel);
+      await tester.pumpAndSettle();
+
+      expect(cancelled, <String>[running.id]);
+      expect(find.textContaining('操作结果：cancelled'), findsOneWidget);
+    },
+  );
 }
 
 ServiceOperation _waitingStopAllOperation() {

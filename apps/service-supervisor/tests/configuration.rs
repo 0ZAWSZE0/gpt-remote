@@ -359,7 +359,7 @@ fn configuration_schema_uses_reserved_migration_version_three() {
         .expect("query migrations")
         .collect::<Result<Vec<_>, _>>()
         .expect("read migrations");
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8]);
 }
 
 #[test]
@@ -411,11 +411,11 @@ fn reserved_version_three_applies_after_newer_migrations() {
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8]);
     assert_eq!(
         connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .unwrap(),
-        7
+        8
     );
 }

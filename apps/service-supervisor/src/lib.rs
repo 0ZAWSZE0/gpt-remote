@@ -1,3 +1,4 @@
+pub mod cancellation;
 pub mod config;
 pub mod configuration;
 pub mod control;
@@ -11,6 +12,7 @@ pub mod log_ingest;
 pub mod network_readiness;
 pub mod notifications;
 pub mod observation;
+pub mod operation_action;
 
 pub mod operations_package;
 pub mod persistence;

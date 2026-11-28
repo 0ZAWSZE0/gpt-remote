@@ -12,15 +12,15 @@
 - [x] Real Windows process fixtures cover start, stop, timeout, force-stop, auto-recovery, unmanaged detection, nested app-server restart, and stack ordering.
 - [x] Committed UI baselines cover `1440x900` dark/light and `1024x720`, keyboard focus, high DPI, failure categories, and confirmation flows.
 - [ ] Real-machine smoke covers login task, toast, fresh install, upgrade, legacy migration choice, uninstall preservation, and absence of network/firewall mutations.
-  - [x] Fresh install, upgrade A -> B, failure rollback, migration accept/reject, default-preserve uninstall, explicit-delete uninstall, and firewall/network unchanged were exercised with final A `fdeb148e...`.
+  - [x] Fresh install, upgrade A -> B, activation-failure rollback, post-shutdown interruption recovery, migration accept/reject, default-preserve uninstall, explicit-delete uninstall, and firewall/network unchanged were exercised with final A `a0d0ffac...`.
   - [x] Per-user task registration and task-policy evidence are present.
   - [ ] Real sign-out/sign-in on a clean standard-user Windows VM remains Owner-only.
-  - [ ] Visible Notification Center toast evidence remains Owner-only; WinRT history, AUMID, and marker matching passed, but no visible screenshot exists.
+  - [ ] Visible Notification Center toast evidence remains Owner-only; automated emission/cooldown and AUMID tests pass, but no visible screenshot exists.
 - [x] The acceptance report separates automated evidence, Windows integration evidence, and any residual unverified human items.
 
 ## Agent Handoff
 
-Evidence source commit: `faa0bed598e1da99a2abaa1d4d97d13f1d3b8904`. Integration tip `4646d7f27e48f9b3ca8a9b67786a0dd02f891fef` is an ancestor. `faa0bed` changes `notifications.rs` only in its Windows test module, so the production notification path and final A artifact were unchanged.
+Evidence/implementation commit: `72331f3c665f7bf62a59c4434405342973729e0b`. Integration tip `03e93c99613c0bb3a3abd4ddddff4a6f181a740d` is an ancestor. Ticket 16 remains `ready-for-human`; it is not `resolved` and release acceptance is not claimed.
 
 Durable evidence:
 
@@ -29,23 +29,25 @@ Durable evidence:
 
 Final artifact hashes:
 
-- A `0.1.0`: `fdeb148ee242d2606561aec954898464b6eff63697c6dc90abf77df4f59e650f`
-- B `0.1.1`: `68c81a7bad2b222f0a6e70ba238479982d03cf9277989aef753e6ee4ff8ea336`
-- Failure B `0.1.1`: `5b3d4511611e16abf58e4a1256914474cee709f4589a16d1380082f358b9bec8`
+- A `0.1.0`: `a0d0ffac3fb4f4d6b86acf6441cf877c696813819bd0704bd821371961d6a019`
+- B `0.1.1`: `8f1ffeaaea082a1e242cdc688e6176a8b7a9c7063452f7760a73d18214a56f16`
+- Failure B `0.1.1`: `f50fc9fea4fbc279db29f04a417c5f3bebb094f93f575a937fc7c00b30845a14`
+- Interruption B `0.1.1`: `e3bcdc233a273c07f4f0609da5ef0dbe7b726f46a674fe2f754c6528e23a73dd`
 
 Agent-completed verification:
 
-- Full `pnpm verify` exit code 0 at the final tested worktree; all layers and Worktree guard passed.
-- 38 committed goldens total, including 24 added by this ticket; no golden/snapshot auto-update.
-- Process fixture passed continuously three times after correcting the startup-operation race.
-- Fresh install reached three healthy services, created the production AUMID/single-instance window, rendered a 1264x761 screenshot, and left firewall/network state unchanged.
-- Failure B rolled back to A; normal B activated and restored Desired State/tasks.
-- Legacy migration rejected by default, accepted explicitly, preserved source hashes, and included WAL-only data.
-- Default uninstall preserved operations and external Codex data; explicit confirmed deletion removed only the owned operations data.
+- Full `pnpm verify` exit code 0 with Windows Operations evidence supplied; all layers and Worktree guard passed.
+- 100 Flutter tests passed; 7 Browser E2E tests passed; 58 LAN tests passed across both PowerShell engines; 29 packaging contract tests and 10 verifier tests passed.
+- Rust test results: 181 passed, 0 failed, and 2 intentionally ignored interactive Windows toast tests; Host Agent contributed 22 passing tests.
+- Fresh install reached three healthy services, verified the production AUMID/single-instance window, rendered a 1264x761 screenshot, and left firewall/network state unchanged.
+- Activation-failure B rolled back to A; post-shutdown interruption left A active with `backup_complete`, and normal B activated with tasks and Desired State restored.
+- Legacy migration rejected by default, accepted explicitly, preserved source primary/WAL hashes, and included WAL-only data.
+- Default uninstall preserved operations and external Codex data; explicit confirmed deletion removed only owned operations data.
+- Process fixture separately passed timeout, force-stop, auto-recovery, and unmanaged detection without force-killing an external process.
 
 ## Human-only Acceptance
 
-The following checks remain intentionally unchecked. Ticket 16 is not release-accepted and must remain `ready-for-human` until the Owner records evidence.
+The following checks remain intentionally unchecked. Ticket 16 must stay `ready-for-human` until the Owner records evidence.
 
 - [ ] Execute real sign-out/sign-in on a clean standard-user Windows VM and verify both per-user login-start paths.
 - [ ] Capture and visually confirm the toast in Notification Center for the final installed identity.

@@ -38,6 +38,9 @@ pub const ERROR_CODES: &[&str] = &[
     "stale_operation",
     "supervisor_unavailable",
     "unmanaged_instance_present",
+    "operation_not_found",
+    "operation_terminal",
+    "operation_too_late",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -422,6 +425,12 @@ pub enum ErrorCode {
     SupervisorUnavailable,
     #[serde(rename = "unmanaged_instance_present")]
     UnmanagedInstancePresent,
+    #[serde(rename = "operation_not_found")]
+    OperationNotFound,
+    #[serde(rename = "operation_terminal")]
+    OperationTerminal,
+    #[serde(rename = "operation_too_late")]
+    OperationTooLate,
 }
 
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -665,6 +674,10 @@ pub struct StackChoiceRequest {
     pub choice: StackChoice,
     pub confirmation: String,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OperationCancelRequest {}
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

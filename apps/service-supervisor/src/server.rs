@@ -13,8 +13,9 @@ use crate::observation::ObservationStore;
 use crate::operations_contract::{
     ApiError, AuditOutcome, AuditSeverity, ErrorEnvelope, EventEnvelope, EventSeverity, EventType,
     FailureCategory, GatewayConfiguration, GlobalSettings, HostAgentConfiguration, LifecycleState,
-    OperationAction, PROTOCOL_MAJOR, PROTOCOL_MAJOR_HEADER, PROTOCOL_VERSION, ServiceEventKind,
-    ServiceId, ServiceOperationRequest, SessionDescriptor, SessionHandshake, StackChoiceRequest,
+    OperationAction, OperationCancelRequest, PROTOCOL_MAJOR, PROTOCOL_MAJOR_HEADER,
+    PROTOCOL_VERSION, ServiceEventKind, ServiceId, ServiceOperationRequest, SessionDescriptor,
+    SessionHandshake, StackChoiceRequest,
 };
 use crate::persistence::{AuditEntryQuery, LogExcerptQuery, ServiceEventQuery, StateStore};
 use crate::runtime::RuntimeTasks;
@@ -95,6 +96,7 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
     let _instance = InstanceGuard::acquire(&config.runtime_dir)?;
     let state_store = StateStore::open(&config.data_dir)?;
     state_store.fail_interrupted_stack_operations()?;
+    state_store.fail_interrupted_service_operations()?;
     bootstrap_configuration(&config, &state_store)?;
     state_store.mark_interrupted_configuration_attempts()?;
     let health_schedule = HealthSchedule::from_config(
@@ -185,6 +187,7 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
         notification_dispatcher,
     )?;
     observations.load_stack_operations(state_store.stack_operations()?);
+    observations.load_service_operations(state_store.service_operations()?);
     let network_readiness = NetworkReadinessRuntime::new(
         state_store.clone(),
         observations.clone(),
@@ -240,6 +243,7 @@ fn router(state: ApiState) -> Router {
             post(submit_service_operation),
         )
         .route("/v1/operations/{id}", get(get_operation))
+        .route("/v1/operations/{id}/cancel", post(cancel_operation))
         .route("/v1/operations/{id}/choice", post(choose_stack_operation))
         .route("/v1/stack/operations", post(submit_stack_operation))
         .route(
@@ -670,6 +674,25 @@ async fn get_operation(Path(id): Path<String>, State(state): State<ApiState>) ->
     }
 }
 
+async fn cancel_operation(
+    Path(id): Path<String>,
+    State(state): State<ApiState>,
+    request: Result<Json<OperationCancelRequest>, JsonRejection>,
+) -> Response {
+    if request.is_err() {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_operation",
+            "The cancel request body is invalid.",
+            Some("Send an empty JSON object and retry."),
+        );
+    }
+    match state.runtime.cancel_operation(&id).await {
+        Ok(operation) => json_no_store(operation),
+        Err(rejection) => operation_rejection_response(rejection),
+    }
+}
+
 async fn get_service_logs(
     Path(id): Path<String>,
     State(state): State<ApiState>,
@@ -1025,8 +1048,10 @@ fn validate_confirmation(
 
 fn operation_rejection_response(rejection: OperationRejection) -> Response {
     let status = match rejection.code {
-        "operation_in_progress" => StatusCode::CONFLICT,
-        "service_not_found" => StatusCode::NOT_FOUND,
+        "operation_in_progress" | "operation_terminal" | "operation_too_late" => {
+            StatusCode::CONFLICT
+        }
+        "operation_not_found" | "service_not_found" => StatusCode::NOT_FOUND,
         _ => StatusCode::BAD_REQUEST,
     };
     error_response(
