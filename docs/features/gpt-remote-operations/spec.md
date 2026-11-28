@@ -584,23 +584,32 @@ The fast pre-commit profile remains a fast subset and must not run the full Wind
 
 ## Acceptance Criteria
 
-- [ ] The Service Supervisor runs in the Owner's login session and is the only controller of Gateway and Host Agent Managed Instances.
-- [ ] Codex app-server remains owned by Host Agent and is exposed only through its loopback management interface.
-- [ ] The Operations App connects through the versioned authenticated loopback contract and refuses incompatible protocol majors.
-- [ ] Overview shows a two-root Service Tree with Codex app-server nested under Host Agent.
-- [ ] Lifecycle State, Health State, Desired State, Gateway Connectivity, and Failure Category are displayed independently.
-- [ ] Start, Stop, Restart, Force stop, Start all, Stop all, and nested app-server Restart follow the agreed confirmation and timeout semantics.
-- [ ] Unexpected Gateway and Host Agent exits use bounded backoff; Owner stops do not auto-restart; app-server does not auto-restart.
-- [ ] Unmanaged Instances are never silently adopted, terminated, or duplicated.
-- [ ] Pending Configuration, `restartRequired`, Last Known Good, and explicit Rollback behavior are implemented.
-- [ ] Service Events, Audit Entries, and Log Excerpts obey retention and redaction rules.
-- [ ] Network Readiness is read-only, does not guess an adapter, never mutates firewall state, and reports privilege limitations.
-- [ ] The Supervisor emits Windows failure notifications with the agreed cooldown.
-- [ ] The app supports Simplified Chinese, Material 3 dark/light themes, the specified window sizes, and accessible non-color status indicators.
-- [ ] Automated tests cover Supervisor state/process behavior, protocol compatibility, Flutter widget/golden behavior, and real Windows process fixtures.
-- [ ] The unified per-user installer, login task, upgrade interruption, and uninstall data-preservation behavior are verified on Windows.
-- [ ] No management endpoint is exposed through the Gateway, LAN, or public network.
-- [ ] Gateway Thread content and the Gateway database remain untouched by Operations.
+- [x] The Service Supervisor runs in the Owner's login session and is the only controller of Gateway and Host Agent Managed Instances.
+- [x] Codex app-server remains owned by Host Agent and is exposed only through its loopback management interface.
+- [x] The Operations App connects through the versioned authenticated loopback contract and refuses incompatible protocol majors.
+- [x] Overview shows a two-root Service Tree with Codex app-server nested under Host Agent.
+- [x] Lifecycle State, Health State, Desired State, Gateway Connectivity, and Failure Category are displayed independently.
+- [x] Start, Stop, Restart, Force stop, Start all, Stop all, and nested app-server Restart follow the agreed confirmation and timeout semantics.
+- [x] Unexpected Gateway and Host Agent exits use bounded backoff; Owner stops do not auto-restart; app-server does not auto-restart.
+- [x] Unmanaged Instances are never silently adopted, terminated, or duplicated.
+- [x] Pending Configuration, `restartRequired`, Last Known Good, and explicit Rollback behavior are implemented.
+- [x] Service Events, Audit Entries, and Log Excerpts obey retention and redaction rules.
+- [x] Network Readiness is read-only, does not guess an adapter, never mutates firewall state, and reports privilege limitations.
+- [x] The Supervisor emits Windows failure notifications with the agreed cooldown.
+- [ ] The app supports Simplified Chinese, Material 3 dark/light themes, the specified window sizes, and accessible non-color status indicators. Automated UI/golden checks pass; manual DPI and accessibility acceptance remains human-only and is tracked in Ticket 16.
+- [x] Automated tests cover Supervisor state/process behavior, protocol compatibility, Flutter widget/golden behavior, and real Windows process fixtures.
+- [x] The unified per-user installer, login task, upgrade interruption, and uninstall data-preservation behavior are verified on Windows.
+- [x] No management endpoint is exposed through the Gateway, LAN, or public network.
+- [x] Gateway Thread content and the Gateway database remain untouched by Operations.
+
+- [ ] Clean standard-user sign-out/sign-in on a real Windows VM; automated task registration is not a substitute.
+- [ ] Visible Notification Center toast confirmation for the final installed identity; emission/cooldown tests are automated.
+- [ ] Manual DPI and screen-reader/keyboard accessibility review on real hardware.
+- [ ] Release certificate signing and SmartScreen/distribution verification.
+- [ ] One real external Codex CLI login and minimal app-server Turn.
+- [ ] Owner release sign-off for final hashes and residual decisions.
+
+Agent-completed items are checked only where final code/tests and Windows smoke cover them. The unchecked items above and the manual UI item are tracked in `docs/features/gpt-remote-operations/acceptance/16-real-windows-release-acceptance.md`; Ticket 16 remains `ready-for-human`.
 
 ## Out of Scope
 
