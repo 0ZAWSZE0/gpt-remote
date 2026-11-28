@@ -975,6 +975,35 @@ async fn submit_gateway_operation(
     (status, body)
 }
 
+async fn submit_gateway_operation_when_available(
+    client: &reqwest::Client,
+    port: u16,
+    token: &str,
+    client_operation_id: &str,
+    action: &str,
+    confirmation: Option<&str>,
+) -> (reqwest::StatusCode, Value) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (status, body) = submit_gateway_operation(
+            client,
+            port,
+            token,
+            client_operation_id,
+            action,
+            confirmation,
+        )
+        .await;
+        if status != reqwest::StatusCode::CONFLICT
+            || body["error"]["code"] != "operation_in_progress"
+            || Instant::now() >= deadline
+        {
+            return (status, body);
+        }
+        sleep(Duration::from_millis(25)).await;
+    }
+}
+
 async fn wait_for_fixture_health(port: u16) {
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -986,12 +1015,11 @@ async fn wait_for_fixture_health(port: u16) {
             .get(format!("http://127.0.0.1:{port}/api/health"))
             .send()
             .await
+            && response.status().is_success()
         {
-            if response.status().is_success() {
-                let value = response.json::<Value>().await.expect("fixture health JSON");
-                if value["service"] == "gpt-remote-gateway" {
-                    return;
-                }
+            let value = response.json::<Value>().await.expect("fixture health JSON");
+            if value["service"] == "gpt-remote-gateway" {
+                return;
             }
         }
         if Instant::now() >= deadline {
@@ -1029,7 +1057,7 @@ async fn release_process_acceptance_emits_machine_readable_evidence() {
         .as_u64()
         .expect("initial Gateway PID") as u32;
 
-    let (status, stop) = submit_gateway_operation(
+    let (status, stop) = submit_gateway_operation_when_available(
         &client,
         port,
         &token,
@@ -1059,7 +1087,7 @@ async fn release_process_acceptance_emits_machine_readable_evidence() {
     .await;
     assert!(process_exists(initial_pid), "timeout must not force-stop");
 
-    let (status, force) = submit_gateway_operation(
+    let (status, force) = submit_gateway_operation_when_available(
         &client,
         port,
         &token,
@@ -1088,7 +1116,7 @@ async fn release_process_acceptance_emits_machine_readable_evidence() {
     .await;
 
     fs::write(&environment.control_file, "healthy").expect("restore healthy fixture mode");
-    let (status, start) = submit_gateway_operation(
+    let (status, start) = submit_gateway_operation_when_available(
         &client,
         port,
         &token,
@@ -1157,7 +1185,7 @@ async fn release_process_acceptance_emits_machine_readable_evidence() {
 
     fs::write(&environment.control_file, "healthy").expect("restore healthy fixture mode");
     sleep(Duration::from_millis(80)).await;
-    let (status, stop_managed) = submit_gateway_operation(
+    let (status, stop_managed) = submit_gateway_operation_when_available(
         &client,
         port,
         &token,

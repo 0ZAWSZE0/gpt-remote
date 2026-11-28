@@ -154,3 +154,12 @@ test("fresh-install smoke records real process, network, and no-force-kill evide
   assert.match(smoke, /noForceKillUsed = \$true/);
   assert.doesNotMatch(smoke, /Stop-Process[^\n]*-Force/);
 });
+
+test("Windows E2E verifier combines fresh and process-fixture evidence", () => {
+  const verifier = read("scripts/verify-operations-windows-e2e.ps1");
+  assert.match(verifier, /GPT_REMOTE_OPERATIONS_PROCESS_EVIDENCE/);
+  assert.match(verifier, /processFixture\.phase/);
+  assert.match(verifier, /processFixture\.scenarios/);
+  assert.match(verifier, /processFixture\.supervisorVersion/);
+  assert.match(verifier, /processFixtureEvidenceSha256/);
+});
