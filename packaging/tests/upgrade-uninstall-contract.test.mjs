@@ -127,6 +127,26 @@ test("uninstall wrapper delegates once to Inno and uses the fixed helper without
   assert.match(script, /ConvertTo-Json/);
 });
 
+test("legacy migration validation remains non-blocking in silent mode", () => {
+  const innoScript = read("packaging/GPTRemoteOperations.iss");
+  assert.match(
+    innoScript,
+    /SuppressibleMsgBox\('Choose the folder containing gpt-remote\.db/i
+  );
+  assert.match(
+    innoScript,
+    /SuppressibleMsgBox\('You must explicitly confirm the read-only copy/i
+  );
+  assert.doesNotMatch(
+    innoScript,
+    /\bMsgBox\('Choose the folder containing gpt-remote\.db/i
+  );
+  assert.doesNotMatch(
+    innoScript,
+    /\bMsgBox\('You must explicitly confirm the read-only copy/i
+  );
+});
+
 test("installer helper failures remain non-blocking in silent mode", () => {
   const innoScript = read("packaging/GPTRemoteOperations.iss");
   assert.match(
@@ -191,4 +211,20 @@ test("packaging enforces one suite version across every component", () => {
     assert.match(script, versionSource);
   }
   assert.match(script, /Suite version mismatch/);
+});
+
+test("packaging exposes reproducible release and rollback failure seams", () => {
+  const packageScript = read("scripts/package-windows.ps1");
+  const innoScript = read("packaging/GPTRemoteOperations.iss");
+  assert.match(packageScript, /\[switch\]\$DryRun/);
+  assert.match(packageScript, /\[switch\]\$NoDownload/);
+  assert.match(packageScript, /AllowUnsafeTestRelease/);
+  assert.match(packageScript, /FAIL_AT_ACTIVATION/);
+  assert.match(packageScript, /dry-run\.json|DryRunPath/);
+  assert.match(
+    packageScript,
+    /Pinned Node archive is missing under -NoDownload/
+  );
+  assert.match(innoScript, /FAIL_AT_ACTIVATION/);
+  assert.match(innoScript, /rollback-upgrade/);
 });

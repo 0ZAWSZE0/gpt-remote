@@ -74,6 +74,18 @@ const lanTests = {
   executable: "pnpm",
   args: ["test:lan"],
 };
+const operationsWindowsE2e = {
+  label: "Operations Windows E2E evidence",
+  executable: "powershell",
+  args: [
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-File",
+    "scripts/verify-operations-windows-e2e.ps1",
+  ],
+};
 const operationsProtocolCheck = {
   label: "operations protocol check",
   executable: "pnpm",
@@ -263,6 +275,7 @@ const verifierTests = {
 
 const REQUIRED_FULL_COMMANDS = [
   webE2e,
+  operationsWindowsE2e,
   lanTests,
   operationsProtocolCheck,
   operationsProtocolTest,
@@ -326,6 +339,10 @@ const PROFILES = {
     {
       name: "Browser E2E",
       commands: [webE2e],
+    },
+    {
+      name: "Windows Operations",
+      commands: [operationsWindowsE2e],
     },
     {
       name: "LAN",

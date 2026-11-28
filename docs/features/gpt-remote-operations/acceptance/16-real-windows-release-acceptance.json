@@ -1,0 +1,191 @@
+{
+  "schemaVersion": 1,
+  "ticket": "16",
+  "branch": "codex/gpt-remote-operations-16",
+  "status": "ready-for-human",
+  "releaseAccepted": false,
+  "sourceCommit": "faa0bed598e1da99a2abaa1d4d97d13f1d3b8904",
+  "integrationTip": "4646d7f27e48f9b3ca8a9b67786a0dd02f891fef",
+  "integrationTipIsAncestor": true,
+  "verificationTree": "faa0bed plus finalization-only test harness changes",
+  "artifacts": {
+    "a": {
+      "version": "0.1.0",
+      "sha256": "fdeb148ee242d2606561aec954898464b6eff63697c6dc90abf77df4f59e650f",
+      "sourceCommit": "faa0bed598e1da99a2abaa1d4d97d13f1d3b8904"
+    },
+    "b": {
+      "version": "0.1.1",
+      "sha256": "68c81a7bad2b222f0a6e70ba238479982d03cf9277989aef753e6ee4ff8ea336",
+      "sourceCommit": "faa0bed598e1da99a2abaa1d4d97d13f1d3b8904"
+    },
+    "failureB": {
+      "version": "0.1.1",
+      "sha256": "5b3d4511611e16abf58e4a1256914474cee709f4589a16d1380082f358b9bec8",
+      "sourceCommit": "faa0bed598e1da99a2abaa1d4d97d13f1d3b8904"
+    }
+  },
+  "automated": {
+    "fullVerify": {
+      "profile": "full",
+      "status": "passed",
+      "exitCode": 0,
+      "logSha256": "0dd3d5eb6f7a75527d4640a82ecbbbbd748e047e153e4cfdab78ef91a3512677",
+      "layers": [
+        "TypeScript",
+        "Rust",
+        "Flutter",
+        "PowerShell",
+        "Browser E2E",
+        "Windows Operations",
+        "LAN",
+        "Packaging",
+        "Tracker",
+        "Worktree"
+      ]
+    },
+    "goldens": {
+      "total": 38,
+      "addedByTicket": 24,
+      "autoUpdated": false
+    },
+    "protocolTests": 17,
+    "gatewayTests": 26,
+    "webTests": 8,
+    "flutterTests": 94,
+    "browserE2eTests": 7,
+    "lanTestsPerShell": 29,
+    "powershellFiles": 18,
+    "packagingTests": 26,
+    "trackerTests": 8,
+    "verificationGateTests": 10,
+    "processFixture": {
+      "status": "passed",
+      "evidenceSha256": "67e28f520f0c4d0add26e631ae6d311d65e45b4752ff10c252048f0b893e4873",
+      "consecutivePasses": 3,
+      "scenarios": [
+        "timeout",
+        "forceStop",
+        "autoRecovery",
+        "unmanagedDetection"
+      ]
+    }
+  },
+  "windowsIntegration": {
+    "fresh": {
+      "status": "passed",
+      "evidenceSha256": "3454e8d29702c2e168ed52c54165f6b60085f989f4e892707cc702783d4e677a",
+      "commit": "faa0bed598e1da99a2abaa1d4d97d13f1d3b8904",
+      "installerSha256": "fdeb148ee242d2606561aec954898464b6eff63697c6dc90abf77df4f59e650f",
+      "serviceSummary": "healthy",
+      "managedServices": 3,
+      "managementListenersLoopbackOnly": true,
+      "nodeOnPath": false,
+      "cargoOnPath": false,
+      "noProgramFilesWrite": true,
+      "noForceKillUsed": true,
+      "singleInstance": true,
+      "aumid": "GPTRemote.Operations",
+      "screenshot": {
+        "width": 1264,
+        "height": 761
+      }
+    },
+    "firewall": {
+      "unchanged": true,
+      "profileAndRuleHashesMatched": true
+    },
+    "network": {
+      "unchanged": true,
+      "interfaceRouteProxyAndHklmHashesMatched": true
+    },
+    "upgrade": {
+      "status": "passed",
+      "evidenceSha256": "5dabf64fb949811cdc84685cd4837eedac8b26d92fd01b491e7c1e3df8931b75",
+      "commit": "faa0bed598e1da99a2abaa1d4d97d13f1d3b8904",
+      "failureRollback": true,
+      "rolledBackToVersion": "0.1.0",
+      "activatedVersion": "0.1.1",
+      "bothPayloadsPresent": true,
+      "oldSupervisorExited": true,
+      "descriptorReplaced": true,
+      "tasksReregistered": true,
+      "desiredStateRestored": true,
+      "dataMarkerPreserved": true,
+      "manifestAArtifacts": 6723,
+      "manifestBArtifacts": 6722
+    },
+    "migration": {
+      "status": "passed",
+      "evidenceSha256": "21689f3fc7076db1377479439b82aa2e84ffea3a97f66d666cc756ad3c08b013",
+      "commit": "faa0bed598e1da99a2abaa1d4d97d13f1d3b8904",
+      "defaultRejected": true,
+      "defaultCreatedDestination": false,
+      "explicitAcceptSucceeded": true,
+      "sourceUnchanged": true,
+      "walRowsIncluded": true,
+      "migrationCount": 1,
+      "walOnlyMarker": "present",
+      "receiptSha256": "8843e6553926d90641ec4033ae557e55b91df5aeb4574c702a48f1a238394430",
+      "destinationDatabaseSha256": "bb0a94864c37ec01500ee9de8b363037e47fb36a0ca9d988be148ec3cbe18078"
+    },
+    "uninstall": {
+      "status": "passed",
+      "evidenceSha256": "f0d5301a72d8f8a97500396c4859a528900fcc767fed981eb9c447c658a3341f",
+      "sourceArtifactSha256": "fdeb148ee242d2606561aec954898464b6eff63697c6dc90abf77df4f59e650f",
+      "artifactSourceCommit": "faa0bed598e1da99a2abaa1d4d97d13f1d3b8904",
+      "reusedEvidence": true,
+      "reuseReason": "Evidence has no commit field but records final A hash; uninstall wrapper and recovery helper are unchanged from integration tip and the final A payload contains the tested uninstaller.",
+      "defaultPreservedOperationsData": true,
+      "defaultPreservedExternalCodexData": true,
+      "defaultRemovedInstallRoot": true,
+      "defaultRemovedTasks": true,
+      "defaultRemovedOwnedRegistry": true,
+      "explicitDeleteRequiredConfirmation": true,
+      "explicitDeleteRemovedOperationsData": true,
+      "explicitDeletePreservedExternalCodexData": true
+    },
+    "toast": {
+      "status": "partial",
+      "evidenceSha256": "704d5a05b253fc3d0ebaa1311a3a88b0877dd5c8be8bef018bedd5ff5c6dcc04",
+      "aumid": "GPTRemote.Operations",
+      "historyCount": 1,
+      "markerMatched": true,
+      "operationsAppRunning": false,
+      "notificationCenterVisibleScreenshot": false,
+      "humanSignoffRequired": true
+    }
+  },
+  "humanOnly": [
+    {
+      "id": "clean-standard-user-login",
+      "status": "pending",
+      "requirement": "Real sign-out/sign-in on a clean standard-user Windows VM for both per-user scheduled startup paths."
+    },
+    {
+      "id": "visible-notification-center-toast",
+      "status": "pending",
+      "requirement": "Visually confirm the final installed-identity toast in Notification Center and retain a sanitized screenshot."
+    },
+    {
+      "id": "manual-dpi-accessibility-review",
+      "status": "pending",
+      "requirement": "Owner visual review on real hardware for DPI and accessibility, including screen-reader/keyboard checks beyond goldens."
+    },
+    {
+      "id": "code-signing-smartscreen",
+      "status": "pending",
+      "requirement": "Sign final installer and binaries with the release certificate and verify SmartScreen/distribution behavior."
+    },
+    {
+      "id": "real-codex-turn",
+      "status": "pending",
+      "requirement": "Use a real external Codex CLI login and complete one minimal app-server Turn."
+    },
+    {
+      "id": "owner-release-signoff",
+      "status": "pending",
+      "requirement": "Owner approves final hashes, residual decisions, and the release decision."
+    }
+  ]
+}

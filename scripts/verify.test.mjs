@@ -136,6 +136,7 @@ test("full verification reports every layer and succeeds", () => {
       "Flutter",
       "PowerShell",
       "Browser E2E",
+      "Windows Operations",
       "LAN",
       "Tracker",
       "Worktree",
@@ -177,6 +178,7 @@ test("full verification reports every layer and succeeds", () => {
       "cargo clippy --manifest-path apps/service-supervisor/Cargo.toml --all-targets -- -D warnings",
       "cargo test --manifest-path apps/service-supervisor/Cargo.toml",
       "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/check-powershell-syntax.ps1",
+      "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/verify-operations-windows-e2e.ps1",
       "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/flutter.ps1 -Tool flutter pub get --enforce-lockfile",
       "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/flutter.ps1 -Tool dart format --output=none --set-exit-if-changed lib test",
       "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/flutter.ps1 -Tool flutter analyze --no-pub",
@@ -210,6 +212,16 @@ function runVerifierFromModifiedSource(fixture, mutateSource) {
 test("full verification rejects omission of each required release layer", () => {
   const requiredCommands = [
     ["      commands: [webE2e],", "      commands: [],", "web e2e"],
+    [
+      "      commands: [operationsWindowsE2e],",
+      "      commands: [],",
+      "Operations Windows E2E evidence",
+    ],
+    [
+      "      commands: [operationsWindowsE2e],",
+      "      commands: [],",
+      "Operations Windows E2E evidence",
+    ],
     [
       "      commands: [lanTests],",
       "      commands: [],",
@@ -247,6 +259,7 @@ test("full verification rejects omission of each required release layer", () => 
 test("failure of each new release layer fails the full gate", () => {
   for (const [argument, layer] of [
     ["test:e2e", "Browser E2E"],
+    ["verify-operations-windows-e2e.ps1", "Windows Operations"],
     ["test:lan", "LAN"],
     ["--filter @gpt-remote/operations-protocol test", "TypeScript"],
     ["--manifest-path apps/service-supervisor/Cargo.toml", "Rust"],

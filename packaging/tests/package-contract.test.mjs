@@ -120,3 +120,46 @@ test("the fixed recovery URI cannot expose privileged helper verbs", () => {
   assert.match(source, /"start" \| "start\/"/);
   assert.match(source, /gptremote-recovery:\/\/shutdown/);
 });
+
+test("fresh-install smoke records real process, network, and no-force-kill evidence", () => {
+  const smoke = read("scripts/smoke-install-windows.ps1");
+  for (const scenario of [
+    "$processEvidence['start']",
+    "$processEvidence['stop']",
+    "$processEvidence['forceStop']",
+    "$processEvidence['nestedAppServerRestart']",
+    "$processEvidence['stackOrdering']",
+  ]) {
+    assert.ok(
+      smoke.includes(scenario),
+      `missing fresh-install process evidence: ${scenario}`
+    );
+  }
+  const processFixture = read(
+    "apps/service-supervisor/tests/recovery_and_unmanaged.rs"
+  );
+  for (const scenario of [
+    '"timeout"',
+    '"forceStop"',
+    '"autoRecovery"',
+    '"unmanagedDetection"',
+  ]) {
+    assert.ok(
+      processFixture.includes(scenario),
+      `missing real process-fixture evidence: ${scenario}`
+    );
+  }
+  assert.match(smoke, /networkBefore = Get-NetworkSnapshot/);
+  assert.match(smoke, /networkAfter = Get-NetworkSnapshot/);
+  assert.match(smoke, /noForceKillUsed = \$true/);
+  assert.doesNotMatch(smoke, /Stop-Process[^\n]*-Force/);
+});
+
+test("Windows E2E verifier combines fresh and process-fixture evidence", () => {
+  const verifier = read("scripts/verify-operations-windows-e2e.ps1");
+  assert.match(verifier, /GPT_REMOTE_OPERATIONS_PROCESS_EVIDENCE/);
+  assert.match(verifier, /processFixture\.phase/);
+  assert.match(verifier, /processFixture\.scenarios/);
+  assert.match(verifier, /processFixture\.supervisorVersion/);
+  assert.match(verifier, /processFixtureEvidenceSha256/);
+});

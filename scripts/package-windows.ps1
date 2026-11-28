@@ -2,7 +2,13 @@
 param(
   [switch]$SkipBuild,
   [switch]$ProvisionInno,
-  [string]$OutputRoot
+  [switch]$DryRun,
+  [switch]$NoDownload,
+  [ValidateSet('manifest','activation')]
+  [string]$FailAt,
+  [switch]$AllowUnsafeTestRelease,
+  [string]$OutputRoot,
+  [string]$DryRunPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,6 +44,10 @@ $installerRoot = Join-Path $outputRoot 'installer'
 $installerName = "GPT-Remote-Operations-$version-x64.exe"
 $installerPath = Join-Path $installerRoot $installerName
 $installerShaPath = "$installerPath.sha256"
+
+if ($FailAt -and -not $AllowUnsafeTestRelease) {
+  throw 'Failure injection is only allowed for an explicit test release using -AllowUnsafeTestRelease. Production packaging must not compile a failure seam.'
+}
 
 function Invoke-Checked {
   param(
@@ -79,7 +89,7 @@ function Copy-Tree {
   }
 }
 
-function Get-InnoCompiler {
+function Find-InnoCompiler {
   $candidates = @()
   if ($env:INNO_SETUP_COMPILER) { $candidates += $env:INNO_SETUP_COMPILER }
   $command = Get-Command ISCC.exe -ErrorAction SilentlyContinue
@@ -92,6 +102,12 @@ function Get-InnoCompiler {
       return (Resolve-Path -LiteralPath $candidate).Path
     }
   }
+  return $null
+}
+
+function Get-InnoCompiler {
+  $existing = Find-InnoCompiler
+  if ($existing) { return $existing }
 
   $remediation = 'Install the pinned user-local compiler with: winget install --id JRSoftware.InnoSetup --exact --scope user'
   if (-not $ProvisionInno) {
@@ -107,6 +123,55 @@ function Get-InnoCompiler {
   }
   return $installed
 }
+if ($DryRun) {
+  $nodeZipPath = Join-Path $cacheRoot ("node-v$nodeVersion-win-x64.zip")
+  $compiler = Find-InnoCompiler
+  $resolved = [ordered]@{
+    schemaVersion = 1
+    productId = [string]$product.productId
+    productName = [string]$product.productName
+    version = $version
+    outputRoot = $outputRoot
+    stageRoot = $stageRoot
+    payloadRoot = $payloadRoot
+    installerPath = $installerPath
+    installerShaPath = $installerShaPath
+    failAt = if ($FailAt) { $FailAt } else { $null }
+    testFailureSeam = [bool]$FailAt
+    node = [ordered]@{
+      version = $nodeVersion
+      archiveSha256 = $nodeSha256
+      downloadUrl = $nodeDownloadUrl
+      cachePath = $nodeZipPath
+      cachePresent = (Test-Path -LiteralPath $nodeZipPath -PathType Leaf)
+    }
+    inno = [ordered]@{
+      compiler = $compiler
+      available = [bool]$compiler
+      provisionRequested = [bool]$ProvisionInno
+    }
+    releaseInputs = @(
+      'package.json',
+      'apps/gateway/package.json',
+      'apps/service-supervisor/Cargo.toml',
+      'apps/host-agent/Cargo.toml',
+      'apps/operations-app/pubspec.yaml',
+      'packaging/product.json',
+      'packaging/GPTRemoteOperations.iss'
+    )
+  }
+  $json = $resolved | ConvertTo-Json -Depth 6
+  if ($DryRunPath) {
+    $resolvedDryRunPath = [System.IO.Path]::GetFullPath($DryRunPath)
+    $dryRunParent = Split-Path -Parent $resolvedDryRunPath
+    if ($dryRunParent) { New-Item -ItemType Directory -Path $dryRunParent -Force | Out-Null }
+    [System.IO.File]::WriteAllText($resolvedDryRunPath, $json, [System.Text.UTF8Encoding]::new($false))
+    Write-Host "DRY_RUN=$resolvedDryRunPath"
+  }
+  Write-Output $json
+  return
+}
+
 
 New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
 New-Item -ItemType Directory -Path $cacheRoot -Force | Out-Null
@@ -116,6 +181,10 @@ New-Item -ItemType Directory -Path (Join-Path $payloadRoot 'host-agent') -Force 
 New-Item -ItemType Directory -Path (Join-Path $payloadRoot 'node') -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $payloadRoot 'scripts') -Force | Out-Null
 
+$nodeZip = Join-Path $cacheRoot ("node-v$nodeVersion-win-x64.zip")
+if ($NoDownload -and -not (Test-Path -LiteralPath $nodeZip -PathType Leaf)) {
+  throw "Pinned Node archive is missing under -NoDownload: $nodeZip. Provision the pinned archive first or rerun without -NoDownload."
+}
 if (-not $SkipBuild) {
   Invoke-Checked -Label 'operations protocol build' -Executable pnpm -Arguments @('prepare:protocol')
   Invoke-Checked -Label 'gateway build' -Executable pnpm -Arguments @('--filter', '@gpt-remote/gateway', 'build')
@@ -171,6 +240,7 @@ if (Test-Path -LiteralPath $nodeZip -PathType Leaf) {
   }
 }
 if (-not (Test-Path -LiteralPath $nodeZip -PathType Leaf)) {
+  if ($NoDownload) { throw "Pinned Node archive is missing under -NoDownload: $nodeZip. Provision the pinned archive first or rerun without -NoDownload." }
   Write-Host "[package] download pinned Node $nodeVersion"
   $partialArchive = "$nodeZip.partial"
   [System.IO.File]::Delete($partialArchive)
@@ -304,9 +374,11 @@ $isccArgs = @(
   "/DStageRoot=$stageRoot",
   "/DProductVersion=$version",
   "/O$installerRoot",
-  "/FGPT-Remote-Operations-$version-x64",
-  $iss
+  "/FGPT-Remote-Operations-$version-x64"
 )
+if ($FailAt -eq 'manifest') { $isccArgs += '/DFAIL_AT_MANIFEST=1' }
+if ($FailAt -eq 'activation') { $isccArgs += '/DFAIL_AT_ACTIVATION=1' }
+$isccArgs += $iss
 Invoke-Checked -Label 'Inno Setup compiler' -Executable $iscc -Arguments $isccArgs
 if (-not (Test-Path -LiteralPath $installerPath -PathType Leaf)) {
   throw "Inno Setup completed without producing $installerPath"

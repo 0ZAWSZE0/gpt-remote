@@ -80,6 +80,11 @@ const server = http.createServer((request, response) => {
   healthRequests += 1;
   const activeMode = currentMode();
   if (activeMode === "hang") return;
+  if (activeMode === "exit-once") {
+    if (controlFile) fs.writeFileSync(controlFile, "healthy");
+    response.destroy();
+    process.exit(17);
+  }
   if (activeMode === "exit") {
     response.destroy();
     process.exit(17);
