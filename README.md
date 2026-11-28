@@ -1,6 +1,6 @@
 # GPT Remote
 
-自托管的 Codex Web 控制面：手机或浏览器通过局域网操作本机 Codex Host，直接复用官方 `codex app-server` 的项目、线程、工具和登录状态。
+自托管的 Codex Web 控制面：手机或浏览器通过局域网操作本机 Codex Host，直接复用官方 `codex app-server` 的项目、线程、工具和 Owner 既有 provider 配置；本项目不负责 ChatGPT/OpenAI 登录。
 
 - 桌面布局：Codex Desktop 风格三栏工作区。
 - 手机布局：ChatGPT 风格单列时间线、抽屉导航和底部面板。
@@ -32,7 +32,7 @@ Gateway 只转发能力白名单内的 app-server 方法。审批、用户输入
 - Node.js 22+ 和 pnpm 11+
 - Rust 1.100+
 - Flutter 3.50.0 / Dart 3.14.0（通过 `scripts/flutter.ps1` 使用）
-- Codex CLI 已安装并完成登录，`codex app-server` 可正常启动
+- Codex CLI 已安装，并由 Owner 配置为可用（可接中转站或 OpenAI-compatible API）；`codex app-server` 可正常启动
 - 已验证版本：Codex `0.172.0`
 
 ## 快速开始
@@ -271,13 +271,13 @@ pnpm live:smoke
 
 ## 当前限制
 
-- 已提供 per-user Windows 安装包、Operations App 和 Supervisor 登录任务；尚未提供 tray 模式。
+- 已提供 per-user Windows 安装包、Operations App 和 Supervisor 的 Windows 登录任务；尚未提供 tray 模式。
 - 附件上传与 24 小时 Host 临时文件清理尚未完成；附件按钮会显示为未启用。
 - 公网访问、TLS、内网穿透、Passkey、MFA、设备审批、PWA 和 Web Push 不在首版。
 - 页面内完成/审批提示与标题徽标已提供；后台和锁屏通知未提供。
 - Host 必须声明核心能力集合；缺失时会标记为 Incompatible 并拒绝执行。逐方法的 app-server 版本协商矩阵仍是后续工作。
 - 手机真机验收需要由 Owner 在同一局域网设备上完成；仓库内的 Chromium 手机仿真不能替代真机证据。
-- Windows release 仍保留 Ticket 16 的人工门禁：干净标准用户登录、可见通知中心截图、真实 DPI/辅助功能审查、代码签名和 Owner 发布签署。
+- Windows release 仍保留 Ticket 16 的人工门禁：干净标准用户的 Windows 注销/重新登录、通知中心可见截图、真实 DPI/辅助功能审查、真实中转站/API provider 配置下的最小 Codex Turn、代码签名和 Owner 发布签署。
 
 ## 故障排查
 

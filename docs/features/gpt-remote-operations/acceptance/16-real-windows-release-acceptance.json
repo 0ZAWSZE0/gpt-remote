@@ -190,7 +190,7 @@
     {
       "id": "real-codex-turn",
       "status": "pending",
-      "requirement": "Use a real external Codex CLI login and complete one minimal app-server Turn."
+      "requirement": "Use the Owner-configured external Codex CLI with its relay/API provider to complete one minimal app-server Turn; the suite must not perform ChatGPT/OpenAI login."
     },
     {
       "id": "owner-release-signoff",

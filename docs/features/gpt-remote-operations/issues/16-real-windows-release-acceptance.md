@@ -53,5 +53,5 @@ The following checks remain intentionally unchecked. Ticket 16 must stay `ready-
 - [ ] Capture and visually confirm the toast in Notification Center for the final installed identity.
 - [ ] Perform manual DPI and accessibility visual acceptance on real hardware, including screen-reader and keyboard review beyond automated goldens.
 - [ ] Code-sign the final installer and binaries, then verify SmartScreen/distribution behavior.
-- [ ] Run a real external Codex CLI login and one minimal app-server Turn.
+- [ ] Run one minimal app-server Turn using the Owner-configured external Codex CLI and relay/API provider; no ChatGPT/OpenAI login by the suite.
 - [ ] Owner signs off artifact hashes, residual decisions, and release disposition.

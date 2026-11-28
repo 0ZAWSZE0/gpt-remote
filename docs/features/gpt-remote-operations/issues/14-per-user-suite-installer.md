@@ -70,5 +70,5 @@ No Program Files installation was created. The firewall snapshot was unchanged: 
 
 - The installer is unsigned. Distribution outside the Owner's trusted machine still requires code signing and SmartScreen reputation; this remains a release gate.
 - The smoke ran in the current interactive Windows user session, not a clean standard-user VM. A real sign-out/sign-in login-task and toast session belongs to ticket 16 release acceptance.
-- The Codex app-server component used the repository's fixture process, not an authenticated real Codex Turn. Codex remained external as required.
+- The Codex app-server component used the repository's fixture process, not a real relay/provider-backed Codex Turn. Codex remained external as required.
 - Flutter native UIA exposes only `FLUTTERVIEW`; the healthy Service Tree proof is the rendered screenshot plus Supervisor API evidence, not native accessibility text. Ticket 16 should retain the clean-machine, upgrade, migration, and uninstall acceptance work.
