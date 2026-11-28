@@ -312,6 +312,7 @@ final class OperationClientDriver implements SupervisorOperationClient {
     this.onSubmitStack,
     this.onChoose,
     this.onGetOperation,
+    this.onCancel,
     this.onServiceEvents,
     this.onAuditEntries,
   });
@@ -336,6 +337,7 @@ final class OperationClientDriver implements SupervisorOperationClient {
   })?
   onChoose;
   final Future<ServiceOperation> Function(String operationId)? onGetOperation;
+  final Future<ServiceOperation> Function(String operationId)? onCancel;
   final Future<ServiceEventPage> Function({
     required ServiceId serviceId,
     required int after,
@@ -426,6 +428,15 @@ final class OperationClientDriver implements SupervisorOperationClient {
       throw StateError('Operation lookup was not configured.');
     }
     return getter(operationId);
+  }
+
+  @override
+  Future<ServiceOperation> cancel(String operationId) {
+    final canceller = onCancel;
+    if (canceller == null) {
+      throw StateError('Operation cancellation was not configured.');
+    }
+    return canceller(operationId);
   }
 
   @override

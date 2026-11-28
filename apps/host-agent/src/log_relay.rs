@@ -8,6 +8,7 @@ use tokio::io::AsyncReadExt;
 use tokio::process::ChildStderr;
 
 use crate::operations_contract::{HostAgentLogChunk, HostAgentLogPage};
+use crate::redaction::redact_text;
 
 const DEFAULT_MAX_BYTES: usize = 1024 * 1024;
 const MAX_LINE_BYTES: usize = 64 * 1024;
@@ -90,13 +91,16 @@ impl AppServerLogRelay {
     }
 
     pub fn push_line(&self, generation: &str, line: RelayLine) {
+        // Redact here, before the bounded relay stores or serves the bytes.
+        // The Supervisor repeats redaction as defense in depth.
+        let redacted = redact_text(&String::from_utf8_lossy(&line.bytes)).into_bytes();
         let mut state = self.inner.lock().expect("app-server log relay poisoned");
         state.next_sequence = state.next_sequence.saturating_add(1);
         let sequence = state.next_sequence;
         let chunk = HostAgentLogChunk {
             sequence,
             generation: generation.to_string(),
-            bytes_base64: STANDARD.encode(&line.bytes),
+            bytes_base64: STANDARD.encode(&redacted),
             occurred_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
             truncated: line.truncated,
             had_invalid_utf8: line.had_invalid_utf8,
@@ -105,7 +109,7 @@ impl AppServerLogRelay {
             dropped_bytes: None,
         };
         state.items.push_back(RelayItem {
-            raw_bytes: line.bytes.len(),
+            raw_bytes: redacted.len(),
             chunk,
         });
         state.enforce_bound();
@@ -331,7 +335,7 @@ mod tests {
     }
 
     #[test]
-    fn coalescer_keeps_folded_sensitive_headers_in_one_relay_chunk() {
+    fn relay_redacts_folded_sensitive_headers_before_base64_encoding() {
         let mut coalescer = RelayCoalescer::new();
         assert!(
             coalescer
@@ -351,10 +355,62 @@ mod tests {
                 })
                 .is_none()
         );
-        let chunk = coalescer.take().expect("coalesced relay chunk");
-        assert_eq!(
-            chunk.bytes,
-            b"Authorization: Bearer secret\n  folded-secret"
+        let line = coalescer.take().expect("coalesced relay chunk");
+        let relay = AppServerLogRelay::new();
+        relay.push_line("generation-1", line);
+        let page = relay.page(0, 10);
+        let decoded = STANDARD
+            .decode(page.items[0].bytes_base64.as_bytes())
+            .expect("relay base64");
+        let decoded = String::from_utf8(decoded).expect("redacted relay output is UTF-8");
+        assert!(!decoded.contains("secret"));
+        assert!(decoded.contains("<redacted>"));
+        assert!(decoded.contains("Authorization:"));
+    }
+
+    #[test]
+    fn relay_redacts_invalid_utf8_lines_without_relaying_raw_bytes() {
+        let relay = AppServerLogRelay::new();
+        let mut decoder = RelayLineDecoder::new();
+        let lines = decoder.push(b"Authorization: Bearer invalid-\xFF-secret\n");
+
+        for line in lines {
+            relay.push_line("generation-1", line);
+        }
+
+        let page = relay.page(0, 10);
+        assert!(page.items[0].had_invalid_utf8);
+        let decoded = STANDARD
+            .decode(page.items[0].bytes_base64.as_bytes())
+            .expect("relay base64");
+        assert!(std::str::from_utf8(&decoded).is_ok());
+        let decoded = String::from_utf8(decoded).expect("relay output is UTF-8");
+        assert!(!decoded.contains("invalid-"));
+        assert!(!decoded.contains("-secret"));
+        assert!(decoded.contains("<redacted>"));
+    }
+
+    #[test]
+    fn relay_redaction_retains_bounded_line_truncation_marker() {
+        let relay = AppServerLogRelay::new();
+        let mut line = vec![b'a'; MAX_LINE_BYTES];
+        line.extend_from_slice(b" password=leaked");
+        relay.push_line(
+            "generation-1",
+            RelayLine {
+                bytes: line,
+                truncated: true,
+                had_invalid_utf8: false,
+            },
         );
+
+        let page = relay.page(0, 10);
+        assert!(page.items[0].truncated);
+        let decoded = STANDARD
+            .decode(page.items[0].bytes_base64.as_bytes())
+            .expect("relay base64");
+        let decoded = String::from_utf8(decoded).expect("relay output is UTF-8");
+        assert!(!decoded.contains("leaked"));
+        assert!(decoded.contains("<redacted>"));
     }
 }

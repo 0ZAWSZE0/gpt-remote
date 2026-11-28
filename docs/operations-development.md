@@ -44,6 +44,8 @@ The installer target is `%LOCALAPPDATA%\Programs\GPT Remote Operations`. It uses
 
 The active version is selected by `active-version.json` at the install root. Mutable data remains under `%LOCALAPPDATA%\GPT Remote Operations`, outside the versioned install payload. The installer registers the login task and both current-user task definitions through the recovery helper, creates the Start Menu shortcuts, and registers the fixed URI handler and AUMID identity. The Operations App is launched by the shortcut; the Supervisor is launched by its current-user task or the recovery `start`/restart verbs.
 
+Normal upgrade preflight reads the package manifests and Supervisor database schema compatibility only. It never opens, hashes, validates, backs up, restores, or modifies the Gateway SQLite database or its data directory. The only Gateway database access is the separate, explicitly confirmed one-time legacy migration path.
+
 Useful release commands:
 
 ```powershell
@@ -91,6 +93,7 @@ The Supervisor accepts bounded Service Operations through:
 ```text
 POST /v1/services/{gateway|host-agent}/operations
 GET  /v1/operations/{id}
+POST /v1/operations/{id}/cancel
 ```
 
 Every request includes a client-generated `clientOperationId`. Reusing that ID for the same service and action returns the original server operation; reusing it for a different request is rejected. Per-service mutation requests conflict with `operation_in_progress` rather than racing.
@@ -107,7 +110,9 @@ The Gateway and Host Agent reject malformed, unknown, oversized, or extra-field 
 
 For fast Windows fixture tests, `GPT_REMOTE_OPERATIONS_START_TIMEOUT_MS` and `GPT_REMOTE_OPERATIONS_STOP_TIMEOUT_MS` override Gateway windows; the `GPT_REMOTE_OPERATIONS_HOST_AGENT_START_TIMEOUT_MS` and `GPT_REMOTE_OPERATIONS_HOST_AGENT_STOP_TIMEOUT_MS` equivalents cover Host Agent windows. `GPT_REMOTE_OPERATIONS_APP_SERVER_RESTART_TIMEOUT_MS` overrides the nested app-server graceful-stop window while preserving the same timeout behavior.
 
-Operation records and the active-operation registry remain in memory for the current Supervisor session. Service Events and Audit Entries are durable; the observation and operation envelopes still consume the same persisted sequence counter so a Supervisor restart cannot reuse a cursor. Ticket 10 can extend the same journal with redacted Log Excerpts without introducing a second ordering domain.
+Service Operation records are durable in `service_operation` (migration `8`), while Stack Operation records remain in `stack_operation` (migration `2`). Each record keeps its `clientOperationId` idempotency key. On startup, queued or running Service Operations and unfinished Stack Operations are marked failed rather than resumed or executed again; replaying the same client operation ID returns that terminal record. Service Events, Audit Entries, and Log Excerpts remain durable and consume the same persisted sequence counter.
+
+Cancellation is a best-effort, pre-mutation request. `POST /v1/operations/{id}/cancel` succeeds only while the Supervisor still owns the operation in its reversible pre-mutation phase. Once a process/control request has been claimed, the endpoint returns `409 operation_too_late`; terminal operations return `409 operation_terminal`; unknown IDs return `404 operation_not_found`. A successful cancellation records no process mutation and never claims that an in-flight or completed mutation was stopped. The cancellation claim registry is session-local because interrupted work is failed during startup recovery.
 
 ## Service Configuration
 
@@ -258,6 +263,8 @@ The Supervisor publishes:
 
 The descriptor contains the protocol version, instance ID, PID, random loopback port, per-session bearer token, and start time. Its DACL is protected and grants only the current Owner and `SYSTEM`. The token must never be displayed or logged.
 
+The Supervisor appends redacted process logs to `%LOCALAPPDATA%\GPT Remote Operations\logs\supervisor.log`. The Operations App opens only this fixed path through its Windows runner; when the Supervisor is unavailable, the connection view offers `打开 Supervisor 日志` and does not accept an arbitrary path from the renderer.
+
 The Operations App validates the descriptor before connecting, uses `127.0.0.1` directly with proxy resolution disabled, requires the bearer token, and verifies that the handshake instance, PID, and start time match the descriptor. A stale descriptor is therefore never followed blindly.
 
 ## Host Agent Management Observation
@@ -268,7 +275,7 @@ The Supervisor creates a fresh loopback management port and bearer token for eac
 - `GPT_REMOTE_MANAGEMENT_TOKEN`
 - `GPT_REMOTE_INSTANCE_ID`
 
-The Host Agent binds only `127.0.0.1`. Its authenticated management surface exposes `GET /v1/health`, `GET /v1/app-server`, `POST /v1/app-server/operations`, and `GET /v1/app-server/operations/{id}`. All require the injected bearer token and operations protocol major; Browser `Origin` requests fail closed. These routes are not Gateway capabilities and must never be added to the Gateway relay allowlist.
+The Host Agent binds only `127.0.0.1`. Its authenticated management surface exposes `GET /v1/health`, `GET /v1/app-server`, `GET /v1/app-server/logs`, `POST /v1/app-server/operations`, and `GET /v1/app-server/operations/{id}`. All require the injected bearer token and operations protocol major; Browser `Origin` requests fail closed. These routes are not Gateway capabilities and must never be added to the Gateway relay allowlist.
 
 Host Agent health is based on the loopback management endpoint. `gatewayConnectivity` is independent: a disconnected Gateway does not make a reachable Host Agent unhealthy. The nested Codex app-server is observed and controlled through Host Agent only, has an opaque Host-Agent-owned instance ID, and is never controlled by the Supervisor through a PID. Host Agent management accepts only `inspect` and confirmed `restart` for the nested service; direct start, stop, and Force Stop return `operation_not_supported`.
 
@@ -322,6 +329,7 @@ The Owner can submit dependency-ordered group operations through:
 POST /v1/stack/operations
 POST /v1/operations/{id}/choice
 GET  /v1/operations/{id}
+POST /v1/operations/{id}/cancel
 ```
 
 Start all runs `Gateway -> Host Agent -> Codex app-server readiness`. Host Agent is not started until Gateway has three successful health probes and is observed healthy. Stop all runs `Host Agent -> Codex app-server outcome -> Gateway`; the app-server outcome is derived from Host Agent Job Object ownership, never from a PID selected by the Supervisor.
@@ -333,4 +341,4 @@ A Host Agent graceful stop timeout moves the parent operation to `waiting-for-us
 
 Stack Operator/step outcomes, timestamps, and the waiting prompt are persisted in the Supervisor SQLite database. Migration `2` adds the additive `stack_operation` record; operation JSON is written through one `StateStore` transaction update so per-service outcomes survive restart. Unfinished Stack Operations are failed with `supervisor_restarted` before startup reconciliation. They are never resumed automatically, and a saved timeout choice is never applied after restart. Recovery requires a new client operation ID.
 
-The protocol extends `ServiceOperation` additively with a nullable `stack` view containing ordered steps, `currentStepId`, and the timeout-choice prompt. Gateway and Host Agent mutation claims are acquired non-blockingly as one group, so Stack Operations conflict with single-service operations, recovery, or another Stack Operation.
+The protocol extends `ServiceOperation` additively with a nullable `stack` view containing ordered steps, `currentStepId`, and the timeout-choice prompt. Gateway and Host Agent mutation claims are acquired non-blockingly as one group, so Stack Operations conflict with single-service operations, recovery, or another Stack Operation. A Stack Operation can be cancelled only before that claim reaches its first process mutation; after the mutation boundary, cancellation returns `operation_too_late` and the task continues truthfully.

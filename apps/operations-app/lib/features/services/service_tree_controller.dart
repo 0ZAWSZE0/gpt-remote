@@ -34,6 +34,7 @@ final class ServiceTreeController extends ChangeNotifier {
   bool _disposed = false;
   bool _submitting = false;
   bool _choosing = false;
+  final Set<String> _cancellingOperations = <String>{};
   final Map<String, ServiceOperation> _activeOperations =
       <String, ServiceOperation>{};
   ServiceOperation? _lastOperation;
@@ -55,6 +56,8 @@ final class ServiceTreeController extends ChangeNotifier {
   String? get error => _error;
   bool get submitting => _submitting;
   bool get choosing => _choosing;
+  bool isCancellingOperation(String operationId) =>
+      _cancellingOperations.contains(operationId);
   List<ServiceOperation> get activeOperations =>
       _activeOperations.values.toList(growable: false);
   ServiceOperation? get activeOperation {
@@ -486,6 +489,26 @@ final class ServiceTreeController extends ChangeNotifier {
     final pending = _pendingSubmission;
     if (pending == null || _submitting) return;
     await _submit(pending);
+  }
+
+  Future<void> cancelOperation(String operationId) async {
+    if (_cancellingOperations.contains(operationId)) return;
+    _cancellingOperations.add(operationId);
+    _controlError = null;
+    _notify();
+    try {
+      final operation = await _operationClient.cancel(operationId);
+      _applyOperation(operation);
+    } on SupervisorOperationException catch (error) {
+      _controlError = error.remediation == null
+          ? '${error.code}：${error.message}'
+          : '${error.code}：${error.message} ${error.remediation}';
+    } on Object catch (error) {
+      _controlError = 'operation_cancel_failed：$error';
+    } finally {
+      _cancellingOperations.remove(operationId);
+      _notify();
+    }
   }
 
   Future<void> _submit(_PendingSubmission pending) async {

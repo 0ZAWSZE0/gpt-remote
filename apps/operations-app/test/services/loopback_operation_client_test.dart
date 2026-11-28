@@ -213,4 +213,38 @@ void main() {
     expect(operation.status, OperationStatus.stopTimedOut);
     expect(operation.progress, 1);
   });
+
+  test('cancels a reversible operation with an empty JSON request', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final requests = <HttpRequest>[];
+    final bodies = <String>[];
+    server.listen((request) async {
+      requests.add(request);
+      bodies.add(await utf8.decoder.bind(request).join());
+      request.response
+        ..statusCode = HttpStatus.ok
+        ..headers.contentType = ContentType.json
+        ..write(
+          jsonEncode(
+            testOperation(
+              status: OperationStatus.cancelled,
+              progress: 1,
+              message: 'Cancelled before process mutation.',
+            ).toJson(),
+          ),
+        );
+      await request.response.close();
+    });
+    final client = LoopbackSupervisorOperationClient(
+      testConnectedSession(port: server.port),
+    );
+
+    final operation = await client.cancel('operation-1234');
+
+    expect(operation.status, OperationStatus.cancelled);
+    expect(requests.single.method, 'POST');
+    expect(requests.single.uri.path, '/v1/operations/operation-1234/cancel');
+    expect(jsonDecode(bodies.single), <String, dynamic>{});
+  });
 }

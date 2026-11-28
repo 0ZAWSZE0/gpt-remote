@@ -277,7 +277,8 @@ async fn app_server_stderr_is_relayed_through_the_authenticated_management_endpo
     assert_eq!(page["items"].as_array().unwrap().len(), 1);
     assert!(!decoded.is_empty());
     assert!(decoded.contains('\n'));
-    assert!(decoded.contains("app-server-folded-secret"));
+    assert!(!decoded.contains("app-server-folded-secret"));
+    assert!(decoded.contains("<redacted>"));
     assert!(
         page["items"]
             .as_array()

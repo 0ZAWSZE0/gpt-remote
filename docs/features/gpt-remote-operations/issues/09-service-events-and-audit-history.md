@@ -100,3 +100,7 @@ Ticket-specific evidence:
 - Operation status records and the active-operation registry remain in memory for the current Supervisor session; this ticket makes their Service Event/Audit evidence durable.
 - Log Excerpt persistence is intentionally deferred to ticket 10, which can extend the same stream sequence and journal.
 - Retention count boundaries are exercised with injected small limits plus an assertion of the production 10,000/20,000 constants, avoiding a multi-second 30,000-row fixture while still testing the exact pruning algorithm.
+
+## Comments
+
+- 2026-11-28 review fix: renamed the internal `ServiceHistoryPanel`, `_HistoryTab`, files, and golden identifiers to `ServiceEventAuditPanel` and `_EventAuditTab` so code and test vocabulary match the GLOSSARY terms Service Event and Audit Entry. UI behavior and user-facing event/audit labels were preserved.

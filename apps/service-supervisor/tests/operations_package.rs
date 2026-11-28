@@ -165,7 +165,6 @@ fn compatible_suite_preflight_accepts_version_and_data_prefix() {
     assert_eq!(report.previous_version, "0.1.0");
     assert_eq!(report.new_version, "0.2.0");
     assert_eq!(report.supervisor_schema_version, 7);
-    assert_eq!(report.gateway_migrations, 1);
 }
 
 #[test]
@@ -235,23 +234,15 @@ fn preflight_rejects_an_unknown_supervisor_migration_gap_without_mutating_data()
 }
 
 #[test]
-fn preflight_rejects_unknown_gateway_hash_without_mutating_data() {
+fn normal_upgrade_preflight_does_not_read_or_mutate_the_gateway_database() {
     let fixture = Fixture::compatible_upgrade();
-    let connection = Connection::open(fixture.data_root.join("gateway-data/gpt-remote.db"))
-        .expect("open gateway db");
-    connection
-        .execute(
-            "UPDATE __drizzle_migrations SET hash = ?1 WHERE id = 1",
-            ["2222222222222222222222222222222222222222222222222222222222222222"],
-        )
-        .expect("replace migration hash");
-    drop(connection);
+    let gateway_path = fixture.data_root.join("gateway-data/gpt-remote.db");
+    fs::write(&gateway_path, b"not a sqlite database").expect("replace Gateway database");
     let before = fixture.data_file_hash("gateway-data/gpt-remote.db");
 
-    let error = preflight_upgrade(&fixture.request()).expect_err("unknown migration must fail");
+    preflight_upgrade(&fixture.request())
+        .expect("normal upgrade must not inspect Gateway-owned data");
 
-    assert_eq!(error.code, PackageErrorCode::GatewaySchemaUnknown);
-    assert!(error.remediation.contains("backup") || error.remediation.contains("suite"));
     assert_eq!(fixture.data_file_hash("gateway-data/gpt-remote.db"), before);
 }
 
@@ -369,6 +360,13 @@ fn activation_failure_leaves_previous_version_active() {
 #[test]
 fn backup_and_restore_preserve_desired_state_and_old_manifest() {
     let fixture = Fixture::compatible_upgrade();
+    fs::create_dir_all(fixture.data_root.join("host-agent-data")).unwrap();
+    fs::write(
+        fixture.data_root.join("host-agent-data/identity.json"),
+        b"original-identity",
+    )
+    .unwrap();
+    let gateway_hash_before = fixture.data_file_hash("gateway-data/gpt-remote.db");
     let database = fixture.data_root.join("data/supervisor.db");
     let connection = Connection::open(&database).unwrap();
     connection
@@ -394,6 +392,13 @@ fn backup_and_restore_preserve_desired_state_and_old_manifest() {
 
     let backup = service_supervisor::operations_package::create_upgrade_backup(&request)
         .expect("create pre-upgrade backup");
+    assert!(!backup.path.join("gateway-data").exists());
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(backup.path.join("backup-manifest.json")).unwrap())
+            .unwrap();
+    assert!(manifest.get("gatewayDatabase").is_none());
+    assert_eq!(manifest["hostAgentDataIncluded"], true);
+    assert_eq!(manifest["logonTriggerEnabled"], true);
     let connection = Connection::open(&database).unwrap();
     connection
         .execute(
@@ -402,6 +407,11 @@ fn backup_and_restore_preserve_desired_state_and_old_manifest() {
         )
         .unwrap();
     drop(connection);
+    fs::write(
+        fixture.data_root.join("host-agent-data/identity.json"),
+        b"mutated-after-backup",
+    )
+    .unwrap();
 
     service_supervisor::operations_package::restore_upgrade_backup(
         &backup.path,
@@ -422,6 +432,15 @@ fn backup_and_restore_preserve_desired_state_and_old_manifest() {
             ("gateway".to_string(), "running".to_string()),
             ("host-agent".to_string(), "stopped".to_string())
         ]
+    );
+    assert_eq!(
+        fs::read(fixture.data_root.join("host-agent-data/identity.json")).unwrap(),
+        b"original-identity"
+    );
+    assert_eq!(
+        fixture.data_file_hash("gateway-data/gpt-remote.db"),
+        gateway_hash_before,
+        "normal upgrade rollback must not read, replace, or restore the Gateway database"
     );
     assert!(backup.path.starts_with(&backup_root));
     assert!(backup.path.join("backup-manifest.json").is_file());

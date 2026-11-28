@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gpt_remote_operations/app.dart';
 import 'package:gpt_remote_operations/session/recovery_launcher.dart';
 import 'package:gpt_remote_operations/session/recovery_status_store.dart';
+import 'package:gpt_remote_operations/session/supervisor_log_opener.dart';
 import 'package:gpt_remote_operations/session/supervisor_connector.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:operations_protocol/operations_protocol.dart';
@@ -39,7 +40,7 @@ void main() {
 
       expect(connector.calls, 2);
       expect(find.text('服务树'), findsOneWidget);
-      expect(find.text('Gateway'), findsNWidgets(2));
+      expect(find.text('Gateway'), findsOneWidget);
       expect(find.text('healthy'), findsOneWidget);
       expect(find.text('running'), findsNWidgets(2));
       expect(find.text('managed'), findsOneWidget);
@@ -158,6 +159,25 @@ void main() {
 
     expect(find.textContaining('恢复失败：登录任务未注册'), findsOneWidget);
   });
+
+  testWidgets('disconnected state opens the fixed Supervisor log', (
+    tester,
+  ) async {
+    final opener = _RecordingSupervisorLogOpener();
+    await tester.pumpWidget(
+      OperationsApp(
+        connector: _RecoveryConnector(connectOnLaunch: false),
+        supervisorLogOpener: opener,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('open-supervisor-log')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('open-supervisor-log')));
+    await tester.pumpAndSettle();
+
+    expect(opener.calls, 1);
+  });
 }
 
 final class _SequenceConnector implements SupervisorConnector {
@@ -232,6 +252,15 @@ final class _FailedStatusReader implements SupervisorRecoveryStatusReader {
       message: '登录任务未注册。',
       updatedAt: DateTime.now().add(const Duration(seconds: 1)),
     );
+  }
+}
+
+final class _RecordingSupervisorLogOpener implements SupervisorLogOpener {
+  int calls = 0;
+
+  @override
+  Future<void> open() async {
+    calls += 1;
   }
 }
 

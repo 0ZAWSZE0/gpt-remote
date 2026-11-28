@@ -29,6 +29,8 @@ final class ConfigurationWorkspace extends StatelessWidget {
     required this.onSaveGlobalSettings,
     required this.onRunNetworkReadiness,
     required this.onRollback,
+    this.focusedServiceId,
+    this.showGlobalSettings = true,
   });
 
   final ServiceConfigurationState? gatewayConfiguration;
@@ -44,13 +46,29 @@ final class ConfigurationWorkspace extends StatelessWidget {
   final SaveGlobalSettings onSaveGlobalSettings;
   final RunNetworkReadinessCheck onRunNetworkReadiness;
   final RollbackConfiguration onRollback;
+  final ServiceId? focusedServiceId;
+  final bool showGlobalSettings;
 
   @override
   Widget build(BuildContext context) {
+    final showGateway =
+        focusedServiceId == null || focusedServiceId == ServiceId.gateway;
+    final showHostAgent =
+        focusedServiceId == null || focusedServiceId == ServiceId.hostAgent;
+    final showNetwork =
+        focusedServiceId == null || focusedServiceId == ServiceId.gateway;
+    final scope = switch (focusedServiceId) {
+      ServiceId.gateway => 'Gateway',
+      ServiceId.hostAgent => 'Host Agent',
+      ServiceId.codexAppServer || null => null,
+    };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        Text('配置与回滚', style: Theme.of(context).textTheme.headlineSmall),
+        Text(
+          scope == null ? '配置与回滚' : '配置与回滚 · $scope',
+          style: Theme.of(context).textTheme.headlineSmall,
+        ),
         const SizedBox(height: 6),
         Text(
           '只允许固定字段。保存会创建 Pending Configuration；重新启动后才整体应用并更新 Last Known Good。',
@@ -62,42 +80,49 @@ final class ConfigurationWorkspace extends StatelessWidget {
           _ConfigurationError(message: message),
         ],
         const SizedBox(height: 16),
-        if (gatewayConfiguration case final configuration?)
-          _GatewayConfigurationEditor(
-            configuration: configuration,
-            saving: saving,
-            onSave: onSaveGateway,
-            onRollback: onRollback,
-          )
-        else
-          const _ConfigurationLoading(label: 'Gateway 配置加载中…'),
-        const SizedBox(height: 14),
-        if (hostAgentConfiguration case final configuration?)
-          _HostAgentConfigurationEditor(
-            configuration: configuration,
-            saving: saving,
-            onSave: onSaveHostAgent,
-            onRollback: onRollback,
-          )
-        else
-          const _ConfigurationLoading(label: 'Host Agent 配置加载中…'),
-        const SizedBox(height: 14),
-        if (globalSettings case final state?)
-          _GlobalSettingsEditor(
-            state: state,
-            saving: saving,
-            onSave: onSaveGlobalSettings,
-          )
-        else
-          const _ConfigurationLoading(label: '全局设置加载中…'),
-        const SizedBox(height: 14),
-        NetworkReadinessPanel(
-          state: networkReadiness,
-          checking: checkingNetwork,
-          error: networkError,
-          lanAddress: globalSettings?.settings.lanAddress,
-          onCheck: onRunNetworkReadiness,
-        ),
+        if (showGateway) ...<Widget>[
+          if (gatewayConfiguration case final configuration?)
+            _GatewayConfigurationEditor(
+              configuration: configuration,
+              saving: saving,
+              onSave: onSaveGateway,
+              onRollback: onRollback,
+            )
+          else
+            const _ConfigurationLoading(label: 'Gateway 配置加载中…'),
+          const SizedBox(height: 14),
+        ],
+        if (showHostAgent) ...<Widget>[
+          if (hostAgentConfiguration case final configuration?)
+            _HostAgentConfigurationEditor(
+              configuration: configuration,
+              saving: saving,
+              onSave: onSaveHostAgent,
+              onRollback: onRollback,
+            )
+          else
+            const _ConfigurationLoading(label: 'Host Agent 配置加载中…'),
+          const SizedBox(height: 14),
+        ],
+        if (showGlobalSettings) ...<Widget>[
+          if (globalSettings case final state?)
+            _GlobalSettingsEditor(
+              state: state,
+              saving: saving,
+              onSave: onSaveGlobalSettings,
+            )
+          else
+            const _ConfigurationLoading(label: '全局设置加载中…'),
+          const SizedBox(height: 14),
+        ],
+        if (showNetwork)
+          NetworkReadinessPanel(
+            state: networkReadiness,
+            checking: checkingNetwork,
+            error: networkError,
+            lanAddress: globalSettings?.settings.lanAddress,
+            onCheck: onRunNetworkReadiness,
+          ),
       ],
     );
   }

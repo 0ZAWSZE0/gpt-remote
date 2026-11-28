@@ -37,3 +37,7 @@ Gateway control is implemented end to end through the versioned operations contr
 - `pnpm operations:app:test`: PASS, 25 Flutter tests including controls, confirmation dialogs, operation success/conflict/timeout/failure, retry idempotency, client HTTP behavior, and Goldens.
 - `pnpm operations:build`: PASS for the Windows release runner.
 - `pnpm verify`: full profile PASS after the final control-channel and ticket changes.
+
+## Comments
+
+- 2026-11-28 review fix: added `POST /v1/operations/{id}/cancel` for reversible pre-mutation Service Operations, with generated protocol DTOs, Flutter cancellation UI, and cancelled/terminal/too-late/unknown behavior tests. The existing control state machine and confirmation semantics were not changed.

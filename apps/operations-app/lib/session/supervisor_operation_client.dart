@@ -29,6 +29,8 @@ abstract interface class SupervisorOperationClient {
 
   Future<ServiceOperation> getOperation(String operationId);
 
+  Future<ServiceOperation> cancel(String operationId);
+
   Future<ServiceEventPage> serviceEvents({
     required ServiceId serviceId,
     int after = 0,
@@ -149,6 +151,15 @@ final class LoopbackSupervisorOperationClient
     return _requestObject(
       method: 'GET',
       path: '$operationsOperationPathPrefix$operationId',
+    ).then(ServiceOperation.fromJson);
+  }
+
+  @override
+  Future<ServiceOperation> cancel(String operationId) {
+    return _requestObject(
+      method: 'POST',
+      path: '$operationsOperationPathPrefix$operationId/cancel',
+      body: const <String, dynamic>{},
     ).then(ServiceOperation.fromJson);
   }
 

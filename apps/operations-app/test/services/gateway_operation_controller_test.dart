@@ -45,6 +45,46 @@ void main() {
     expect(find.textContaining('操作结果：succeeded'), findsOneWidget);
   });
 
+  testWidgets(
+    'active operation can request cancellation before process mutation',
+    (tester) async {
+      final cancelled = <String>[];
+      final operationClient = OperationClientDriver(
+        onSubmit: ({
+          required serviceId,
+          required action,
+          required clientOperationId,
+          confirmation,
+        }) async => testOperation(action: OperationAction.stop),
+        onCancel: (operationId) async {
+          cancelled.add(operationId);
+          return testOperation(
+            id: operationId,
+            action: OperationAction.stop,
+            status: OperationStatus.cancelled,
+            progress: 1,
+            message: 'Cancelled before process mutation.',
+          );
+        },
+      );
+      await _pumpApp(tester, operationClient);
+
+      await _confirmStop(tester);
+      final cancel = find.byKey(const Key('cancel-operation'));
+      expect(cancel, findsOneWidget);
+      expect(find.textContaining('进程变更后取消请求会被拒绝'), findsOneWidget);
+      await tester.tap(cancel);
+      await tester.pumpAndSettle();
+
+      expect(cancelled, <String>['operation-1234']);
+      expect(find.textContaining('操作结果：cancelled'), findsOneWidget);
+      expect(
+        find.byKey(const Key('operation-progress-operation-1234')),
+        findsNothing,
+      );
+    },
+  );
+
   testWidgets('conflicting Gateway operation surfaces a stable conflict code', (
     tester,
   ) async {

@@ -152,6 +152,128 @@ void main() {
       expect(find.text('外部实例'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'unmanaged root service explains the Owner-controlled recovery path',
+    (tester) async {
+      await _pumpOverview(
+        tester,
+        testGatewayObservation(instanceKind: InstanceKind.unmanaged),
+      );
+
+      expect(
+        find.byKey(const Key('unmanaged-guidance-gateway')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('请手动停止该外部实例'), findsOneWidget);
+      expect(
+        find.textContaining('Supervisor 不会按 PID 强制结束、收养或控制外部进程'),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'service detail exposes Overview, Events, Logs, Configuration, and version information',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(useMaterial3: true),
+          home: Scaffold(
+            body: ServiceOverview(
+              snapshot: testSnapshot(<ServiceObservation>[
+                testGatewayObservation(),
+              ]),
+              handshake: testConnectedSession().handshake,
+              loadEvents:
+                  ({
+                    required serviceId,
+                    required after,
+                    required limit,
+                    severity,
+                    failureCategory,
+                    kind,
+                    operationId,
+                  }) async => const ServiceEventPage(
+                    items: <ServiceEvent>[],
+                    nextCursor: null,
+                    asOfSequence: 0,
+                    replayFloorSequence: 0,
+                    replayGap: false,
+                  ),
+              loadAudit:
+                  ({
+                    required serviceId,
+                    required after,
+                    required limit,
+                    severity,
+                    outcome,
+                    action,
+                    operationId,
+                  }) async => const AuditEntryPage(
+                    items: <AuditEntry>[],
+                    nextCursor: null,
+                    asOfSequence: 0,
+                    replayFloorSequence: 0,
+                    replayGap: false,
+                  ),
+              loadLogs:
+                  ({
+                    required serviceId,
+                    required after,
+                    required limit,
+                    required maxBytes,
+                  }) async => const LogPage(
+                    items: <LogExcerpt>[],
+                    highWaterSequence: 0,
+                    oldestRetainedSequence: null,
+                    prunedThroughSequence: 0,
+                    gap: false,
+                    hasMore: false,
+                    retentionDays: 7,
+                    retentionBytes: 2097152,
+                  ),
+              logEvents: const Stream<LogExcerpt>.empty(),
+              gatewayConfigurationWorkspace: const Text('Gateway 专属配置'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      for (final tab in <String>[
+        'overview',
+        'events',
+        'logs',
+        'configuration',
+      ]) {
+        expect(find.byKey(Key('service-tab-$tab-gateway')), findsOneWidget);
+      }
+      expect(find.text('Supervisor 版本：0.1.0'), findsOneWidget);
+      expect(find.text('Operations Protocol：1.0.0 (major 1)'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('service-tab-events-gateway')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('service-event-audit-gateway')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const Key('service-tab-logs-gateway')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('service-logs-gateway')), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const Key('service-tab-configuration-gateway')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Gateway 专属配置'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('service-tab-overview-gateway')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('service-about-gateway')), findsOneWidget);
+    },
+  );
 }
 
 Future<void> _pumpOverview(

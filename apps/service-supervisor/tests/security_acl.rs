@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use service_supervisor::persistence::StateStore;
 use service_supervisor::security::secure_directory;
 use std::fs;
 #[cfg(windows)]
@@ -56,5 +58,48 @@ fn secured_files_grant_the_owner_and_system() {
         let flags = acl.get_ace(index).expect("ACE").flags();
         assert!(!flags.contains(AceFlags::ObjectInherit));
         assert!(!flags.contains(AceFlags::ContainerInherit));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn state_store_open_secures_the_operations_directory_and_database() {
+    let root = tempfile::tempdir().expect("test root");
+    let operations = root.path().join("operations-data");
+
+    drop(StateStore::open(&operations).expect("open durable state store"));
+
+    for (path, inheritable) in [
+        (&operations, true),
+        (&operations.join("supervisor.db"), false),
+    ] {
+        let descriptor = GetNamedSecurityInfo(
+            path,
+            SeObjectType::SE_FILE_OBJECT,
+            SecurityInformation::Dacl,
+        )
+        .expect("read StateStore DACL");
+        let acl = descriptor.dacl().expect("StateStore DACL");
+        assert_eq!(
+            acl.len(),
+            2,
+            "{} must grant only Owner and SYSTEM",
+            path.display()
+        );
+        for index in 0..acl.len() {
+            let flags = acl.get_ace(index).expect("ACE").flags();
+            assert_eq!(
+                flags.contains(AceFlags::ObjectInherit),
+                inheritable,
+                "unexpected inheritance on {}",
+                path.display()
+            );
+            assert_eq!(
+                flags.contains(AceFlags::ContainerInherit),
+                inheritable,
+                "unexpected container inheritance on {}",
+                path.display()
+            );
+        }
     }
 }

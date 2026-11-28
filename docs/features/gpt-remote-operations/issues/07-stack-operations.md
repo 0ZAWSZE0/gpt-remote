@@ -78,3 +78,7 @@ Ticket-specific evidence includes prerequisite failure, partial Gateway progress
 - Force Stop remains an Owner-confirmed destructive action; the normal stop path never implicitly force-kills.
 - App-server shutdown still depends on the Host Agent's documented stdin-EOF/process-tree behavior and may remain unresolved until the Host Agent timeout path is chosen.
 - The end-to-end packaged installer and live authenticated Codex acceptance remain outside this ticket.
+
+## Comments
+
+- 2026-11-28 review fix: Stack Operations now participate in the shared pre-mutation cancellation boundary. Cancellation succeeds before the first process/control claim, returns `operation_too_late` afterward, persists the cancelled stack record, and never claims that in-flight work was stopped.

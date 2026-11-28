@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:operations_protocol/operations_protocol.dart';
 
@@ -6,7 +8,7 @@ import '../../session/supervisor_connector.dart';
 import '../../session/supervisor_observation_client.dart';
 import '../../session/supervisor_operation_client.dart';
 import 'service_configuration_panel.dart';
-import 'service_history_panel.dart';
+import 'service_event_audit_panel.dart';
 import 'service_log_panel.dart';
 import 'service_tree_controller.dart';
 
@@ -87,6 +89,33 @@ final class _OperationsOverviewPageState extends State<OperationsOverviewPage> {
       );
     }
 
+    ConfigurationWorkspace configurationWorkspace({
+      required ServiceId focusedServiceId,
+      required bool showGlobalSettings,
+    }) {
+      return ConfigurationWorkspace(
+        focusedServiceId: focusedServiceId,
+        showGlobalSettings: showGlobalSettings,
+        gatewayConfiguration: _controller.configuration(ServiceId.gateway),
+        hostAgentConfiguration: _controller.configuration(ServiceId.hostAgent),
+        globalSettings: _controller.globalSettings,
+        networkReadiness: _controller.networkReadiness,
+        checkingNetwork: _controller.checkingNetwork,
+        networkError: _controller.networkError,
+        saving: _controller.savingConfiguration,
+        error: _controller.configurationError,
+        onSaveGateway: _controller.saveGatewayConfiguration,
+        onSaveHostAgent: _controller.saveHostAgentConfiguration,
+        onSaveGlobalSettings: _controller.saveGlobalSettings,
+        onRunNetworkReadiness: _controller.runNetworkReadinessCheck,
+        onRollback: (serviceId) => _controller.submitOperation(
+          serviceId,
+          OperationAction.rollback,
+          confirmation: serviceId.wireValue,
+        ),
+      );
+    }
+
     return Column(
       children: <Widget>[
         if (_controller.phase == ServiceTreePhase.failed)
@@ -97,6 +126,8 @@ final class _OperationsOverviewPageState extends State<OperationsOverviewPage> {
             operation: operation,
             choosing: _controller.choosing,
             onChoice: _controller.chooseStack,
+            cancelling: _controller.isCancellingOperation(operation.id),
+            onCancel: _controller.cancelOperation,
           ),
         if (_controller.lastOperation case final operation?)
           _OperationResultBanner(operation: operation),
@@ -110,31 +141,17 @@ final class _OperationsOverviewPageState extends State<OperationsOverviewPage> {
         Expanded(
           child: ServiceOverview(
             snapshot: snapshot,
+            handshake: widget.session.handshake,
             onOperation: _controller.submitOperation,
             onStackOperation: _controller.submitStackOperation,
             stackBusy: _controller.activeOperations.isNotEmpty,
-            configurationWorkspace: ConfigurationWorkspace(
-              gatewayConfiguration: _controller.configuration(
-                ServiceId.gateway,
-              ),
-              hostAgentConfiguration: _controller.configuration(
-                ServiceId.hostAgent,
-              ),
-              globalSettings: _controller.globalSettings,
-              networkReadiness: _controller.networkReadiness,
-              checkingNetwork: _controller.checkingNetwork,
-              networkError: _controller.networkError,
-              saving: _controller.savingConfiguration,
-              error: _controller.configurationError,
-              onSaveGateway: _controller.saveGatewayConfiguration,
-              onSaveHostAgent: _controller.saveHostAgentConfiguration,
-              onSaveGlobalSettings: _controller.saveGlobalSettings,
-              onRunNetworkReadiness: _controller.runNetworkReadinessCheck,
-              onRollback: (serviceId) => _controller.submitOperation(
-                serviceId,
-                OperationAction.rollback,
-                confirmation: serviceId.wireValue,
-              ),
+            gatewayConfigurationWorkspace: configurationWorkspace(
+              focusedServiceId: ServiceId.gateway,
+              showGlobalSettings: false,
+            ),
+            hostAgentConfigurationWorkspace: configurationWorkspace(
+              focusedServiceId: ServiceId.hostAgent,
+              showGlobalSettings: true,
             ),
             loadEvents: _controller.serviceEvents,
             loadAudit: _controller.auditEntries,
@@ -233,7 +250,7 @@ final class _ReplayGapBanner extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
       child: Row(
         children: <Widget>[
-          Icon(Icons.history_toggle_off, color: scheme.onTertiaryContainer),
+          Icon(Icons.update_disabled, color: scheme.onTertiaryContainer),
           const SizedBox(width: 12),
           Expanded(
             child: Text(
@@ -252,11 +269,15 @@ final class _OperationStatusBanner extends StatelessWidget {
     required this.operation,
     required this.choosing,
     required this.onChoice,
+    required this.cancelling,
+    required this.onCancel,
   });
 
   final ServiceOperation operation;
   final bool choosing;
   final StackOperationChoiceRequest onChoice;
+  final bool cancelling;
+  final Future<void> Function(String operationId) onCancel;
 
   @override
   Widget build(BuildContext context) {
@@ -301,8 +322,37 @@ final class _OperationStatusBanner extends StatelessWidget {
                   fontWeight: FontWeight.w600,
                 ),
               ),
+              if (operation.status == OperationStatus.queued ||
+                  operation.status == OperationStatus.running) ...<Widget>[
+                const SizedBox(width: 12),
+                Tooltip(
+                  message: '仅在尚未进入不可逆进程变更时可取消；进程变更后取消请求会被拒绝。',
+                  child: OutlinedButton.icon(
+                    key: const Key('cancel-operation'),
+                    onPressed: cancelling
+                        ? null
+                        : () => unawaited(onCancel(operation.id)),
+                    icon: cancelling
+                        ? const SizedBox.square(
+                            dimension: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.cancel_outlined),
+                    label: const Text('尝试取消'),
+                  ),
+                ),
+              ],
             ],
           ),
+          if (operation.status == OperationStatus.queued ||
+              operation.status == OperationStatus.running) ...<Widget>[
+            const SizedBox(height: 6),
+            Text(
+              '取消仅在尚未进入不可逆进程变更时生效；进程变更后取消请求会被拒绝。',
+              key: const Key('operation-cancel-guidance'),
+              style: TextStyle(color: foreground),
+            ),
+          ],
           if (stack != null) ...<Widget>[
             const SizedBox(height: 12),
             Text(
@@ -1108,10 +1158,12 @@ final class ServiceOverview extends StatelessWidget {
   const ServiceOverview({
     super.key,
     required this.snapshot,
+    this.handshake,
     this.onOperation,
     this.onStackOperation,
     this.stackBusy = false,
-    this.configurationWorkspace,
+    this.gatewayConfigurationWorkspace,
+    this.hostAgentConfigurationWorkspace,
     this.loadEvents,
     this.loadAudit,
     this.loadLogs,
@@ -1119,10 +1171,12 @@ final class ServiceOverview extends StatelessWidget {
   });
 
   final ServiceTreeSnapshot snapshot;
+  final SessionHandshake? handshake;
   final ServiceOperationRequest? onOperation;
   final StackOperationRequest? onStackOperation;
   final bool stackBusy;
-  final Widget? configurationWorkspace;
+  final Widget? gatewayConfigurationWorkspace;
+  final Widget? hostAgentConfigurationWorkspace;
   final ServiceEventsLoader? loadEvents;
   final AuditEntriesLoader? loadAudit;
   final ServiceLogsLoader? loadLogs;
@@ -1192,16 +1246,17 @@ final class ServiceOverview extends StatelessWidget {
                     service: root,
                     allServices: snapshot.services,
                     depth: 0,
+                    handshake: handshake,
                     onOperation: onOperation,
+                    gatewayConfigurationWorkspace:
+                        gatewayConfigurationWorkspace,
+                    hostAgentConfigurationWorkspace:
+                        hostAgentConfigurationWorkspace,
                     loadEvents: loadEvents,
                     loadAudit: loadAudit,
                     loadLogs: loadLogs,
                     logEvents: logEvents,
                   ),
-              if (configurationWorkspace case final workspace?) ...<Widget>[
-                const SizedBox(height: 24),
-                workspace,
-              ],
             ],
           ),
         ),
@@ -1215,7 +1270,10 @@ final class _ServiceNode extends StatelessWidget {
     required this.service,
     required this.allServices,
     required this.depth,
+    required this.handshake,
     required this.onOperation,
+    required this.gatewayConfigurationWorkspace,
+    required this.hostAgentConfigurationWorkspace,
     required this.loadEvents,
     required this.loadAudit,
     required this.loadLogs,
@@ -1225,7 +1283,10 @@ final class _ServiceNode extends StatelessWidget {
   final ServiceObservation service;
   final List<ServiceObservation> allServices;
   final int depth;
+  final SessionHandshake? handshake;
   final ServiceOperationRequest? onOperation;
+  final Widget? gatewayConfigurationWorkspace;
+  final Widget? hostAgentConfigurationWorkspace;
   final ServiceEventsLoader? loadEvents;
   final AuditEntriesLoader? loadAudit;
   final ServiceLogsLoader? loadLogs;
@@ -1247,10 +1308,14 @@ final class _ServiceNode extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           _ServiceCard(
+            key: ValueKey('service-card-${service.serviceId.wireValue}'),
             service: service,
             presentation: presentation,
             depth: depth,
+            handshake: handshake,
             onOperation: onOperation,
+            gatewayConfigurationWorkspace: gatewayConfigurationWorkspace,
+            hostAgentConfigurationWorkspace: hostAgentConfigurationWorkspace,
             loadEvents: loadEvents,
             loadAudit: loadAudit,
             loadLogs: loadLogs,
@@ -1263,7 +1328,11 @@ final class _ServiceNode extends StatelessWidget {
                 service: child,
                 allServices: allServices,
                 depth: depth + 1,
+                handshake: handshake,
                 onOperation: onOperation,
+                gatewayConfigurationWorkspace: gatewayConfigurationWorkspace,
+                hostAgentConfigurationWorkspace:
+                    hostAgentConfigurationWorkspace,
                 loadEvents: loadEvents,
                 loadAudit: loadAudit,
                 loadLogs: loadLogs,
@@ -1276,12 +1345,18 @@ final class _ServiceNode extends StatelessWidget {
   }
 }
 
-final class _ServiceCard extends StatelessWidget {
+enum _ServiceDetailTab { overview, events, logs, configuration }
+
+final class _ServiceCard extends StatefulWidget {
   const _ServiceCard({
+    super.key,
     required this.service,
     required this.presentation,
     required this.depth,
+    required this.handshake,
     required this.onOperation,
+    required this.gatewayConfigurationWorkspace,
+    required this.hostAgentConfigurationWorkspace,
     required this.loadEvents,
     required this.loadAudit,
     required this.loadLogs,
@@ -1291,15 +1366,27 @@ final class _ServiceCard extends StatelessWidget {
   final ServiceObservation service;
   final _ServicePresentation presentation;
   final int depth;
+  final SessionHandshake? handshake;
   final ServiceOperationRequest? onOperation;
+  final Widget? gatewayConfigurationWorkspace;
+  final Widget? hostAgentConfigurationWorkspace;
   final ServiceEventsLoader? loadEvents;
   final AuditEntriesLoader? loadAudit;
   final ServiceLogsLoader? loadLogs;
   final Stream<LogExcerpt>? logEvents;
 
   @override
+  State<_ServiceCard> createState() => _ServiceCardState();
+}
+
+final class _ServiceCardState extends State<_ServiceCard> {
+  _ServiceDetailTab _tab = _ServiceDetailTab.overview;
+
+  @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final service = widget.service;
+    final presentation = widget.presentation;
     final serviceName = _serviceName(service.serviceId);
     final semantics = <String>[
       serviceName,
@@ -1315,10 +1402,10 @@ final class _ServiceCard extends StatelessWidget {
       if (service.instanceKind != null) '实例：${service.instanceKind!.wireValue}',
     ].join('，');
 
-    final hasControls = onOperation != null;
+    final hasControls = widget.onOperation != null;
     return Semantics(
       container: true,
-      excludeSemantics: !hasControls,
+      excludeSemantics: false,
       label: semantics,
       child: Card(
         elevation: 0,
@@ -1335,7 +1422,7 @@ final class _ServiceCard extends StatelessWidget {
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  if (depth > 0) ...<Widget>[
+                  if (widget.depth > 0) ...<Widget>[
                     Padding(
                       padding: const EdgeInsets.only(top: 8),
                       child: Icon(
@@ -1400,79 +1487,217 @@ final class _ServiceCard extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 18),
-              Wrap(
-                spacing: 12,
-                runSpacing: 12,
-                children: <Widget>[
-                  _StateTile(
-                    label: '运行状态',
-                    value: service.lifecycleState.wireValue,
-                  ),
-                  _StateTile(
-                    label: '健康状态',
-                    value: service.healthState.wireValue,
-                    accent: presentation.color,
-                  ),
-                  _StateTile(
-                    label: '期望状态',
-                    value: service.desiredState.wireValue,
-                  ),
-                  if (service.gatewayConnectivity != null)
-                    _StateTile(
-                      label: 'Gateway 连接',
-                      value: service.gatewayConnectivity!.wireValue,
-                      accent: _connectivityColor(
-                        Theme.of(context),
-                        service.gatewayConnectivity!,
+              DefaultTabController(
+                length: _ServiceDetailTab.values.length,
+                child: TabBar(
+                  key: Key('service-tabs-${service.serviceId.wireValue}'),
+                  isScrollable: true,
+                  tabAlignment: TabAlignment.start,
+                  dividerColor: scheme.outlineVariant,
+                  onTap: (index) {
+                    setState(() => _tab = _ServiceDetailTab.values[index]);
+                  },
+                  tabs: <Widget>[
+                    Tab(
+                      key: Key(
+                        'service-tab-overview-${service.serviceId.wireValue}',
                       ),
+                      icon: const Icon(Icons.dashboard_outlined),
+                      text: '概览',
                     ),
-                  if (service.initializationState != null)
-                    _StateTile(
-                      label: '初始化状态',
-                      value: service.initializationState!.wireValue,
+                    Tab(
+                      key: Key(
+                        'service-tab-events-${service.serviceId.wireValue}',
+                      ),
+                      icon: const Icon(Icons.timeline),
+                      text: '事件',
                     ),
-                  _StateTile(
-                    label: '实例',
-                    value: service.instanceKind?.wireValue ?? 'none',
-                  ),
-                ],
+                    Tab(
+                      key: Key(
+                        'service-tab-logs-${service.serviceId.wireValue}',
+                      ),
+                      icon: const Icon(Icons.receipt_long_outlined),
+                      text: '日志',
+                    ),
+                    Tab(
+                      key: Key(
+                        'service-tab-configuration-${service.serviceId.wireValue}',
+                      ),
+                      icon: const Icon(Icons.settings_outlined),
+                      text: '配置',
+                    ),
+                  ],
+                ),
               ),
-              const SizedBox(height: 16),
-              _EvidenceRow(service: service),
-              if (hasControls) ...<Widget>[
-                const SizedBox(height: 18),
-                if (service.serviceId == ServiceId.codexAppServer)
-                  _AppServerControlActions(
-                    service: service,
-                    onOperation: onOperation!,
-                  )
-                else
-                  _RootControlActions(
-                    service: service,
-                    onOperation: onOperation!,
-                  ),
-              ],
-              if (loadEvents != null || loadAudit != null) ...<Widget>[
-                const SizedBox(height: 12),
-                const Divider(),
-                ServiceHistoryPanel(
-                  serviceId: service.serviceId,
-                  loadEvents: loadEvents,
-                  loadAudit: loadAudit,
-                ),
-              ],
-              if (loadLogs != null && logEvents != null) ...<Widget>[
-                const SizedBox(height: 12),
-                const Divider(),
-                ServiceLogPanel(
-                  serviceId: service.serviceId,
-                  loadLogs: loadLogs!,
-                  events: logEvents!,
-                ),
-              ],
+              const SizedBox(height: 18),
+              _serviceTabBody(context, presentation, hasControls),
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _serviceTabBody(
+    BuildContext context,
+    _ServicePresentation presentation,
+    bool hasControls,
+  ) {
+    final service = widget.service;
+    return switch (_tab) {
+      _ServiceDetailTab.overview => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            children: <Widget>[
+              _StateTile(
+                label: '运行状态',
+                value: service.lifecycleState.wireValue,
+              ),
+              _StateTile(
+                label: '健康状态',
+                value: service.healthState.wireValue,
+                accent: presentation.color,
+              ),
+              _StateTile(label: '期望状态', value: service.desiredState.wireValue),
+              if (service.gatewayConnectivity != null)
+                _StateTile(
+                  label: 'Gateway 连接',
+                  value: service.gatewayConnectivity!.wireValue,
+                  accent: _connectivityColor(
+                    Theme.of(context),
+                    service.gatewayConnectivity!,
+                  ),
+                ),
+              if (service.initializationState != null)
+                _StateTile(
+                  label: '初始化状态',
+                  value: service.initializationState!.wireValue,
+                ),
+              _StateTile(
+                label: '实例',
+                value: service.instanceKind?.wireValue ?? 'none',
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          _EvidenceRow(service: service),
+          if (service.instanceKind == InstanceKind.unmanaged) ...<Widget>[
+            const SizedBox(height: 14),
+            _UnmanagedGuidance(service: service),
+          ],
+          if (hasControls) ...<Widget>[
+            const SizedBox(height: 18),
+            if (service.serviceId == ServiceId.codexAppServer)
+              _AppServerControlActions(
+                service: service,
+                onOperation: widget.onOperation!,
+              )
+            else
+              _RootControlActions(
+                service: service,
+                onOperation: widget.onOperation!,
+              ),
+          ],
+          const SizedBox(height: 18),
+          _ServiceAbout(service: service, handshake: widget.handshake),
+        ],
+      ),
+      _ServiceDetailTab.events =>
+        widget.loadEvents == null && widget.loadAudit == null
+            ? const _ServiceTabUnavailable(
+                message: '当前视图未提供 Service Event 或 Audit Entry 读取接口。',
+              )
+            : ServiceEventAuditPanel(
+                serviceId: service.serviceId,
+                loadEvents: widget.loadEvents,
+                loadAudit: widget.loadAudit,
+                initiallyExpanded: true,
+              ),
+      _ServiceDetailTab.logs =>
+        widget.loadLogs == null || widget.logEvents == null
+            ? const _ServiceTabUnavailable(message: '当前视图未提供 Log Excerpt 读取接口。')
+            : ServiceLogPanel(
+                serviceId: service.serviceId,
+                loadLogs: widget.loadLogs!,
+                events: widget.logEvents!,
+                initiallyExpanded: true,
+              ),
+      _ServiceDetailTab.configuration => switch (service.serviceId) {
+        ServiceId.gateway =>
+          widget.gatewayConfigurationWorkspace ??
+              const _ServiceTabUnavailable(message: 'Gateway 配置当前不可用。'),
+        ServiceId.hostAgent =>
+          widget.hostAgentConfigurationWorkspace ??
+              const _ServiceTabUnavailable(message: 'Host Agent 配置当前不可用。'),
+        ServiceId.codexAppServer => const _ServiceTabUnavailable(
+          key: Key('app-server-configuration-guidance'),
+          message:
+              'Codex app-server 没有独立 Service Configuration。'
+              '请在其拥有者 Host Agent 的“配置”标签中修改 Codex CLI 路径，并通过重启生效。',
+        ),
+      },
+    };
+  }
+}
+
+final class _ServiceTabUnavailable extends StatelessWidget {
+  const _ServiceTabUnavailable({super.key, required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Text(message, style: TextStyle(color: scheme.onSurfaceVariant)),
+    );
+  }
+}
+
+final class _ServiceAbout extends StatelessWidget {
+  const _ServiceAbout({required this.service, required this.handshake});
+
+  final ServiceObservation service;
+  final SessionHandshake? handshake;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final version = handshake?.supervisorVersion ?? 'unavailable';
+    final protocolVersion =
+        handshake?.protocolVersion ?? operationsProtocolVersion;
+    final protocolMajor = handshake?.protocolMajor ?? operationsProtocolMajor;
+    return Container(
+      key: Key('service-about-${service.serviceId.wireValue}'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text('关于', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 6),
+          Text(
+            '${_serviceName(service.serviceId)} · ${_serviceDescription(service.serviceId)}',
+          ),
+          const SizedBox(height: 8),
+          Text('Supervisor 版本：$version'),
+          Text('组件版本（Suite）：$version'),
+          Text('Operations Protocol：$protocolVersion (major $protocolMajor)'),
+          Text('服务标识：${service.serviceId.wireValue}'),
+          if (service.instanceId case final instanceId?)
+            Text('实例 ID：$instanceId'),
+        ],
       ),
     );
   }
@@ -1508,6 +1733,46 @@ final class _StateTile extends StatelessWidget {
             value,
             style: Theme.of(context).textTheme.bodyLarge
                 ?.copyWith(color: accent, fontWeight: FontWeight.w600),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+final class _UnmanagedGuidance extends StatelessWidget {
+  const _UnmanagedGuidance({required this.service});
+
+  final ServiceObservation service;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final appServer = service.serviceId == ServiceId.codexAppServer;
+    final instruction = appServer
+        ? '该 Codex app-server 不是由 Service Supervisor 控制的 Managed Instance。'
+              '请通过其拥有者 Host Agent 手动停止或重启，并刷新确认状态。'
+              'Supervisor 不会按 PID 强制结束、收养或控制外部进程。'
+        : '该进程不是由 Service Supervisor 启动。请手动停止该外部实例，刷新并确认它已退出，'
+              '然后点击“启动”，由 Supervisor 以 Managed Instance 重新启动。'
+              'Supervisor 不会按 PID 强制结束、收养或控制外部进程。';
+    return Container(
+      key: Key('unmanaged-guidance-${service.serviceId.wireValue}'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: scheme.tertiaryContainer,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Icon(Icons.info_outline, color: scheme.onTertiaryContainer),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              instruction,
+              style: TextStyle(color: scheme.onTertiaryContainer),
+            ),
           ),
         ],
       ),
@@ -1666,6 +1931,13 @@ String _serviceName(ServiceId serviceId) => switch (serviceId) {
   ServiceId.gateway => 'Gateway',
   ServiceId.hostAgent => 'Host Agent',
   ServiceId.codexAppServer => 'Codex app-server',
+};
+
+String _serviceDescription(ServiceId serviceId) => switch (serviceId) {
+  ServiceId.gateway => '本机 Web Control Plane 与 Host Agent 连接入口。',
+  ServiceId.hostAgent => '维护 Gateway 连接，并由 Host Agent 独占管理 Codex app-server。',
+  ServiceId.codexAppServer =>
+    '执行 Codex Turn、由 Host Agent 控制生命周期的嵌套 Managed Service。',
 };
 
 int _compareServices(ServiceObservation left, ServiceObservation right) {

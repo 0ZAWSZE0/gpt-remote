@@ -368,6 +368,10 @@ pub struct StackChoiceRequest {
     pub confirmation: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OperationCancelRequest {}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GatewayConfiguration {
@@ -1580,6 +1584,17 @@ class StackChoiceRequest {
     'choice': choice.wireValue,
     'confirmation': confirmation,
   };
+}
+
+class OperationCancelRequest {
+  const OperationCancelRequest();
+
+  factory OperationCancelRequest.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{});
+    return const OperationCancelRequest();
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{};
 }
 
 class GatewayConfiguration {

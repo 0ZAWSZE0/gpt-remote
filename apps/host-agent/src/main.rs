@@ -6,6 +6,7 @@ mod control;
 mod gateway;
 mod log_relay;
 mod management;
+mod redaction;
 mod state;
 
 #[allow(dead_code)]

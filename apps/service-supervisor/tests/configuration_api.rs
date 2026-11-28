@@ -158,6 +158,36 @@ async fn get_configuration(supervisor: &RunningSupervisor) -> reqwest::Response 
         .unwrap()
 }
 
+async fn wait_for_rollback_audit(supervisor: &RunningSupervisor, operation_id: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let audit: Value = client()
+            .get(format!(
+                "http://127.0.0.1:{}/v1/services/gateway/audit?action=rollback&outcome=succeeded&operationId={operation_id}",
+                supervisor.port()
+            ))
+            .bearer_auth(supervisor.token())
+            .header(PROTOCOL_HEADER, "1")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if audit["items"]
+            .as_array()
+            .is_some_and(|items| items.len() == 1)
+        {
+            return audit;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "rollback Audit Entry was not persisted: {audit}"
+        );
+        sleep(Duration::from_millis(25)).await;
+    }
+}
+
 async fn put_configuration(supervisor: &RunningSupervisor, body: Value) -> reqwest::Response {
     put_service_configuration(supervisor, "gateway", body).await
 }
@@ -495,20 +525,7 @@ async fn restart_applies_pending_configuration_retains_failed_health_and_rolls_b
     assert_eq!(rolled_back["status"], "succeeded", "{rolled_back}");
 
     let operation_id = rolled_back["id"].as_str().unwrap();
-    let audit: Value = client()
-        .get(format!(
-            "http://127.0.0.1:{}/v1/services/gateway/audit?action=rollback&outcome=succeeded&operationId={operation_id}",
-            supervisor.port()
-        ))
-        .bearer_auth(supervisor.token())
-        .header(PROTOCOL_HEADER, "1")
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(audit["items"].as_array().unwrap().len(), 1, "{audit}");
+    let audit = wait_for_rollback_audit(&supervisor, operation_id).await;
     assert_eq!(audit["items"][0]["action"], "rollback");
     assert_eq!(audit["items"][0]["severity"], "high");
     assert_eq!(audit["items"][0]["operationId"], operation_id);

@@ -105,3 +105,9 @@ The real Inno/wrapper flow proved default uninstall preserved both operational d
 - The installer is unsigned; distribution outside this trusted machine still needs code signing and SmartScreen reputation.
 - Acceptance ran in the current interactive Windows user session, not a clean standard-user VM. A real sign-out/sign-in login-task test remains a release gate.
 - Only the `0.1.0` release artifact exists on this branch, so the installer-to-installer upgrade from an older published release was not executed. Upgrade success/failure/recovery is covered with real filesystem, SQLite backup/restore, Desired State, activation, and process-tree fixtures; ticket 16 should repeat the scenario against two published release versions.
+
+## Comments
+
+- 2026-11-28 review fix: normal upgrade preflight, backup, and restore no longer read, hash, validate, copy, or restore Gateway SQLite or Gateway data. Backup covers only Supervisor state, Host Agent identity/data, active-version transaction, task state, and Desired State. A regression test makes the Gateway database unreadable and proves normal preflight still succeeds without changing its hash. The explicit, confirmed legacy migration remains a narrow read-only opaque SQLite backup exception and tests prove the source primary/WAL hashes are unchanged.
+- 2026-11-28 review fix: Supervisor migration `8` now owns durable single-service Operation records and `clientOperationId` idempotency; migrations `1`-`7` were not renumbered. Startup fails interrupted queued/running operations instead of executing them again, while existing Stack Operation persistence remains unchanged.
+- 2026-11-28 review fix: when setup exits after graceful shutdown but before activation, `DeinitializeSetup` restarts the old active suite and preserves rollback state without force-killing. A successful rollback already restarts the old suite, so setup marks that attempt before exiting and avoids a duplicate restart.

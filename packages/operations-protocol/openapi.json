@@ -2084,6 +2084,90 @@
           }
         }
       }
+    },
+    "/v1/operations/{id}/cancel": {
+      "post": {
+        "operationId": "cancelServiceOperation",
+        "summary": "Cancel a queued or still-reversible Service Operation",
+        "parameters": [
+          {
+            "name": "X-Operations-Protocol-Major",
+            "in": "header",
+            "required": true,
+            "description": "Major version implemented by the Operations App.",
+            "schema": {
+              "type": "integer",
+              "const": 1
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OperationCancelRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Service Operation cancelled before process mutation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceOperation"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown Service Operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Operation is terminal or has reached an irreversible mutation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Unsupported operations protocol major",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2197,7 +2281,10 @@
           "service_not_found",
           "stale_operation",
           "supervisor_unavailable",
-          "unmanaged_instance_present"
+          "unmanaged_instance_present",
+          "operation_not_found",
+          "operation_terminal",
+          "operation_too_late"
         ]
       },
       "ApiError": {
@@ -3859,6 +3946,11 @@
             "minimum": 0
           }
         }
+      },
+      "OperationCancelRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
       }
     }
   }

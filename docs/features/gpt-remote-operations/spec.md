@@ -1,6 +1,6 @@
 # GPT Remote Operations
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
 ## Problem Statement
 
@@ -39,7 +39,7 @@ This work is governed by ADR-0016 (user-session Supervisor), ADR-0017 (operation
 - Arbitrary shell, PowerShell, command arguments, PID, process-name, or service-name controls.
 - Managing a remote Codex Host or exposing Supervisor APIs over the LAN.
 - Exposing management APIs or data through the Gateway Web Control Plane.
-- Reading or writing Gateway Thread content or the Gateway SQLite database.
+- Reading or writing Gateway Thread content or the Gateway SQLite database, except the explicitly confirmed one-time legacy copy described under Packaging and Installation.
 - Codex login, account switching, provider changes, configuration writes, plugin installation, or sandbox changes.
 - Firewall mutation, automatic elevation, remote tunneling, TLS, MFA, passkeys, or public exposure.
 - Full log archival, metrics dashboards, charts, terminals, or a file browser.
@@ -147,7 +147,7 @@ The Supervisor must not directly own, signal, or identify the Codex app-server p
 - A Managed Instance is identified by Supervisor-owned process handles and Job Object membership, never by a mutable PID stored across restarts.
 - Existing Gateway or Host Agent processes not launched by the Supervisor are `Unmanaged`.
 - Unmanaged Instances are observable but must not be automatically terminated, adopted, or controlled.
-- The Owner may choose `Restart under Supervisor`; this requires confirmation and must explain that the old instance will be stopped and a new Managed Instance started.
+- The Operations App must instruct the Owner to stop the Unmanaged process manually, refresh and confirm that it exited, then use Start so the Supervisor launches a Managed Instance. The Supervisor must never signal, adopt, or terminate the external process by PID or process name. ADR-0019 records the ownership rationale.
 - The Supervisor must never silently create a second instance if one is already running under its control.
 - The Operations App and Service Supervisor are both single-instance.
 
@@ -219,7 +219,7 @@ If Gateway does not become healthy, do not start Host Agent and report the faile
 - Start/Restart succeeds only when the target becomes healthy within 60 seconds.
 - A health timeout returns a failed operation but does not kill the process by default.
 - Operations continue when the Operations App exits.
-- Cancel is allowed only while an operation is queued or before a process mutation becomes irreversible.
+- Cancel is a best-effort request accepted only before the Supervisor or Host Agent claims an irreversible process mutation. A `queued` or `running` display is not proof that cancellation remains possible; rejected cancellation must report `operation_too_late` and must not claim that the mutation was stopped.
 - Force stop requires confirmation and records a high-severity Audit Entry.
 
 ### Confirmation rules
@@ -358,7 +358,9 @@ The Supervisor injects a random management port and token into the Host Agent en
 
 - `GET /v1/health`
 - `GET /v1/app-server`
+- `GET /v1/app-server/logs`
 - `POST /v1/app-server/operations` with inspect or restart only
+- `GET /v1/app-server/operations/{id}`
 
 These endpoints are unavailable through the Gateway and must not be added to the Gateway Capability allowlist.
 
@@ -384,7 +386,10 @@ At minimum:
 - `network_preflight_unavailable`
 - `not_authorized`
 - `operation_in_progress`
+- `operation_not_found`
 - `operation_not_supported`
+- `operation_terminal`
+- `operation_too_late`
 - `protocol_incompatible`
 - `rollback_unavailable`
 - `service_not_found`
@@ -430,7 +435,7 @@ Retention:
 - Audit Entries: 90 days or 20,000 rows.
 - The UI can lower log retention within a safe range but cannot disable Audit Entries.
 
-The Supervisor must not read or write `apps/gateway/data/gpt-remote.db` or any Gateway Thread content.
+The Supervisor must not read or write `apps/gateway/data/gpt-remote.db` or any Gateway Thread content during normal observation, operations, upgrade, backup, rollback, or restore. The only exception is the explicitly confirmed one-time legacy migration described under Packaging and Installation: it copies opaque SQLite bytes read-only through SQLite backup, never parses Thread content or modifies the source, and records source hashes to prove the source stayed unchanged.
 
 ## Operations App UX
 
@@ -464,6 +469,8 @@ Tabs:
 
 Overview shows health probes, Gateway Connectivity, last transition, restart policy, and controls. Events are filterable by severity and category. Logs stream with copy/export and retention notice. Configuration shows applied, pending, and Last Known Good values with `restartRequired` guidance.
 
+The Overview tab also shows About information: Service identity and description, Supervisor/Suite version, Operations Protocol version and major, and the current instance ID when available. Settings are edited from the owning Service detail; Codex app-server points to the Host Agent Configuration tab because it has no independent configuration.
+
 ### Settings
 
 - Health interval.
@@ -471,7 +478,6 @@ Overview shows health probes, Gateway Connectivity, last transition, restart pol
 - LAN address for Network Readiness.
 - Supervisor login auto-start.
 - Optional Operations App login startup; default off.
-- About/version/protocol information.
 
 ### Connection failure
 
@@ -510,8 +516,10 @@ If the Supervisor is unavailable:
 - It registers a current-user Task Scheduler entry to start the Supervisor hidden at login.
 - It creates any required Start Menu shortcut/AppUserModelID for Windows notifications.
 - The application and Supervisor are single-instance.
-- The installer supports explicit one-time migration from a detected existing Gateway data directory; it never overwrites or deletes the old data automatically.
-- Upgrade gracefully stops the Supervisor; the Job Object terminates Managed Instances; binaries are replaced; the scheduled Supervisor restarts and restores Desired State. The installer warns that the stack will be briefly unavailable.
+- The installer supports explicit one-time migration from a detected existing Gateway data directory; it never overwrites or deletes the old data automatically. This is the only allowed Gateway database read: SQLite backup copies opaque bytes read-only to a new destination, does not parse or modify Thread content, and preserves the source primary/WAL/SHM hashes.
+- Normal upgrade backups exclude the Gateway database and Gateway data directory. They preserve Supervisor state, Host Agent identity/data, Desired State, Task Scheduler state, the active-version transaction, and Operations-owned evidence only.
+- Normal preflight validates the package manifest and Supervisor schema only; it does not open or parse any Gateway database. A corrupt or changed Gateway database cannot block a normal suite upgrade or be restored by that upgrade.
+- Upgrade gracefully stops the Supervisor; the Job Object terminates Managed Instances; binaries are replaced; the scheduled Supervisor restarts and restores Desired State. The installer warns that the stack will be briefly unavailable. If setup ends after shutdown but before activation, `DeinitializeSetup` restarts the old active suite and preserves the rollback record without force-killing. Normal manifest/activation failures continue through the rollback helper.
 - No automatic online update in the first version.
 - Uninstall stops the Supervisor, removes the login task, and preserves data by default. A separate unchecked `Delete local operations data` option must be explicit.
 - Code signing is required before distribution outside the Owner's trusted machine.

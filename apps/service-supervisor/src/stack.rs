@@ -1,4 +1,6 @@
+use crate::cancellation::OperationCancellationRegistry;
 use crate::observation::ObservationStore;
+use crate::operation_action::wire_name;
 use crate::operations_contract::{
     AuditOutcome, AuditSeverity, EventSeverity, FailureCategory, HealthState, InstanceKind,
     LifecycleState, OperationAction, OperationStatus, ServiceEventKind, ServiceId,
@@ -31,6 +33,7 @@ pub struct StackOperationCoordinator {
     state_store: StateStore,
     submission_gate: Arc<Mutex<()>>,
     choices: Arc<Mutex<HashMap<String, ChoiceSlot>>>,
+    cancellations: OperationCancellationRegistry,
 }
 
 struct ChoiceSlot {
@@ -45,6 +48,7 @@ impl StackOperationCoordinator {
         observations: ObservationStore,
         state_store: StateStore,
         submission_gate: Arc<Mutex<()>>,
+        cancellations: OperationCancellationRegistry,
     ) -> Self {
         Self {
             gateway,
@@ -53,6 +57,7 @@ impl StackOperationCoordinator {
             state_store,
             submission_gate,
             choices: Arc::new(Mutex::new(HashMap::new())),
+            cancellations,
         }
     }
 
@@ -70,7 +75,7 @@ impl StackOperationCoordinator {
                 remediation: "Use a Managed Service operation route for this action.",
             });
         }
-        if confirmation != Some(action.wire_name()) {
+        if confirmation != Some(wire_name(action)) {
             return Err(OperationRejection {
                 code: "confirmation_required",
                 message:
@@ -128,6 +133,7 @@ impl StackOperationCoordinator {
         );
         self.observations
             .register_stack_operation(operation.clone());
+        self.cancellations.register(&operation.id);
         let accepted = operation.clone();
         let coordinator = self.clone();
         tokio::spawn(async move {
@@ -238,7 +244,7 @@ impl StackOperationCoordinator {
                     code: "unmanaged_instance_present",
                     message: "A required root service is running outside the Service Supervisor."
                         .to_string(),
-                    remediation: "Stop the external process, refresh the Service Tree, and retry.",
+                    remediation: "Ask the Owner to stop the Unmanaged root process manually, refresh and confirm it exited, then Start the stack. The Supervisor never signals, adopts, or terminates an external process.",
                 });
             }
             if observation.lifecycle_state == LifecycleState::Stopping {
@@ -265,6 +271,11 @@ impl StackOperationCoordinator {
         _gateway_claim: OwnedMutexGuard<()>,
         _host_agent_claim: OwnedMutexGuard<()>,
     ) {
+        if !self.cancellations.claim_mutation(&operation.id).await {
+            self.choices.lock().await.remove(&operation.id);
+            self.cancellations.clear(&operation.id);
+            return;
+        }
         if let Err(error) = self
             .run_start_all_inner(&mut operation, &_gateway_claim, &_host_agent_claim)
             .await
@@ -279,6 +290,7 @@ impl StackOperationCoordinator {
             self.publish_operation(&mut operation);
         }
         self.choices.lock().await.remove(&operation.id);
+        self.cancellations.clear(&operation.id);
     }
 
     async fn run_start_all_inner(
@@ -446,6 +458,11 @@ impl StackOperationCoordinator {
         _gateway_claim: OwnedMutexGuard<()>,
         _host_agent_claim: OwnedMutexGuard<()>,
     ) {
+        if !self.cancellations.claim_mutation(&operation.id).await {
+            self.choices.lock().await.remove(&operation.id);
+            self.cancellations.clear(&operation.id);
+            return;
+        }
         if let Err(error) = self
             .run_stop_all_inner(&mut operation, &_gateway_claim, &_host_agent_claim)
             .await
@@ -459,6 +476,32 @@ impl StackOperationCoordinator {
             );
             self.publish_operation(&mut operation);
         }
+        self.cancellations.clear(&operation.id);
+    }
+
+    pub fn mark_cancelled_pre_mutation(&self, mut operation: ServiceOperation) -> ServiceOperation {
+        let now = timestamp();
+        if let Some(stack) = operation.stack.as_mut() {
+            for step in &mut stack.steps {
+                if matches!(
+                    step.status,
+                    StackStepStatus::Pending | StackStepStatus::Running
+                ) {
+                    step.status = StackStepStatus::Cancelled;
+                    step.reason_code = Some("cancelled_before_mutation".to_string());
+                    step.failure_category = None;
+                    step.message = Some("Cancelled before the first process mutation.".to_string());
+                    step.finished_at = Some(now.clone());
+                }
+            }
+            stack.current_step_id = None;
+        }
+        operation.status = OperationStatus::Cancelled;
+        operation.progress = 1.0;
+        operation.message = Some("Cancelled before an irreversible process mutation.".to_string());
+        operation.updated_at = now;
+        self.publish_operation(&mut operation);
+        operation
     }
 
     async fn run_stop_all_inner(
@@ -937,25 +980,6 @@ fn progress_for(operation: &ServiceOperation) -> f64 {
 
 fn timestamp() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
-}
-
-trait OperationActionLabel {
-    fn wire_name(self) -> &'static str;
-}
-
-impl OperationActionLabel for OperationAction {
-    fn wire_name(self) -> &'static str {
-        match self {
-            OperationAction::Inspect => "inspect",
-            OperationAction::Start => "start",
-            OperationAction::Stop => "stop",
-            OperationAction::Restart => "restart",
-            OperationAction::ForceStop => "force-stop",
-            OperationAction::Rollback => "rollback",
-            OperationAction::StartAll => "start-all",
-            OperationAction::StopAll => "stop-all",
-        }
-    }
 }
 
 fn is_terminal(status: OperationStatus) -> bool {

@@ -112,3 +112,7 @@ Ticket-specific evidence:
 - Multiline redaction boundaries are 16 KiB or 250 ms. A folded-only continuation delayed beyond that window is outside the coalescing guarantee.
 - The panel initially loads the oldest retained page and advances forward with load-more; live excerpts append in real time. The display remains bounded to 2,000 rows or 512 KiB but is not virtualized.
 - Real installer/login acceptance and production packaging remain tickets 14-16.
+
+## Comments
+
+- 2026-11-28 review fix: Host Agent now performs the same secret and multiline redaction policy before bounded app-server lines are Base64 encoded and relayed to the Supervisor. Tests cover secret headers, folded multiline values, invalid UTF-8, and line/size bounds. Supervisor redaction remains defense in depth.

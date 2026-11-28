@@ -1,6 +1,8 @@
+use crate::cancellation::{CancelOutcome, OperationCancellationRegistry};
 use crate::config::SupervisorConfig;
 use crate::definition::ServiceDefinition;
 use crate::observation::ObservationStore;
+use crate::operation_action::wire_name;
 use crate::operations_contract::{
     AppServerObservation, AuditOutcome, AuditSeverity, EventSeverity, LifecycleState,
     OperationAction, OperationStatus, PROTOCOL_MAJOR, PROTOCOL_MAJOR_HEADER, ServiceEventKind,
@@ -35,6 +37,7 @@ pub struct ServiceRuntimeCoordinator {
     host_management: crate::definition::ManagementEndpointSpec,
     operation_client: Client,
     stack: StackOperationCoordinator,
+    cancellations: OperationCancellationRegistry,
 }
 
 impl ServiceRuntimeCoordinator {
@@ -52,11 +55,13 @@ impl ServiceRuntimeCoordinator {
             .management
             .clone()
             .expect("Host Agent definition must include management endpoint");
+        let cancellations = OperationCancellationRegistry::from_env();
         let gateway = RootServiceRuntime::start(
             config,
             observations.clone(),
             state_store.clone(),
             health_schedule.clone(),
+            cancellations.clone(),
         );
         let host_agent = RootServiceRuntime::new(
             host_agent_definition,
@@ -64,6 +69,7 @@ impl ServiceRuntimeCoordinator {
             state_store.clone(),
             config,
             health_schedule,
+            cancellations.clone(),
         );
         let submission_gate = Arc::new(Mutex::new(()));
         let stack = StackOperationCoordinator::new(
@@ -72,6 +78,7 @@ impl ServiceRuntimeCoordinator {
             observations.clone(),
             state_store,
             submission_gate.clone(),
+            cancellations.clone(),
         );
         Self {
             gateway,
@@ -80,6 +87,7 @@ impl ServiceRuntimeCoordinator {
             submission_gate,
             host_management,
             stack,
+            cancellations,
             operation_client: Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
@@ -138,9 +146,14 @@ impl ServiceRuntimeCoordinator {
         }
 
         if action == OperationAction::Inspect {
-            let operation =
-                self.observations
-                    .create_operation(client_operation_id, service_id, action);
+            let operation = self
+                .observations
+                .create_operation(client_operation_id, service_id, action)
+                .map_err(|error| OperationRejection {
+                    code: "invalid_operation",
+                    message: format!("The Service Operation could not be persisted: {error:#}"),
+                    remediation: "Verify current-Owner access to the Operations data directory and retry.",
+                })?;
             let completed = self
                 .observations
                 .update_operation(
@@ -176,7 +189,13 @@ impl ServiceRuntimeCoordinator {
 
         let operation = self
             .observations
-            .create_operation(client_operation_id, service_id, action);
+            .create_operation(client_operation_id, service_id, action)
+            .map_err(|error| OperationRejection {
+                code: "invalid_operation",
+                message: format!("The Service Operation could not be persisted: {error:#}"),
+                remediation: "Verify current-Owner access to the Operations data directory and retry.",
+            })?;
+        self.cancellations.register(&operation.id);
         if service_id == ServiceId::CodexAppServer {
             self.observations.record_service_event_for_operation(
                 &operation,
@@ -223,7 +242,7 @@ impl ServiceRuntimeCoordinator {
                         AuditOutcome::Failed,
                         format!(
                             "Codex app-server {} failed: {error:#}",
-                            operation.action.wire_name()
+                            wire_name(operation.action)
                         ),
                         AuditSeverity::High,
                     );
@@ -236,8 +255,71 @@ impl ServiceRuntimeCoordinator {
                     );
                 }
             }
+            coordinator.cancellations.clear(&operation.id);
         });
         Ok(SubmittedOperation::Accepted(accepted))
+    }
+
+    pub async fn cancel_operation(
+        &self,
+        operation_id: &str,
+    ) -> Result<ServiceOperation, OperationRejection> {
+        let operation =
+            self.observations
+                .operation(operation_id)
+                .ok_or_else(|| OperationRejection {
+                    code: "operation_not_found",
+                    message: "The requested Service Operation is not available.".to_string(),
+                    remediation: "Refresh the operation and retry.",
+                })?;
+        if is_terminal(operation.status) {
+            return Err(OperationRejection {
+                code: "operation_terminal",
+                message: "The Service Operation is already terminal and cannot be cancelled."
+                    .to_string(),
+                remediation: "Inspect the operation result instead of attempting cancellation.",
+            });
+        }
+        match self.cancellations.cancel(operation_id) {
+            Some(CancelOutcome::Cancelled) => {
+                if operation.service_id.is_none() {
+                    return Ok(self.stack.mark_cancelled_pre_mutation(operation));
+                }
+                let cancelled = self
+                    .observations
+                    .update_operation(
+                        operation_id,
+                        OperationStatus::Cancelled,
+                        1.0,
+                        "Cancelled before an irreversible process mutation.",
+                    )
+                    .expect("cancelled operation exists");
+                self.observations.record_service_event_for_operation(
+                    &cancelled,
+                    ServiceEventKind::Process,
+                    EventSeverity::Warning,
+                    "Service Operation cancelled before process mutation.",
+                );
+                self.observations.record_operation_audit(
+                    &cancelled,
+                    AuditOutcome::Failed,
+                    "Owner cancelled the Service Operation before process mutation.",
+                    AuditSeverity::High,
+                );
+                Ok(cancelled)
+            }
+            Some(CancelOutcome::TooLate) => Err(OperationRejection {
+                code: "operation_too_late",
+                message: "The Service Operation has reached an irreversible process mutation."
+                    .to_string(),
+                remediation: "Wait for the operation to finish and inspect its result.",
+            }),
+            None => Err(OperationRejection {
+                code: "operation_too_late",
+                message: "The Supervisor cannot prove that the Service Operation is still before an irreversible process mutation.".to_string(),
+                remediation: "Wait for the operation to finish and inspect its result.",
+            }),
+        }
     }
 
     fn validate_nested_action(&self, action: OperationAction) -> Result<(), OperationRejection> {
@@ -272,6 +354,9 @@ impl ServiceRuntimeCoordinator {
         gate: tokio::sync::OwnedMutexGuard<()>,
         confirmation: Option<String>,
     ) -> anyhow::Result<()> {
+        if !self.cancellations.claim_mutation(&operation.id).await {
+            return Ok(());
+        }
         let request = ServiceOperationRequest {
             client_operation_id: operation.client_operation_id.clone(),
             action: operation.action,
@@ -450,23 +535,4 @@ fn is_terminal(status: OperationStatus) -> bool {
             | OperationStatus::Cancelled
             | OperationStatus::StopTimedOut
     )
-}
-
-trait OperationActionLabel {
-    fn wire_name(self) -> &'static str;
-}
-
-impl OperationActionLabel for OperationAction {
-    fn wire_name(self) -> &'static str {
-        match self {
-            OperationAction::Inspect => "inspect",
-            OperationAction::Start => "start",
-            OperationAction::Stop => "stop",
-            OperationAction::Restart => "restart",
-            OperationAction::ForceStop => "force-stop",
-            OperationAction::Rollback => "rollback",
-            OperationAction::StartAll => "start-all",
-            OperationAction::StopAll => "stop-all",
-        }
-    }
 }

@@ -25,12 +25,14 @@ final class ServiceLogPanel extends StatefulWidget {
     required this.loadLogs,
     required this.events,
     this.exportLogs,
+    this.initiallyExpanded = false,
   });
 
   final ServiceId serviceId;
   final ServiceLogsLoader loadLogs;
   final Stream<LogExcerpt> events;
   final LogExporter? exportLogs;
+  final bool initiallyExpanded;
 
   @override
   State<ServiceLogPanel> createState() => _ServiceLogPanelState();
@@ -66,6 +68,7 @@ final class _ServiceLogPanelState extends State<ServiceLogPanel> {
       key: Key('service-logs-${widget.serviceId.wireValue}'),
       tilePadding: const EdgeInsets.symmetric(horizontal: 4),
       childrenPadding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
+      initiallyExpanded: widget.initiallyExpanded,
       leading: Icon(Icons.receipt_long_outlined, color: scheme.primary),
       title: const Text('日志摘录'),
       subtitle: Text(

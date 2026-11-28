@@ -24,10 +24,18 @@ struct RunningSupervisor {
 
 impl RunningSupervisor {
     fn start(gateway_mode: &str) -> Self {
-        Self::start_with(gateway_mode, None)
+        Self::start_with_options(gateway_mode, None, 0)
     }
 
     fn start_with(gateway_mode: &str, host_advertised_instance_id: Option<&str>) -> Self {
+        Self::start_with_options(gateway_mode, host_advertised_instance_id, 0)
+    }
+
+    fn start_with_options(
+        gateway_mode: &str,
+        host_advertised_instance_id: Option<&str>,
+        mutation_delay_ms: u64,
+    ) -> Self {
         let runtime = tempfile::tempdir().expect("runtime directory");
         let runtime_path = runtime.path().to_path_buf();
         let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -78,6 +86,10 @@ impl RunningSupervisor {
             .env("GPT_REMOTE_OPERATIONS_HEALTH_INTERVAL_MS", "40")
             .env("GPT_REMOTE_OPERATIONS_HEALTH_TIMEOUT_MS", "100")
             .env("GPT_REMOTE_OPERATIONS_HEALTH_STALE_MS", "500")
+            .env(
+                "GPT_REMOTE_OPERATIONS_MUTATION_DELAY_MS",
+                mutation_delay_ms.to_string(),
+            )
             .env("GPT_REMOTE_FIXTURE_MODE", gateway_mode)
             .env("GPT_REMOTE_FIXTURE_HOST_MODE", "connected-healthy")
             .env("GPT_REMOTE_FIXTURE_HOST_CONTROL_FILE", &host_control_file)
@@ -124,6 +136,81 @@ impl RunningSupervisor {
     fn set_host_mode(&self, mode: &str) {
         fs::write(&self.host_control_file, mode).expect("write Host Agent fixture mode");
     }
+}
+
+#[tokio::test]
+async fn stack_operation_can_be_cancelled_before_the_first_process_mutation() {
+    let supervisor = RunningSupervisor::start_with_options("healthy", None, 500);
+    let port = supervisor.port();
+    let token = supervisor.token();
+    let client = reqwest::Client::new();
+    wait_ready(&client, port, &token).await;
+
+    let (status, accepted) = submit_stack(
+        &client,
+        port,
+        &token,
+        "cancel-stop-all-before-mutation",
+        "stop-all",
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::ACCEPTED, "{accepted}");
+    let operation_id = accepted["id"].as_str().expect("operation id");
+
+    let (status, cancelled) = cancel_operation(&client, port, &token, operation_id).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{cancelled}");
+    assert_eq!(cancelled["status"], "cancelled", "{cancelled}");
+
+    sleep(Duration::from_millis(700)).await;
+    let completed = wait_terminal(&client, port, &token, operation_id).await;
+    assert_eq!(completed["status"], "cancelled", "{completed}");
+    let snapshot = get_services(&client, port, &token).await;
+    assert_eq!(service(&snapshot, "gateway")["lifecycleState"], "running");
+    assert_eq!(
+        service(&snapshot, "host-agent")["lifecycleState"],
+        "running"
+    );
+    assert_eq!(service(&snapshot, "gateway")["desiredState"], "running");
+    assert_eq!(service(&snapshot, "host-agent")["desiredState"], "running");
+}
+
+#[tokio::test]
+async fn stack_operation_reports_too_late_after_the_first_mutation_is_claimed() {
+    let supervisor = RunningSupervisor::start_with_options("healthy", None, 500);
+    let port = supervisor.port();
+    let token = supervisor.token();
+    let client = reqwest::Client::new();
+    wait_ready(&client, port, &token).await;
+
+    let (status, accepted) = submit_stack(
+        &client,
+        port,
+        &token,
+        "too-late-stop-all-after-claim",
+        "stop-all",
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::ACCEPTED, "{accepted}");
+    let operation_id = accepted["id"].as_str().expect("operation id");
+
+    let mut mutation_started = false;
+    for _ in 0..80 {
+        let operation = get_operation(&client, port, &token, operation_id).await;
+        if operation["stack"]["steps"][0]["status"] == "running" {
+            mutation_started = true;
+            break;
+        }
+        sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        mutation_started,
+        "test must observe the first process mutation being claimed"
+    );
+
+    let (status, rejection) = cancel_operation(&client, port, &token, operation_id).await;
+    assert_eq!(status, reqwest::StatusCode::CONFLICT, "{rejection}");
+    assert_eq!(rejection["error"]["code"], "operation_too_late");
+    wait_terminal(&client, port, &token, operation_id).await;
 }
 
 impl Drop for RunningSupervisor {
@@ -198,6 +285,27 @@ async fn get_operation(
         .json()
         .await
         .expect("Stack Operation JSON")
+}
+
+async fn cancel_operation(
+    client: &reqwest::Client,
+    port: u16,
+    token: &str,
+    operation_id: &str,
+) -> (reqwest::StatusCode, Value) {
+    let response = client
+        .post(format!(
+            "http://127.0.0.1:{port}/v1/operations/{operation_id}/cancel"
+        ))
+        .bearer_auth(token)
+        .header(PROTOCOL_HEADER, "1")
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("POST cancel Service Operation");
+    let status = response.status();
+    let body = response.json().await.expect("cancel response JSON");
+    (status, body)
 }
 
 async fn get_audit_entries(

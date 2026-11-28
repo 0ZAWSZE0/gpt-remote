@@ -74,6 +74,9 @@ var
   MigrationConfirmed: Boolean;
   DeleteOperationsData: Boolean;
   WasUpgrade: Boolean;
+  PreUpgradeShutdownCompleted: Boolean;
+  UpgradeActivationCompleted: Boolean;
+  UpgradeRestartAttempted: Boolean;
   UpgradeRequestPath: String;
   PreflightResultPath: String;
   ActivationResultPath: String;
@@ -306,6 +309,11 @@ begin
     Result := 'The installer helper did not provide a result file. Check the setup log and supervisor-recovery-status.json.';
 end;
 
+function ActivationWasRolledBack(): Boolean;
+begin
+  Result := Pos('state: recovered', ReadResultText(ActivationResultPath)) > 0;
+end;
+
 function RunHelper(Verb: String; RequestPath: String; ResultPath: String): Boolean;
 var
   Code: Integer;
@@ -394,11 +402,32 @@ begin
       Exit;
     end;
     ShutdownSucceeded := True;
+    PreUpgradeShutdownCompleted := True;
     if not RunHelper('backup-upgrade', UpgradeRequestPath, PreflightResultPath) then begin
-      if ShutdownSucceeded then RestartOldSuite();
+      if ShutdownSucceeded then begin
+        UpgradeRestartAttempted := True;
+        if not RestartOldSuite() then
+          Log('The old Service Supervisor did not restart automatically after backup failure; rollback state was preserved and no process was force-killed.');
+      end;
       Result := 'The pre-upgrade backup failed. The old version and data remain intact; the fixed helper attempted to restart the old stack.';
       Exit;
     end;
+#ifdef FAIL_AT_POST_SHUTDOWN
+    Result := 'Injected test-release failure after graceful shutdown and backup. The old active version remains selected; setup will attempt to restart it without force-killing any process.';
+    Exit;
+#endif
+  end;
+end;
+
+procedure DeinitializeSetup();
+begin
+  if WasUpgrade and PreUpgradeShutdownCompleted and
+     (not UpgradeActivationCompleted) and (not UpgradeRestartAttempted) then begin
+    UpgradeRestartAttempted := True;
+    if RestartOldSuite() then
+      Log('Setup ended before activation; restarted the old active suite and preserved rollback state.')
+    else
+      Log('Setup ended before activation and could not restart the old active suite. Rollback state was preserved; no process was force-killed.');
   end;
 end;
 
@@ -416,7 +445,9 @@ begin
   if WasUpgrade then begin
     UpgradeRequestPath := ExpandConstant('{tmp}\upgrade-request.json');
     ActivationResultPath := ExpandConstant('{tmp}\injected-activation-result.json');
-    if not RunHelper('rollback-upgrade', UpgradeRequestPath, ActivationResultPath) then
+    if RunHelper('rollback-upgrade', UpgradeRequestPath, ActivationResultPath) then
+      UpgradeRestartAttempted := True
+    else
       SuppressibleMsgBox('Injected activation failure could not complete rollback. Both version trees and the pre-upgrade backup remain for manual recovery.', mbError, MB_OK, IDOK);
     RaiseException('Injected test-release activation failure after backup. The fixed helper attempted to restore the previous version and Desired State.');
   end;
@@ -451,8 +482,11 @@ begin
     'activate-upgrade "' + UpgradeRequestPath + '"', ExpandConstant('{app}'), SW_HIDE,
     ewWaitUntilTerminated, Code) or (Code <> 0) then begin
     SuppressibleMsgBox(ReadResultText(ActivationResultPath), mbError, MB_OK, IDOK);
+    if ActivationWasRolledBack() then
+      UpgradeRestartAttempted := True;
     RaiseException('Suite activation failed. The fixed helper attempted the documented rollback; no process was force-killed.');
   end;
+  UpgradeActivationCompleted := True;
 end;
 
 function InitializeUninstall(): Boolean;

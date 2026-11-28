@@ -238,6 +238,26 @@ async fn management_rejects_unsupported_app_server_actions_and_pid_control() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let error: Value = response.json().await.expect("PID rejection JSON");
     assert_eq!(error["error"]["code"], "invalid_operation");
+
+    let response = client
+        .get(format!(
+            "http://127.0.0.1:{}/v1/not-a-management-route",
+            agent.port
+        ))
+        .bearer_auth(&agent.token)
+        .header(PROTOCOL_HEADER, "1")
+        .send()
+        .await
+        .expect("GET unsupported management route");
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let error: Value = response.json().await.expect("not-found JSON");
+    assert_eq!(error["error"]["code"], "invalid_operation");
+    assert!(
+        error["error"]["remediation"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("/v1/app-server/logs")
+    );
 }
 
 #[tokio::test]

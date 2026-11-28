@@ -121,6 +121,47 @@ fn wal_backup_preserves_committed_rows_and_leaves_source_unchanged() {
 }
 
 #[test]
+fn explicit_legacy_migration_copies_opaque_thread_data_without_parsing_or_modifying_source() {
+    let fixture = WalFixture::new();
+    fixture
+        .writer
+        .execute_batch(
+            "CREATE TABLE thread_messages (
+                id TEXT PRIMARY KEY,
+                opaque_content BLOB NOT NULL
+            );
+            INSERT INTO thread_messages(id, opaque_content)
+            VALUES ('thread-1', X'0001FF544852454144');",
+        )
+        .expect("seed opaque thread data");
+    let primary_before = hash(&fixture.source.join("gpt-remote.db"));
+    let wal_before = hash(&fixture.source.join("gpt-remote.db-wal"));
+
+    let report =
+        migrate_legacy_gateway_data(&fixture.request()).expect("explicit migration succeeds");
+
+    let migrated = Connection::open(fixture.data_root.join("gateway-data/gpt-remote.db"))
+        .expect("open migrated database");
+    let opaque: Vec<u8> = migrated
+        .query_row(
+            "SELECT opaque_content FROM thread_messages WHERE id = 'thread-1'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("opaque thread data copied by SQLite backup");
+    assert_eq!(
+        opaque,
+        vec![0x00, 0x01, 0xFF, b'T', b'H', b'R', b'E', b'A', b'D']
+    );
+    drop(migrated);
+
+    assert!(report.source_files_unchanged);
+    assert_eq!(hash(&fixture.source.join("gpt-remote.db")), primary_before);
+    assert_eq!(hash(&fixture.source.join("gpt-remote.db-wal")), wal_before);
+    drop(fixture.writer);
+}
+
+#[test]
 fn migration_requires_explicit_confirmation_and_does_not_create_destination() {
     let fixture = WalFixture::new();
     let primary_before = hash(&fixture.source.join("gpt-remote.db"));

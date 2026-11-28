@@ -4,7 +4,7 @@ param(
   [switch]$ProvisionInno,
   [switch]$DryRun,
   [switch]$NoDownload,
-  [ValidateSet('manifest','activation')]
+  [ValidateSet('manifest','post-shutdown','activation')]
   [string]$FailAt,
   [switch]$AllowUnsafeTestRelease,
   [string]$OutputRoot,
@@ -329,7 +329,22 @@ $activeVersion = [ordered]@{
 }
 $activeVersion | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $stageRoot 'active-version.json') -NoNewline
 
-$supervisorSchemaVersion = 7
+$supervisorPersistencePath = Join-Path $repoRoot 'apps\service-supervisor\src\persistence.rs'
+$supervisorPersistence = Get-Content -LiteralPath $supervisorPersistencePath -Raw
+$migrationBlock = [regex]::Match(
+  $supervisorPersistence,
+  'const MIGRATIONS:\s*&\[\(i64, &str\)\]\s*=\s*&\[(?<body>[\s\S]*?)\n\];'
+)
+if (-not $migrationBlock.Success) {
+  throw "Could not derive the Supervisor schema version from $supervisorPersistencePath"
+}
+$migrationVersions = [regex]::Matches($migrationBlock.Groups['body'].Value, '(?m)^\s*\(\s*(\d+)\s*,') | ForEach-Object {
+  [int]$_.Groups[1].Value
+}
+if ($migrationVersions.Count -eq 0) {
+  throw "No Supervisor migrations were found in $supervisorPersistencePath"
+}
+$supervisorSchemaVersion = ($migrationVersions | Measure-Object -Maximum).Maximum
 $gatewayMigrationDirectory = Join-Path $repoRoot 'apps\gateway\drizzle'
 # Hash 0000_initial.sql and every later packaged Drizzle migration in order.
 $gatewayMigrations = @(Get-ChildItem -LiteralPath $gatewayMigrationDirectory -Filter '*.sql' -File | Sort-Object Name | ForEach-Object {
@@ -377,6 +392,7 @@ $isccArgs = @(
   "/FGPT-Remote-Operations-$version-x64"
 )
 if ($FailAt -eq 'manifest') { $isccArgs += '/DFAIL_AT_MANIFEST=1' }
+if ($FailAt -eq 'post-shutdown') { $isccArgs += '/DFAIL_AT_POST_SHUTDOWN=1' }
 if ($FailAt -eq 'activation') { $isccArgs += '/DFAIL_AT_ACTIVATION=1' }
 $isccArgs += $iss
 Invoke-Checked -Label 'Inno Setup compiler' -Executable $iscc -Arguments $isccArgs

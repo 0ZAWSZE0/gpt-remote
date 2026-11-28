@@ -211,6 +211,12 @@ void main() {
       observationFactory: driver.factory,
       configurationDriver: configurations,
     );
+    final configurationTab = find.byKey(
+      const Key('service-tab-configuration-gateway'),
+    );
+    await tester.ensureVisible(configurationTab);
+    await tester.tap(configurationTab);
+    await tester.pumpAndSettle();
     await tester.scrollUntilVisible(
       find.byKey(const Key('configuration-failed-attempt-gateway')),
       320,

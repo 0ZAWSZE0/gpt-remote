@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gpt_remote_operations/features/services/service_history_panel.dart';
+import 'package:gpt_remote_operations/features/services/service_event_audit_panel.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:operations_protocol/operations_protocol.dart';
 
@@ -12,7 +12,7 @@ void main() {
         MaterialApp(
           theme: ThemeData(useMaterial3: true),
           home: Scaffold(
-            body: ServiceHistoryPanel(
+            body: ServiceEventAuditPanel(
               serviceId: ServiceId.gateway,
               loadEvents:
                   ({
@@ -56,12 +56,12 @@ void main() {
         ),
       );
 
-      await tester.tap(find.byKey(const Key('service-history-gateway')));
+      await tester.tap(find.byKey(const Key('service-event-audit-gateway')));
       await tester.pumpAndSettle();
       expect(find.text('first event'), findsOneWidget);
       expect(cursors, <int>[0]);
 
-      await tester.tap(find.byKey(const Key('history-load-more')));
+      await tester.tap(find.byKey(const Key('event-audit-load-more')));
       await tester.pumpAndSettle();
       expect(find.text('second event'), findsOneWidget);
       expect(cursors, <int>[0, 1]);
@@ -69,14 +69,14 @@ void main() {
   );
 
   testWidgets(
-    'history filters are sent to the API and audit evidence is visible',
+    'event and audit filters are sent to the API and audit evidence is visible',
     (tester) async {
       final severities = <EventSeverity?>[];
       await tester.pumpWidget(
         MaterialApp(
           theme: ThemeData(useMaterial3: true),
           home: Scaffold(
-            body: ServiceHistoryPanel(
+            body: ServiceEventAuditPanel(
               serviceId: ServiceId.hostAgent,
               loadEvents:
                   ({
@@ -138,9 +138,9 @@ void main() {
         ),
       );
 
-      await tester.tap(find.byKey(const Key('service-history-host-agent')));
+      await tester.tap(find.byKey(const Key('service-event-audit-host-agent')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('history-replay-gap')), findsOneWidget);
+      expect(find.byKey(const Key('event-audit-replay-gap')), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('event-severity-filter')));
       await tester.pumpAndSettle();

@@ -3,6 +3,7 @@ param(
   [string]$InstallerA,
   [string]$InstallerB,
   [string]$FailureInstallerB,
+  [string]$InterruptionInstallerB,
   [string]$TestRoot,
   [switch]$KeepArtifacts
 )
@@ -15,10 +16,11 @@ $versionA = [string]$product.version
 if (-not $InstallerA) { $InstallerA = Join-Path $repoRoot "output\installer\GPT-Remote-Operations-$versionA-x64.exe" }
 if (-not $InstallerB) { throw '-InstallerB is required.' }
 if (-not $FailureInstallerB) { throw '-FailureInstallerB is required.' }
-foreach ($candidate in @($InstallerA,$InstallerB,$FailureInstallerB)) { if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw "Installer was not found: $candidate" } }
+foreach ($candidate in @($InstallerA,$InstallerB,$FailureInstallerB) + @($InterruptionInstallerB | Where-Object { $_ })) { if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw "Installer was not found: $candidate" } }
 $installerA = [IO.Path]::GetFullPath($InstallerA)
 $installerB = [IO.Path]::GetFullPath($InstallerB)
 $failureInstallerB = [IO.Path]::GetFullPath($FailureInstallerB)
+$interruptionInstallerB = if ($InterruptionInstallerB) { [IO.Path]::GetFullPath($InterruptionInstallerB) } else { $null }
 $versionB = [regex]::Match((Split-Path -Leaf $installerB), 'GPT-Remote-Operations-(.+)-x64\.exe$').Groups[1].Value
 if ($versionB -notmatch '^\d+\.\d+\.\d+$' -or $versionB -eq $versionA) { throw "Could not resolve a distinct release B version from $installerB." }
 if (-not $TestRoot) { $TestRoot = Join-Path $repoRoot ('.scratch\upgrade-acceptance-' + [guid]::NewGuid().ToString('N')) }
@@ -283,6 +285,32 @@ try {
   $taskAPattern = 'versions[/\\]' + [regex]::Escape($versionA) + '[/\\]gpt-remote-service-supervisor\.exe'
   if (-not $taskXmlA -or $taskXmlA -notmatch $taskAPattern) { throw 'Task A does not target the active A Supervisor.' }
 
+  $interruptionEvidence = $null
+  if ($interruptionInstallerB) {
+    $interruptionExitCode = Invoke-Installer -Path $interruptionInstallerB
+    if ($interruptionExitCode -eq 0) { throw 'Post-shutdown interruption installer unexpectedly succeeded.' }
+    $interruptionRecovered = Wait-GatewayRunning -Token ([string]$initial.instanceId)
+    $interruptionActive = Get-ActiveVersion
+    if ($interruptionActive.version -ne $versionA) { throw 'Interrupted upgrade changed the active version.' }
+    $interruptionTaskXml = Get-TaskXml
+    if ($interruptionTaskXml -notmatch $taskAPattern) { throw 'Interrupted upgrade did not retain the A task action.' }
+    $interruptionDesired = Assert-RestoredDesiredState -Label 'Interrupted upgrade recovery'
+    $interruptionState = Wait-ForValue -Label 'preserved pre-activation rollback state' -TimeoutSeconds 30 -Probe { if (Test-Path -LiteralPath $upgradeStatePath -PathType Leaf) { $candidate = Get-Content -LiteralPath $upgradeStatePath -Raw | ConvertFrom-Json; if ($candidate.phase -eq 'backup_complete') { return $candidate } }; return $null }
+    if ((Get-FileHash -LiteralPath (Join-Path $dataRoot 'upgrade-data-marker.txt') -Algorithm SHA256).Hash.ToLowerInvariant() -ne $dataMarkerHash) { throw 'Interrupted upgrade changed the operational data marker.' }
+    $interruptionEvidence = [ordered]@{
+      sha256 = (Get-FileHash -LiteralPath $interruptionInstallerB -Algorithm SHA256).Hash.ToLowerInvariant()
+      version = $versionB
+      exitCode = $interruptionExitCode
+      injection = 'post-shutdown'
+      activeVersion = $interruptionActive.version
+      taskTargetVersion = $versionA
+      upgradedProcessDescriptor = $interruptionRecovered.descriptor.instanceId
+      desiredState = $interruptionDesired
+      rollbackPhase = $interruptionState.phase
+      noForceKill = $true
+    }
+  }
+
   $failureExitCode = Invoke-Installer -Path $failureInstallerB
   $rollback = Wait-GatewayRunning -Token ([string]$initial.instanceId)
   $activeAfterFailure = Get-ActiveVersion
@@ -326,12 +354,14 @@ try {
     dataMarker = [ordered]@{ sha256 = $dataMarkerHash; preserved = $true }
     taskNames = @('Service Supervisor', 'Operations App')
   }
+  if ($null -ne $interruptionEvidence) { $evidence.interruption = $interruptionEvidence }
   $evidence | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $artifactDir 'evidence.json')
   Write-Host 'UPGRADE_ACCEPTANCE_PASS'
   Write-Host "INSTALLER_A_SHA256=$($evidence.installerA.sha256)"
   Write-Host "INSTALLER_B_SHA256=$($evidence.installerB.sha256)"
   Write-Host "FAILURE_INSTALLER_B_SHA256=$($evidence.failureInstallerB.sha256)"
   Write-Host 'UPGRADE_FAILURE_ROLLBACK=true'
+  if ($null -ne $interruptionEvidence) { Write-Host 'UPGRADE_INTERRUPTION_RESTART=true' }
   Write-Host 'UPGRADE_SUCCESS_AND_DESIRED_STATE=true'
   Write-Host "EVIDENCE=$(Join-Path $artifactDir 'evidence.json')"
 } finally {

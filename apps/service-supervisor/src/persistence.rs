@@ -21,6 +21,7 @@ use crate::operations_contract::{
     SettingEffectStatus, StackStepStatus, StartupSettingEffect,
 };
 use crate::redaction::{REDACTION_VERSION, Redactor, redact_text};
+use crate::security::{secure_directory, secure_file};
 
 const MAX_LOG_TEXT_BYTES: usize = 16 * 1024;
 const MAX_LOG_RETENTION_BYTES: u64 = 2 * 1024 * 1024;
@@ -431,6 +432,22 @@ const MIGRATIONS: &[(i64, &str)] = &[
              updated_at_ms INTEGER NOT NULL
          );",
     ),
+    (
+        8,
+        "CREATE TABLE IF NOT EXISTS service_operation (
+             operation_id TEXT PRIMARY KEY,
+             client_operation_id TEXT NOT NULL UNIQUE,
+             service_id TEXT NOT NULL,
+             status TEXT NOT NULL,
+             operation_json TEXT NOT NULL,
+             created_at_ms INTEGER NOT NULL,
+             updated_at_ms INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS service_operation_status
+             ON service_operation(status, updated_at_ms);
+         CREATE INDEX IF NOT EXISTS service_operation_service
+             ON service_operation(service_id, updated_at_ms);",
+    ),
 ];
 
 #[derive(Clone)]
@@ -459,9 +476,15 @@ impl StateStore {
         fs::create_dir_all(directory).with_context(|| {
             format!("create operations state directory {}", directory.display())
         })?;
-        let connection = Connection::open(directory.join("supervisor.db")).with_context(|| {
+        secure_directory(directory).with_context(|| {
+            format!("secure operations state directory {}", directory.display())
+        })?;
+        let database = directory.join("supervisor.db");
+        let connection = Connection::open(&database).with_context(|| {
             format!("open operations state database in {}", directory.display())
         })?;
+        secure_file(&database)
+            .with_context(|| format!("secure operations state database {}", database.display()))?;
         Self::from_connection(connection, journal)
     }
 
@@ -1017,6 +1040,116 @@ impl StateStore {
                 }
             }
             self.upsert_stack_operation(&operation)?;
+            interrupted.push(operation);
+        }
+        Ok(interrupted)
+    }
+
+    pub fn upsert_service_operation(&self, operation: &ServiceOperation) -> Result<()> {
+        if operation.service_id.is_none()
+            || matches!(
+                operation.action,
+                OperationAction::StartAll | OperationAction::StopAll
+            )
+            || operation.stack.is_some()
+        {
+            anyhow::bail!(
+                "service_operation rows require a single-service action without a stack view"
+            );
+        }
+        let operation_json = serde_json::to_string(operation)?;
+        self.inner.lock().expect("state store poisoned").execute(
+            "INSERT INTO service_operation(
+                 operation_id, client_operation_id, service_id, status,
+                 operation_json, created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(operation_id) DO UPDATE SET
+               client_operation_id = excluded.client_operation_id,
+               service_id = excluded.service_id,
+               status = excluded.status,
+               operation_json = excluded.operation_json,
+               updated_at_ms = excluded.updated_at_ms",
+            params![
+                operation.id,
+                operation.client_operation_id,
+                service_key(
+                    operation
+                        .service_id
+                        .expect("validated single-service operation")
+                ),
+                operation_status_key(operation.status),
+                operation_json,
+                i64::try_from(now_ms()).unwrap_or(i64::MAX),
+                i64::try_from(now_ms()).unwrap_or(i64::MAX),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn service_operations(&self) -> Result<Vec<ServiceOperation>> {
+        let connection = self.inner.lock().expect("state store poisoned");
+        let mut statement = connection.prepare(
+            "SELECT operation_json FROM service_operation
+             ORDER BY created_at_ms ASC, operation_id ASC",
+        )?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let mut operations = Vec::new();
+        for row in rows {
+            operations.push(serde_json::from_str::<ServiceOperation>(&row?)?);
+        }
+        Ok(operations)
+    }
+
+    pub fn service_operation_for_client(
+        &self,
+        client_operation_id: &str,
+    ) -> Result<Option<ServiceOperation>> {
+        let value = self
+            .inner
+            .lock()
+            .expect("state store poisoned")
+            .query_row(
+                "SELECT operation_json FROM service_operation WHERE client_operation_id = ?1",
+                params![client_operation_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        value
+            .map(|json| serde_json::from_str::<ServiceOperation>(&json).map_err(Into::into))
+            .transpose()
+    }
+
+    pub fn service_operation(&self, operation_id: &str) -> Result<Option<ServiceOperation>> {
+        let value = self
+            .inner
+            .lock()
+            .expect("state store poisoned")
+            .query_row(
+                "SELECT operation_json FROM service_operation WHERE operation_id = ?1",
+                params![operation_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        value
+            .map(|json| serde_json::from_str::<ServiceOperation>(&json).map_err(Into::into))
+            .transpose()
+    }
+
+    pub fn fail_interrupted_service_operations(&self) -> Result<Vec<ServiceOperation>> {
+        let mut interrupted = Vec::new();
+        for mut operation in self.service_operations()? {
+            if !matches!(
+                operation.status,
+                OperationStatus::Queued | OperationStatus::Running
+            ) {
+                continue;
+            }
+            operation.status = OperationStatus::Failed;
+            operation.progress = 1.0;
+            operation.message =
+                Some("Supervisor restarted before the Service Operation completed.".to_string());
+            operation.updated_at = iso_timestamp(now_ms());
+            self.upsert_service_operation(&operation)?;
             interrupted.push(operation);
         }
         Ok(interrupted)
