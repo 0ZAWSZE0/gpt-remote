@@ -77,7 +77,7 @@ These checks are intentionally unchecked and prevent `resolved` / release accept
 - [ ] Visually confirm the final installed-identity toast in Notification Center; automated emission/cooldown tests and WinRT history are not visual acceptance.
 - [ ] Perform manual DPI and accessibility review on real hardware, including screen-reader and keyboard checks beyond automated goldens.
 - [ ] Sign the final installer and binaries with the release certificate and execute the SmartScreen/distribution check.
-- [ ] Exercise one minimal app-server Turn through the Owner-configured external Codex CLI and relay/API provider; the suite must not perform ChatGPT/OpenAI login, and fixture lifecycle evidence is not a real Turn.
+- [ ] Exercise the Web UI through the Owner's existing ChatGPT/Codex desktop app-server; the suite must not perform or modify ChatGPT/OpenAI login, and fixture lifecycle evidence is not a desktop-bridge smoke.
 - [ ] Owner signs the final artifact hashes, residual decisions, and release disposition.
 
 ## Reproduction

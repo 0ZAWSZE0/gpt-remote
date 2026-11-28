@@ -188,9 +188,9 @@
       "requirement": "Sign final installer and binaries with the release certificate and verify SmartScreen/distribution behavior."
     },
     {
-      "id": "real-codex-turn",
+      "id": "real-desktop-bridge",
       "status": "pending",
-      "requirement": "Use the Owner-configured external Codex CLI with its relay/API provider to complete one minimal app-server Turn; the suite must not perform ChatGPT/OpenAI login."
+      "requirement": "Exercise the Web UI through the Owner's existing ChatGPT/Codex desktop app-server; the suite must not perform or modify ChatGPT/OpenAI login."
     },
     {
       "id": "owner-release-signoff",

@@ -6,7 +6,7 @@
 
 GPT Remote currently has a Web Control Plane for operating Codex Threads, but no dependable way for the Owner to inspect or control the local runtime services that make the deployment work. The Owner must remember terminal commands, infer whether the Gateway and Host Agent are healthy, and recover failed processes manually. A page hosted inside the Gateway cannot solve recovery because it is unavailable when the Gateway itself is stopped or broken.
 
-The Codex app-server also depends on the Owner's Windows user profile and existing Codex provider configuration, which may use a relay or OpenAI-compatible API endpoint. Running a management daemon as LocalSystem would lose that context, while making the Flutter UI own service lifetime would stop or orphan services when the window closes.
+The Codex app-server belongs to the Owner's existing ChatGPT/Codex desktop environment and Windows user profile. GPT Remote bridges that app-server to the Web UI; the desktop application remains solely responsible for account, login, and provider configuration. Running a management daemon as LocalSystem would lose that context, while making the Flutter UI own service lifetime would stop or orphan services when the window closes.
 
 ## Solution
 
@@ -511,7 +511,7 @@ If the Supervisor is unavailable:
 ## Packaging and Installation
 
 - One per-user Inno Setup installer installs the Flutter Operations App, Rust Service Supervisor, compiled Host Agent, built Gateway artifacts, and a pinned Node runtime.
-- Codex CLI is not bundled; it remains installed and configured by the Owner, including when the Owner uses a relay or OpenAI-compatible API endpoint.
+- The ChatGPT/Codex desktop application and its app-server are not bundled, logged in, or reconfigured by GPT Remote; the program only bridges the existing desktop runtime to the Web UI.
 - The installer requires no administrator privileges.
 - It registers a current-user Task Scheduler entry to start the Supervisor hidden at login.
 - It creates any required Start Menu shortcut/AppUserModelID for Windows notifications.
@@ -606,7 +606,7 @@ The fast pre-commit profile remains a fast subset and must not run the full Wind
 - [ ] Visible Notification Center toast confirmation for the final installed identity; emission/cooldown tests are automated.
 - [ ] Manual DPI and screen-reader/keyboard accessibility review on real hardware.
 - [ ] Release certificate signing and SmartScreen/distribution verification.
-- [ ] One minimal app-server Turn using the Owner-configured external Codex CLI and relay/API provider; the suite must not perform ChatGPT/OpenAI login.
+- [ ] One live Web UI bridge smoke against the Owner's existing ChatGPT/Codex desktop app-server; the suite must not perform or modify ChatGPT/OpenAI login.
 - [ ] Owner release sign-off for final hashes and residual decisions.
 
 Agent-completed items are checked only where final code/tests and Windows smoke cover them. The unchecked items above and the manual UI item are tracked in `docs/features/gpt-remote-operations/acceptance/16-real-windows-release-acceptance.md`; Ticket 16 remains `ready-for-human`.
