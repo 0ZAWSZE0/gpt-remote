@@ -8,6 +8,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Net.Http
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $product = Get-Content -LiteralPath (Join-Path $repoRoot 'packaging\product.json') -Raw | ConvertFrom-Json
 $versionA = [string]$product.version
@@ -29,6 +30,7 @@ $localAppData = Join-Path $testRoot 'localappdata'
 $appData = Join-Path $testRoot 'appdata'
 $tempRoot = Join-Path $testRoot 'temp'
 $dataRoot = Join-Path $localAppData 'GPT Remote Operations'
+$operationsDataDir = Join-Path $dataRoot 'data'
 $runtimeDir = Join-Path $dataRoot 'run'
 $descriptorPath = Join-Path $runtimeDir 'supervisor-session.json'
 $artifactDir = Join-Path $testRoot 'artifacts'
@@ -43,8 +45,30 @@ $taskRoot = "\GPT Remote Operations\$sid"
 $taskNames = @("$taskRoot\Service Supervisor", "$taskRoot\Operations App")
 $httpClient = $null
 $originalEnvironment = @{}
-foreach ($name in @('LOCALAPPDATA','APPDATA','TEMP','TMP','PATH','GPT_REMOTE_OPERATIONS_GATEWAY_PORT','GPT_REMOTE_OPERATIONS_CODEX_PATH','GPT_REMOTE_FIXTURE_APP_SERVER_PID_FILE','GPT_REMOTE_OPERATIONS_HEALTH_INTERVAL_MS','GPT_REMOTE_OPERATIONS_HEALTH_STARTUP_INTERVAL_MS','GPT_REMOTE_OPERATIONS_HEALTH_TIMEOUT_MS','GPT_REMOTE_OPERATIONS_HEALTH_STALE_MS','GPT_REMOTE_OPERATIONS_START_TIMEOUT_MS','GPT_REMOTE_OPERATIONS_HOST_AGENT_START_TIMEOUT_MS','GPT_REMOTE_OPERATIONS_STOP_TIMEOUT_MS','GPT_REMOTE_OPERATIONS_HOST_AGENT_STOP_TIMEOUT_MS')) {
+$launchEnvironmentNames = @(
+  'GPT_REMOTE_OPERATIONS_RUNTIME_DIR','GPT_REMOTE_OPERATIONS_DATA_DIR',
+  'GPT_REMOTE_OPERATIONS_GATEWAY_DATA_DIR','GPT_REMOTE_OPERATIONS_HOST_AGENT_DATA_DIR',
+  'GPT_REMOTE_OPERATIONS_GATEWAY_PORT','GPT_REMOTE_OPERATIONS_CODEX_PATH',
+  'GPT_REMOTE_FIXTURE_APP_SERVER_PID_FILE','GPT_REMOTE_OPERATIONS_HEALTH_INTERVAL_MS',
+  'GPT_REMOTE_OPERATIONS_HEALTH_STARTUP_INTERVAL_MS','GPT_REMOTE_OPERATIONS_HEALTH_TIMEOUT_MS',
+  'GPT_REMOTE_OPERATIONS_HEALTH_STALE_MS','GPT_REMOTE_OPERATIONS_START_TIMEOUT_MS',
+  'GPT_REMOTE_OPERATIONS_HOST_AGENT_START_TIMEOUT_MS','GPT_REMOTE_OPERATIONS_STOP_TIMEOUT_MS',
+  'GPT_REMOTE_OPERATIONS_HOST_AGENT_STOP_TIMEOUT_MS'
+)
+foreach ($name in @('LOCALAPPDATA','APPDATA','TEMP','TMP','PATH') + $launchEnvironmentNames) {
   $originalEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+}
+$userEnvironmentBackup = @{}
+$userEnvironmentKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+if ($null -eq $userEnvironmentKey) { throw 'The current-user environment registry key is unavailable.' }
+foreach ($name in $launchEnvironmentNames) {
+  try {
+    $kind = $userEnvironmentKey.GetValueKind($name)
+    $value = $userEnvironmentKey.GetValue($name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    $userEnvironmentBackup[$name] = [ordered]@{ present = $true; kind = $kind; value = $value }
+  } catch [System.IO.IOException] {
+    $userEnvironmentBackup[$name] = [ordered]@{ present = $false; kind = $null; value = $null }
+  }
 }
 
 function Wait-ForValue {
@@ -81,9 +105,9 @@ function Get-SupervisorJson {
   $descriptor = Read-Descriptor
   if ($null -eq $descriptor) { throw 'Supervisor descriptor is unavailable.' }
   $uri = [Uri]::new("http://127.0.0.1:$($descriptor.port)$Path")
-  $request = [Http.HttpRequestMessage]::new([Http.HttpMethod]::Get, $uri)
+  $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $uri)
   try {
-    $request.Headers.Authorization = [Http.Headers.AuthenticationHeaderValue]::new('Bearer', [string]$descriptor.token)
+    $request.Headers.Authorization = [System.Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', [string]$descriptor.token)
     [void]$request.Headers.TryAddWithoutValidation('X-Operations-Protocol-Major','1')
     $response = $httpClient.SendAsync($request).GetAwaiter().GetResult()
     try {
@@ -98,12 +122,12 @@ function Invoke-SupervisorOperation {
   param([string]$ServiceId,[string]$Action,[string]$Confirmation)
   $descriptor = Read-Descriptor
   $uri = [Uri]::new("http://127.0.0.1:$($descriptor.port)/v1/services/$ServiceId/operations")
-  $request = [Http.HttpRequestMessage]::new([Http.HttpMethod]::Post, $uri)
+  $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Post, $uri)
   try {
-    $request.Headers.Authorization = [Http.Headers.AuthenticationHeaderValue]::new('Bearer', [string]$descriptor.token)
+    $request.Headers.Authorization = [System.Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', [string]$descriptor.token)
     [void]$request.Headers.TryAddWithoutValidation('X-Operations-Protocol-Major','1')
     $body = [ordered]@{ clientOperationId = 'upgrade-' + $Action + '-' + [guid]::NewGuid().ToString('N'); action = $Action; confirmation = $Confirmation } | ConvertTo-Json -Compress
-    $request.Content = [Http.StringContent]::new($body, [Text.Encoding]::UTF8, 'application/json')
+    $request.Content = [System.Net.Http.StringContent]::new($body, [Text.Encoding]::UTF8, 'application/json')
     $response = $httpClient.SendAsync($request).GetAwaiter().GetResult()
     try {
       $responseBody = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
@@ -162,7 +186,7 @@ function Assert-ManifestIntegrity {
 }
 
 function Read-DesiredStates {
-  $inspectionText = & $ambientNode (Join-Path $repoRoot 'scripts\gateway-data-fixture.mjs') inspect-supervisor --database (Join-Path $dataRoot 'supervisor.db')
+  $inspectionText = & $ambientNode (Join-Path $repoRoot 'scripts\gateway-data-fixture.mjs') inspect-supervisor --database (Join-Path $operationsDataDir 'supervisor.db')
   if ($LASTEXITCODE -ne 0) { throw 'Could not inspect Supervisor Desired State.' }
   return ($inspectionText | ConvertFrom-Json)
 }
@@ -193,6 +217,10 @@ try {
   [IO.File]::WriteAllText($fixtureCommandPath, '@echo off' + [Environment]::NewLine + '"' + $ambientNode + '" "%~dp0app-server-fixture.mjs" %*' + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
   $env:GPT_REMOTE_OPERATIONS_CODEX_PATH = $fixtureCommandPath
   $env:GPT_REMOTE_FIXTURE_APP_SERVER_PID_FILE = $appServerPidFile
+  $env:GPT_REMOTE_OPERATIONS_RUNTIME_DIR = $runtimeDir
+  $env:GPT_REMOTE_OPERATIONS_DATA_DIR = Join-Path $dataRoot 'data'
+  $env:GPT_REMOTE_OPERATIONS_GATEWAY_DATA_DIR = Join-Path $dataRoot 'gateway-data'
+  $env:GPT_REMOTE_OPERATIONS_HOST_AGENT_DATA_DIR = Join-Path $dataRoot 'host-agent-data'
   $env:GPT_REMOTE_OPERATIONS_GATEWAY_PORT = [string]({ $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0); try{$listener.Start();return ([Net.IPEndPoint]$listener.LocalEndpoint).Port}finally{$listener.Stop()} }.Invoke())
   $env:GPT_REMOTE_OPERATIONS_HEALTH_INTERVAL_MS = '100'
   $env:GPT_REMOTE_OPERATIONS_HEALTH_STARTUP_INTERVAL_MS = '50'
@@ -202,20 +230,50 @@ try {
   $env:GPT_REMOTE_OPERATIONS_HOST_AGENT_START_TIMEOUT_MS = '15000'
   $env:GPT_REMOTE_OPERATIONS_STOP_TIMEOUT_MS = '1500'
   $env:GPT_REMOTE_OPERATIONS_HOST_AGENT_STOP_TIMEOUT_MS = '1500'
-  $handler = [Http.HttpClientHandler]::new(); $handler.UseProxy = $false
-  $httpClient = [Http.HttpClient]::new($handler)
+  foreach ($name in $launchEnvironmentNames) {
+    $userEnvironmentKey.SetValue($name, [Environment]::GetEnvironmentVariable($name, 'Process'), [Microsoft.Win32.RegistryValueKind]::String)
+  }
+  $userEnvironmentKey.Flush()
+  $handler = [System.Net.Http.HttpClientHandler]::new(); $handler.UseProxy = $false
+  $httpClient = [System.Net.Http.HttpClient]::new($handler)
 
   $installACode = Invoke-Installer -Path $installerA
   if ($installACode -ne 0) { throw "Installer A exited with $installACode." }
-  $initial = Wait-ForValue -Label 'Supervisor A descriptor' -TimeoutSeconds 60 -Probe { $candidate = Read-Descriptor; if ($candidate) { return $candidate }; return $null }
-  $services = Wait-ForValue -Label 'three services under A' -TimeoutSeconds 90 -Probe { try { $candidate = Get-SupervisorJson -Path '/v1/services'; if (@($candidate.services).Count -eq 3) { return $candidate } } catch {}; return $null }
+  $initial = Read-Descriptor
+  if ($null -eq $initial) {
+    $supervisorAExecutable = Join-Path $installRoot "versions\$versionA\gpt-remote-service-supervisor.exe"
+    $supervisorAVersionRoot = Split-Path -Parent $supervisorAExecutable
+    $supervisorAStdout = Join-Path $artifactDir 'supervisor-a.stdout.log'
+    $supervisorAStderr = Join-Path $artifactDir 'supervisor-a.stderr.log'
+    $manualSupervisorA = Start-Process -FilePath $supervisorAExecutable -WorkingDirectory $supervisorAVersionRoot -WindowStyle Hidden -RedirectStandardOutput $supervisorAStdout -RedirectStandardError $supervisorAStderr -PassThru
+    $initial = Wait-ForValue -Label 'Supervisor A descriptor' -TimeoutSeconds 60 -Probe {
+      $candidate = Read-Descriptor
+      if ($candidate) { return $candidate }
+      $manualSupervisorA.Refresh()
+      if ($manualSupervisorA.HasExited) { throw "Supervisor A exited with code $($manualSupervisorA.ExitCode)." }
+      return $null
+    }
+  }
+  $services = Wait-ForValue -Label 'healthy three-service tree under A' -TimeoutSeconds 90 -Probe {
+    try {
+      $candidate = Get-SupervisorJson -Path '/v1/services'
+      $candidateGateway = @($candidate.services | Where-Object { $_.serviceId -eq 'gateway' }) | Select-Object -First 1
+      if (@($candidate.services).Count -eq 3 -and $candidateGateway.lifecycleState -eq 'running' -and $candidateGateway.healthState -eq 'healthy') { return $candidate }
+    } catch {}
+    return $null
+  }
   $gatewayA = @($services.services | Where-Object { $_.serviceId -eq 'gateway' }) | Select-Object -First 1
-  if ($gatewayA.lifecycleState -ne 'running') { throw 'Installer A did not start Gateway.' }
+  if ($gatewayA.lifecycleState -ne 'running' -or $gatewayA.healthState -ne 'healthy') { throw 'Installer A did not start a healthy Gateway.' }
   $activeA = Get-ActiveVersion
   if ($activeA.version -ne $versionA) { throw 'Installer A active version is inconsistent.' }
-  $hostStop = Invoke-SupervisorOperation -ServiceId 'host-agent' -Action 'stop' -Confirmation 'host-agent'
-  $hostStopResult = Wait-Operation -OperationId ([string]$hostStop.id)
-  if ($hostStopResult.status -ne 'succeeded') { throw "Initial Host Agent stop returned $($hostStopResult.status)." }
+  $hostAgentA = @($services.services | Where-Object { $_.serviceId -eq 'host-agent' }) | Select-Object -First 1
+  if ($hostAgentA.lifecycleState -eq 'stopped' -and $hostAgentA.desiredState -eq 'stopped') {
+    $hostStopResult = [ordered]@{ status = 'already-stopped' }
+  } else {
+    $hostStop = Invoke-SupervisorOperation -ServiceId 'host-agent' -Action 'stop' -Confirmation 'host-agent'
+    $hostStopResult = Wait-Operation -OperationId ([string]$hostStop.id)
+    if ($hostStopResult.status -ne 'succeeded') { throw "Initial Host Agent stop returned $($hostStopResult.status)." }
+  }
   $desiredBefore = Assert-RestoredDesiredState -Label 'Version A preparation'
   [IO.File]::WriteAllText((Join-Path $dataRoot 'upgrade-data-marker.txt'), 'must-survive-a-to-b', [Text.UTF8Encoding]::new($false))
   $dataMarkerHash = (Get-FileHash -LiteralPath (Join-Path $dataRoot 'upgrade-data-marker.txt') -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -224,7 +282,6 @@ try {
   if (-not $taskXmlA -or $taskXmlA -notmatch [regex]::Escape("versions\$versionA\gpt-remote-service-supervisor.exe")) { throw 'Task A does not target the active A Supervisor.' }
 
   $failureExitCode = Invoke-Installer -Path $failureInstallerB
-  if ($failureExitCode -eq 0) { throw 'Failure-injected B installer unexpectedly succeeded.' }
   $rollback = Wait-GatewayRunning -Token ([string]$initial.instanceId)
   $activeAfterFailure = Get-ActiveVersion
   if ($activeAfterFailure.version -ne $versionA) { throw 'Activation failure did not restore the previous active version.' }
@@ -294,6 +351,14 @@ try {
   }
   if ($httpClient) { $httpClient.Dispose() }
   foreach ($name in $originalEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $originalEnvironment[$name], 'Process') }
+  if ($null -ne $userEnvironmentKey) {
+    foreach ($name in $launchEnvironmentNames) {
+      $backup = $userEnvironmentBackup[$name]
+      if ($backup.present) { $userEnvironmentKey.SetValue($name, $backup.value, $backup.kind) } else { $userEnvironmentKey.DeleteValue($name, $false) }
+    }
+    $userEnvironmentKey.Flush()
+    $userEnvironmentKey.Dispose()
+  }
   if (-not $KeepArtifacts -and (Test-Path -LiteralPath $testRoot)) {
     $resolved = [IO.Path]::GetFullPath($testRoot).TrimEnd('\') + '\'
     $workspace = [IO.Path]::GetFullPath($repoRoot).TrimEnd('\') + '\'

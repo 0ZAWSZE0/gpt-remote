@@ -716,6 +716,18 @@ async fn bounded_recovery_stops_after_three_attempts_without_duplicate_instances
     )
     .await;
     assert_eq!(gateway["desiredState"], "running");
+
+    let stopped = stop_gateway(&client, port, &token).await;
+    assert_eq!(stopped["status"], "succeeded", "{stopped}");
+    let observation = wait_for_gateway(
+        &client,
+        port,
+        &token,
+        |gateway| gateway["lifecycleState"] == "stopped" && gateway["desiredState"] == "stopped",
+        Duration::from_secs(5),
+    )
+    .await;
+    assert_eq!(observation["instanceKind"], Value::Null);
     supervisor.stop();
 }
 

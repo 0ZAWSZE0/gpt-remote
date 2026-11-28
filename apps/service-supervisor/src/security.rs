@@ -10,14 +10,15 @@ pub fn secure_file(path: &Path) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn secure_path(path: &Path, _directory: bool) -> Result<()> {
+fn secure_path(path: &Path, directory: bool) -> Result<()> {
     use windows_permissions::constants::{SeObjectType, SecurityInformation};
     use windows_permissions::utilities::current_process_sid;
     use windows_permissions::wrappers::SetNamedSecurityInfo;
     use windows_permissions::{LocalBox, SecurityDescriptor};
 
     let owner_sid = current_process_sid().context("read current Owner SID")?;
-    let sddl = format!("D:P(A;;FA;;;{owner_sid})(A;;FA;;;SY)");
+    let inheritance = if directory { "OICI" } else { "" };
+    let sddl = format!("D:P(A;{inheritance};FA;;;{owner_sid})(A;{inheritance};FA;;;SY)");
     let descriptor: LocalBox<SecurityDescriptor> =
         sddl.parse().context("build current-Owner-only DACL")?;
     let dacl = descriptor

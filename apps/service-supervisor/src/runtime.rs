@@ -425,6 +425,7 @@ impl RootServiceRuntime {
         if action == OperationAction::Stop
             && observation.instance_kind.is_none()
             && observation.lifecycle_state == LifecycleState::Stopped
+            && observation.desired_state == DesiredState::Stopped
         {
             return Err(OperationRejection {
                 code: "invalid_operation",
