@@ -7,6 +7,7 @@ import { buildGateway, type BuiltGateway } from "./app.js";
 import { SESSION_COOKIE, ensureBootstrapToken } from "./auth.js";
 import type { GatewayConfig } from "./config.js";
 import { openDatabase, type DatabaseContext } from "./db/index.js";
+import { hosts } from "./db/schema.js";
 
 interface TestContext {
   directory: string;
@@ -130,6 +131,133 @@ describe("Gateway management boundary", () => {
       const response = await context.gateway.app.inject({ method: "GET", url });
       expect(response.statusCode).toBe(404);
     }
+  });
+});
+
+describe("Gateway local image relay", () => {
+  it("requires an Owner session and serves supported images for known Hosts", async () => {
+    const token = await createOwnerSession();
+    context.database.db
+      .insert(hosts)
+      .values({
+        id: "host-image",
+        name: "Image Host",
+        status: "online",
+        capabilitiesJson: "[]",
+      })
+      .run();
+    const imagePath = path.join(context.directory, "shot.png");
+    const imageBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64"
+    );
+    writeFileSync(imagePath, imageBytes);
+    const url = `/api/hosts/host-image/image?path=${encodeURIComponent(imagePath)}`;
+
+    const signedOut = await context.gateway.app.inject({ method: "GET", url });
+    expect(signedOut.statusCode).toBe(401);
+
+    const response = await context.gateway.app.inject({
+      method: "GET",
+      url,
+      headers: sessionHeader(token),
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["content-type"]).toContain("image/png");
+    expect(response.headers["x-content-type-options"]).toBe("nosniff");
+    expect(response.rawPayload.equals(imageBytes)).toBe(true);
+
+    const unknownHost = await context.gateway.app.inject({
+      method: "GET",
+      url: `/api/hosts/unknown/image?path=${encodeURIComponent(imagePath)}`,
+      headers: sessionHeader(token),
+    });
+    expect(unknownHost.statusCode).toBe(404);
+
+    const unsupported = path.join(context.directory, "notes.txt");
+    writeFileSync(unsupported, "not an image");
+    const unsupportedResponse = await context.gateway.app.inject({
+      method: "GET",
+      url: `/api/hosts/host-image/image?path=${encodeURIComponent(unsupported)}`,
+      headers: sessionHeader(token),
+    });
+    expect(unsupportedResponse.statusCode).toBe(404);
+  });
+
+  it("uploads image and file attachments for authenticated Owners", async () => {
+    const token = await createOwnerSession();
+    context.database.db
+      .insert(hosts)
+      .values({
+        id: "host-upload",
+        name: "Upload Host",
+        status: "online",
+        capabilitiesJson: "[]",
+      })
+      .run();
+
+    const imageBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+    const unauth = await context.gateway.app.inject({
+      method: "POST",
+      url: "/api/hosts/host-upload/attachments",
+      payload: {
+        name: "clip.png",
+        mimeType: "image/png",
+        dataBase64: imageBase64,
+      },
+    });
+    expect(unauth.statusCode).toBe(401);
+
+    const imageUpload = await context.gateway.app.inject({
+      method: "POST",
+      url: "/api/hosts/host-upload/attachments",
+      headers: sessionHeader(token),
+      payload: {
+        name: "clip.png",
+        mimeType: "image/png",
+        dataBase64: imageBase64,
+      },
+    });
+    expect(imageUpload.statusCode).toBe(200);
+    const uploadedImage = imageUpload.json().attachment as {
+      id: string;
+      name: string;
+      kind: string;
+      localPath: string;
+      previewUrl: string | null;
+    };
+    expect(uploadedImage.kind).toBe("image");
+    expect(uploadedImage.name).toBe("clip.png");
+    expect(uploadedImage.previewUrl).toContain(
+      "/api/hosts/host-upload/image?path="
+    );
+
+    const preview = await context.gateway.app.inject({
+      method: "GET",
+      url: uploadedImage.previewUrl!,
+      headers: sessionHeader(token),
+    });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.headers["content-type"]).toContain("image/png");
+
+    const fileUpload = await context.gateway.app.inject({
+      method: "POST",
+      url: "/api/hosts/host-upload/attachments",
+      headers: sessionHeader(token),
+      payload: {
+        name: "notes.txt",
+        mimeType: "text/plain",
+        dataBase64: Buffer.from("hello world", "utf8").toString("base64"),
+      },
+    });
+    expect(fileUpload.statusCode).toBe(200);
+    expect(fileUpload.json().attachment).toMatchObject({
+      name: "notes.txt",
+      kind: "file",
+      previewUrl: null,
+    });
   });
 });
 

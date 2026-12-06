@@ -1,5 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:forui/forui.dart';
 import 'package:gpt_remote_operations/features/services/operations_overview.dart';
+import 'package:gpt_remote_operations/theme/app_theme.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:operations_protocol/operations_protocol.dart';
 
@@ -7,7 +9,7 @@ import '../support/service_fixtures.dart';
 
 void main() {
   testWidgets(
-    'Stop and Restart confirmations identify Gateway and Host Agent connectivity impact',
+    'Stop and Restart confirmations identify Gateway and 本机助手 connectivity impact',
     (tester) async {
       final requests = <({OperationAction action, String? confirmation})>[];
       await _pumpGateway(
@@ -20,24 +22,18 @@ void main() {
 
       await tester.tap(find.byKey(const Key('operation-stop-gateway')));
       await tester.pumpAndSettle();
-      expect(find.text('停止 Gateway？'), findsOneWidget);
-      final dialog = find.byType(AlertDialog);
+      expect(find.text('停止 网关？'), findsOneWidget);
+      final dialog = find.byType(FDialog);
       expect(
-        find.descendant(
-          of: dialog,
-          matching: find.textContaining('Host Agent'),
-        ),
+        find.descendant(of: dialog, matching: find.textContaining('本机助手')),
         findsOneWidget,
       );
       expect(
-        find.descendant(
-          of: dialog,
-          matching: find.textContaining('Gateway Connectivity'),
-        ),
+        find.descendant(of: dialog, matching: find.textContaining('网关连接')),
         findsOneWidget,
       );
       expect(
-        find.descendant(of: dialog, matching: find.textContaining('Turn')),
+        find.descendant(of: dialog, matching: find.textContaining('任务')),
         findsOneWidget,
       );
       await tester.tap(find.byKey(const Key('confirm-operation')));
@@ -45,7 +41,7 @@ void main() {
 
       await tester.tap(find.byKey(const Key('operation-restart-gateway')));
       await tester.pumpAndSettle();
-      expect(find.text('重新启动 Gateway？'), findsOneWidget);
+      expect(find.text('重新启动 网关？'), findsOneWidget);
       await tester.tap(find.byKey(const Key('confirm-operation')));
       await tester.pumpAndSettle();
 
@@ -72,13 +68,10 @@ void main() {
 
       await tester.tap(find.byKey(const Key('operation-force-stop-gateway')));
       await tester.pumpAndSettle();
-      expect(find.text('强制停止 Gateway？'), findsOneWidget);
-      final dialog = find.byType(AlertDialog);
+      expect(find.text('强制停止 网关？'), findsOneWidget);
+      final dialog = find.byType(FDialog);
       expect(
-        find.descendant(
-          of: dialog,
-          matching: find.textContaining('Host Agent'),
-        ),
+        find.descendant(of: dialog, matching: find.textContaining('本机助手')),
         findsOneWidget,
       );
       expect(
@@ -86,14 +79,14 @@ void main() {
         findsOneWidget,
       );
       final confirm = find.byKey(const Key('confirm-force-stop'));
-      expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+      expect(tester.widget<FButton>(confirm).onPress, isNull);
 
       await tester.enterText(
         find.byKey(const Key('force-stop-confirmation')),
         'force-stop:gateway',
       );
       await tester.pump();
-      expect(tester.widget<FilledButton>(confirm).onPressed, isNotNull);
+      expect(tester.widget<FButton>(confirm).onPress, isNotNull);
       await tester.tap(confirm);
       await tester.pumpAndSettle();
 
@@ -129,7 +122,11 @@ Future<void> _pumpGateway(
   );
   await tester.pumpWidget(
     MaterialApp(
-      theme: ThemeData(useMaterial3: true),
+      theme: AppTheme.build(Brightness.light),
+      builder: (context, child) => FTheme(
+        data: AppTheme.buildForui(Brightness.light),
+        child: child ?? const SizedBox.shrink(),
+      ),
       home: Scaffold(
         body: ServiceOverview(
           snapshot: testSnapshot(<ServiceObservation>[gateway]),

@@ -2,9 +2,20 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:forui/forui.dart';
 import 'package:gpt_remote_operations/features/services/service_log_panel.dart';
+import 'package:gpt_remote_operations/theme/app_theme.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:operations_protocol/operations_protocol.dart';
+
+Widget _wrapForTest(Widget child) => MaterialApp(
+  theme: AppTheme.build(Brightness.light),
+  builder: (context, inner) => FTheme(
+    data: AppTheme.buildForui(Theme.of(context).brightness),
+    child: inner ?? const SizedBox.shrink(),
+  ),
+  home: Scaffold(body: SingleChildScrollView(child: child)),
+);
 
 void main() {
   testWidgets(
@@ -32,43 +43,40 @@ void main() {
         ),
       );
       await tester.pumpWidget(
-        MaterialApp(
-          theme: ThemeData(useMaterial3: true),
-          home: Scaffold(
-            body: ServiceLogPanel(
-              serviceId: ServiceId.gateway,
-              events: controller.stream,
-              loadLogs:
-                  ({
-                    required serviceId,
-                    required after,
-                    required limit,
-                    required maxBytes,
-                  }) async {
-                    loadedCursors.add(after);
-                    return LogPage(
-                      items: <LogExcerpt>[
-                        _excerpt(
-                          sequence: 1,
-                          text: 'initial redacted line',
-                          truncated: true,
-                          gap: true,
-                        ),
-                      ],
-                      highWaterSequence: 1,
-                      oldestRetainedSequence: 1,
-                      prunedThroughSequence: 2,
-                      gap: true,
-                      hasMore: false,
-                      retentionDays: 7,
-                      retentionBytes: 2 * 1024 * 1024,
-                    );
-                  },
-              exportLogs: (serviceId, excerpts) async {
-                exported.addAll(excerpts);
-                expect(serviceId, ServiceId.gateway);
-              },
-            ),
+        _wrapForTest(
+          ServiceLogPanel(
+            serviceId: ServiceId.gateway,
+            events: controller.stream,
+            loadLogs:
+                ({
+                  required serviceId,
+                  required after,
+                  required limit,
+                  required maxBytes,
+                }) async {
+                  loadedCursors.add(after);
+                  return LogPage(
+                    items: <LogExcerpt>[
+                      _excerpt(
+                        sequence: 1,
+                        text: 'initial redacted line',
+                        truncated: true,
+                        gap: true,
+                      ),
+                    ],
+                    highWaterSequence: 1,
+                    oldestRetainedSequence: 1,
+                    prunedThroughSequence: 2,
+                    gap: true,
+                    hasMore: false,
+                    retentionDays: 7,
+                    retentionBytes: 2 * 1024 * 1024,
+                  );
+                },
+            exportLogs: (serviceId, excerpts) async {
+              exported.addAll(excerpts);
+              expect(serviceId, ServiceId.gateway);
+            },
           ),
         ),
       );
@@ -114,19 +122,16 @@ void main() {
     final loaded = Completer<LogPage>();
 
     await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData(useMaterial3: true),
-        home: Scaffold(
-          body: ServiceLogPanel(
-            serviceId: ServiceId.gateway,
-            events: controller.stream,
-            loadLogs: ({
-              required serviceId,
-              required after,
-              required limit,
-              required maxBytes,
-            }) => loaded.future,
-          ),
+      _wrapForTest(
+        ServiceLogPanel(
+          serviceId: ServiceId.gateway,
+          events: controller.stream,
+          loadLogs: ({
+            required serviceId,
+            required after,
+            required limit,
+            required maxBytes,
+          }) => loaded.future,
         ),
       ),
     );
@@ -167,6 +172,56 @@ void main() {
     expect(find.text('historical line'), findsOneWidget);
     expect(find.text('live retry line'), findsOneWidget);
     expect(find.byKey(const Key('service-log-gap')), findsOneWidget);
+  });
+
+  testWidgets('export button opens Forui path dialog when exportLogs is null', (
+    tester,
+  ) async {
+    final controller = StreamController<LogExcerpt>.broadcast();
+    addTearDown(controller.close);
+
+    await tester.pumpWidget(
+      _wrapForTest(
+        ServiceLogPanel(
+          serviceId: ServiceId.gateway,
+          embedded: true,
+          events: controller.stream,
+          loadLogs:
+              ({
+                required serviceId,
+                required after,
+                required limit,
+                required maxBytes,
+              }) async => LogPage(
+                items: <LogExcerpt>[
+                  _excerpt(
+                    sequence: 1,
+                    text: 'line 1',
+                    truncated: false,
+                    gap: false,
+                  ),
+                ],
+                highWaterSequence: 1,
+                oldestRetainedSequence: 1,
+                prunedThroughSequence: 0,
+                gap: false,
+                hasMore: false,
+                retentionDays: 7,
+                retentionBytes: 2 * 1024 * 1024,
+              ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('logs-export')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('log-export-path')), findsOneWidget);
+    expect(find.byKey(const Key('log-export-confirm')), findsOneWidget);
+
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('log-export-path')), findsNothing);
   });
 }
 

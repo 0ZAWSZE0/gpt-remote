@@ -11,10 +11,13 @@ dependencies:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
+  flutter_svg: ^2.5.1
+  forui: 0.28.0
+  forui_lucide: ^0.28.0
   material_ui: ^1.1.0
+  qr_flutter: ^4.1.0
   operations_protocol:
     path: ../../packages/operations-protocol/dart
-
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -22,6 +25,8 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/icons/chatgpt.svg
   fonts:
     - family: NotoSansSC
       fonts:

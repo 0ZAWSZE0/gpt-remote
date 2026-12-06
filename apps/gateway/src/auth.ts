@@ -1,11 +1,14 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
-import { hash, verify } from "@node-rs/argon2";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Db } from "./db/index.js";
 import { ownerExists } from "./db/index.js";
 import { owner, sessions } from "./db/schema.js";
 import type { GatewayConfig } from "./config.js";
+import {
+  decryptOwnerPassword,
+  encryptOwnerPassword,
+} from "./password-vault.js";
 
 export const SESSION_COOKIE = "gpt_remote_session";
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -18,7 +21,10 @@ export function randomToken(bytes = 32): string {
   return crypto.randomBytes(bytes).toString("base64url");
 }
 
-export function ensureBootstrapToken(config: GatewayConfig, db: Db): string | null {
+export function ensureBootstrapToken(
+  config: GatewayConfig,
+  db: Db
+): string | null {
   if (ownerExists(db)) {
     fs.rmSync(config.bootstrapTokenPath, { force: true });
     return null;
@@ -33,11 +39,17 @@ export function ensureBootstrapToken(config: GatewayConfig, db: Db): string | nu
 
   const token = randomToken(32);
   fs.mkdirSync(config.dataDir, { recursive: true });
-  fs.writeFileSync(config.bootstrapTokenPath, token, { encoding: "utf8", mode: 0o600 });
+  fs.writeFileSync(config.bootstrapTokenPath, token, {
+    encoding: "utf8",
+    mode: 0o600,
+  });
   return token;
 }
 
-export function bootstrapTokenMatches(config: GatewayConfig, candidate: string): boolean {
+export function bootstrapTokenMatches(
+  config: GatewayConfig,
+  candidate: string
+): boolean {
   try {
     const expected = fs.readFileSync(config.bootstrapTokenPath, "utf8").trim();
     const a = Buffer.from(sha256Hex(expected), "hex");
@@ -48,28 +60,45 @@ export function bootstrapTokenMatches(config: GatewayConfig, candidate: string):
   }
 }
 
-export async function setOwnerPassword(db: Db, password: string): Promise<void> {
-  // @node-rs/argon2 defaults to Argon2id v1.3 with production-safe parameters.
-  const passwordHash = await hash(password, {
-    memoryCost: 19456,
-    timeCost: 2,
-    parallelism: 1,
-    outputLen: 32,
-  });
+export async function setOwnerPassword(
+  db: Db,
+  config: GatewayConfig,
+  password: string
+): Promise<string> {
+  const passwordValue = encryptOwnerPassword(config, password);
   const now = Date.now();
   db.insert(owner)
-    .values({ id: 1, passwordHash, createdAt: now, updatedAt: now })
+    .values({ id: 1, passwordValue, createdAt: now, updatedAt: now })
     .onConflictDoUpdate({
       target: owner.id,
-      set: { passwordHash, updatedAt: now },
+      set: { passwordValue, updatedAt: now },
     })
     .run();
+  return password;
 }
 
-export async function verifyOwnerPassword(db: Db, password: string): Promise<boolean> {
+export function readOwnerPassword(
+  db: Db,
+  config: GatewayConfig
+): string | null {
   const row = db.select().from(owner).where(eq(owner.id, 1)).get();
-  if (!row) return false;
-  return verify(row.passwordHash, password);
+  if (!row?.passwordValue) return null;
+  return decryptOwnerPassword(config, row.passwordValue);
+}
+
+export async function verifyOwnerPassword(
+  db: Db,
+  config: GatewayConfig,
+  password: string
+): Promise<boolean> {
+  const expected = readOwnerPassword(db, config);
+  if (expected === null) return false;
+  const expectedBytes = Buffer.from(expected, "utf8");
+  const candidateBytes = Buffer.from(password, "utf8");
+  return (
+    expectedBytes.length === candidateBytes.length &&
+    crypto.timingSafeEqual(expectedBytes, candidateBytes)
+  );
 }
 
 export interface SessionIdentity {
@@ -77,7 +106,10 @@ export interface SessionIdentity {
   expiresAt: number;
 }
 
-export function createSession(db: Db, config: GatewayConfig): { token: string; identity: SessionIdentity } {
+export function createSession(
+  db: Db,
+  config: GatewayConfig
+): { token: string; identity: SessionIdentity } {
   const id = crypto.randomUUID();
   const token = randomToken(32);
   const now = Date.now();
@@ -98,7 +130,7 @@ export function createSession(db: Db, config: GatewayConfig): { token: string; i
 export function authenticateSession(
   db: Db,
   config: GatewayConfig,
-  token: string | undefined,
+  token: string | undefined
 ): SessionIdentity | null {
   if (!token) return null;
   const tokenHash = sha256Hex(token);
@@ -128,14 +160,19 @@ export function isSessionActive(db: Db, sessionId: string): boolean {
 }
 
 export function revokeSession(db: Db, sessionId: string): void {
-  db.update(sessions).set({ revokedAt: Date.now() }).where(eq(sessions.id, sessionId)).run();
+  db.update(sessions)
+    .set({ revokedAt: Date.now() })
+    .where(eq(sessions.id, sessionId))
+    .run();
 }
 
 export function revokeAllSessions(db: Db): void {
-  db.update(sessions).set({ revokedAt: Date.now() }).where(isNull(sessions.revokedAt)).run();
+  db.update(sessions)
+    .set({ revokedAt: Date.now() })
+    .where(isNull(sessions.revokedAt))
+    .run();
 }
 
 export function clearBootstrapToken(config: GatewayConfig): void {
   fs.rmSync(config.bootstrapTokenPath, { force: true });
 }
-

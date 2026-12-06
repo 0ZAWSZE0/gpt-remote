@@ -38,6 +38,7 @@
     "operations:analyze": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/flutter.ps1 -Tool flutter analyze --no-pub",
     "operations:app:test": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/flutter.ps1 -Tool flutter test --no-pub",
     "operations:build": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/flutter.ps1 -Tool flutter build windows --release --no-pub",
+    "rebuild:start": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/rebuild-and-restart.ps1",
     "supervisor:test": "cargo test --manifest-path apps/service-supervisor/Cargo.toml"
   },
   "devDependencies": {

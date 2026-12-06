@@ -1,5 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:forui/forui.dart';
 import 'package:gpt_remote_operations/features/services/operations_overview.dart';
+import 'package:gpt_remote_operations/theme/app_theme.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:operations_protocol/operations_protocol.dart';
 
@@ -7,7 +9,7 @@ import '../support/service_fixtures.dart';
 
 void main() {
   testWidgets(
-    'Host Agent exposes root controls and warns that restart interrupts Turns',
+    '本机助手 exposes root controls and warns that restart interrupts Turns',
     (tester) async {
       final requests =
           <
@@ -33,10 +35,7 @@ void main() {
         },
       );
 
-      expect(
-        find.byKey(const Key('operation-start-host-agent')),
-        findsOneWidget,
-      );
+      expect(find.byKey(const Key('operation-start-host-agent')), findsNothing);
       expect(
         find.byKey(const Key('operation-stop-host-agent')),
         findsOneWidget,
@@ -54,9 +53,9 @@ void main() {
       await tester.ensureVisible(restart);
       await tester.tap(restart);
       await tester.pumpAndSettle();
-      expect(find.text('重新启动 Host Agent？'), findsOneWidget);
-      expect(find.textContaining('Codex app-server'), findsWidgets);
-      expect(find.textContaining('Turn'), findsWidgets);
+      expect(find.text('重新启动 本机助手？'), findsOneWidget);
+      expect(find.textContaining('Codex 引擎'), findsWidgets);
+      expect(find.textContaining('任务'), findsWidgets);
       await tester.tap(find.byKey(const Key('confirm-operation')));
       await tester.pumpAndSettle();
 
@@ -67,7 +66,7 @@ void main() {
   );
 
   testWidgets(
-    'Codex app-server exposes restart only and explains unsupported direct actions',
+    'Codex 引擎 exposes restart only and explains unsupported direct actions',
     (tester) async {
       final requests = <({OperationAction action, String? confirmation})>[];
       await _pumpServices(
@@ -116,8 +115,8 @@ void main() {
       await tester.ensureVisible(restart);
       await tester.tap(restart);
       await tester.pumpAndSettle();
-      expect(find.text('重新启动 Codex app-server？'), findsOneWidget);
-      expect(find.textContaining('正在进行的 Codex Turn'), findsOneWidget);
+      expect(find.text('重新启动 Codex 引擎？'), findsOneWidget);
+      expect(find.textContaining('正在进行的 Codex 任务'), findsOneWidget);
       await tester.tap(find.byKey(const Key('confirm-operation')));
       await tester.pumpAndSettle();
 
@@ -127,7 +126,7 @@ void main() {
   );
 
   testWidgets(
-    'timed-out app-server restart is disabled with Host Agent remediation',
+    'timed-out app-server restart is disabled with 本机助手 remediation',
     (tester) async {
       await _pumpServices(
         tester,
@@ -143,11 +142,11 @@ void main() {
         onOperation: (serviceId, action, {confirmation}) async {},
       );
 
-      final restart = tester.widget<OutlinedButton>(
+      final restart = tester.widget<FButton>(
         find.byKey(const Key('operation-restart-codex-app-server')),
       );
-      expect(restart.onPressed, isNull);
-      expect(find.textContaining('请重新启动或强制停止 Host Agent'), findsOneWidget);
+      expect(restart.onPress, isNull);
+      expect(find.textContaining('请重新启动或强制停止本机助手'), findsOneWidget);
     },
   );
 }
@@ -185,7 +184,11 @@ Future<void> _pumpServices(
   addTearDown(tester.view.resetDevicePixelRatio);
   await tester.pumpWidget(
     MaterialApp(
-      theme: ThemeData(useMaterial3: true),
+      theme: AppTheme.build(Brightness.light),
+      builder: (context, child) => FTheme(
+        data: AppTheme.buildForui(Brightness.light),
+        child: child ?? const SizedBox.shrink(),
+      ),
       home: Scaffold(
         body: SingleChildScrollView(
           child: ServiceOverview(

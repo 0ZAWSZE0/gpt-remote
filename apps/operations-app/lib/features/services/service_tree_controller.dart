@@ -49,9 +49,19 @@ final class ServiceTreeController extends ChangeNotifier {
   NetworkReadinessState? _networkReadiness;
   bool _checkingNetwork = false;
   String? _networkError;
+  GatewayPasswordStatus? _gatewayPassword;
+  bool _savingPassword = false;
+  String? _passwordError;
+  String? _passwordSuccess;
   _PendingSubmission? _pendingSubmission;
 
   ServiceTreeSnapshot? get snapshot => _snapshot;
+  int get activeTurnCount =>
+      _snapshot?.services.fold<int>(
+        0,
+        (sum, service) => sum + service.activeTurnCount,
+      ) ??
+      0;
   ServiceTreePhase get phase => _phase;
   String? get error => _error;
   bool get submitting => _submitting;
@@ -82,6 +92,10 @@ final class ServiceTreeController extends ChangeNotifier {
   NetworkReadinessState? get networkReadiness => _networkReadiness;
   bool get checkingNetwork => _checkingNetwork;
   String? get networkError => _networkError;
+  GatewayPasswordStatus? get gatewayPassword => _gatewayPassword;
+  bool get savingPassword => _savingPassword;
+  String? get passwordError => _passwordError;
+  String? get passwordSuccess => _passwordSuccess;
   Stream<LogExcerpt> get logEvents => _logs.stream;
 
   Future<LogPage> logs({
@@ -99,6 +113,7 @@ final class ServiceTreeController extends ChangeNotifier {
   void start() {
     _listen();
     unawaited(_refreshConfigurationWorkspace());
+    unawaited(_refreshGatewayPassword());
   }
 
   void retry() {
@@ -109,7 +124,11 @@ final class ServiceTreeController extends ChangeNotifier {
         : ServiceTreePhase.ready;
     _notify();
     _listen();
+    unawaited(_refreshConfigurationWorkspace());
+    unawaited(_refreshGatewayPassword());
   }
+
+  Future<void> retryGatewayPassword() => _refreshGatewayPassword();
 
   void _listen() {
     _subscription = _client
@@ -245,16 +264,33 @@ final class ServiceTreeController extends ChangeNotifier {
         !_isTerminal(operation.status)) {
       return;
     }
-    if (_isTerminal(operation.status)) {
-      _activeOperations.remove(operation.id);
-      _lastOperation = operation;
-      final serviceId = operation.serviceId;
+    final normalized =
+        knownOperation != null &&
+            !_isTerminal(operation.status) &&
+            operation.progress < knownOperation.progress
+        ? ServiceOperation(
+            id: operation.id,
+            clientOperationId: operation.clientOperationId,
+            serviceId: operation.serviceId,
+            action: operation.action,
+            status: operation.status,
+            progress: knownOperation.progress,
+            message: operation.message,
+            createdAt: operation.createdAt,
+            updatedAt: operation.updatedAt,
+            stack: operation.stack,
+          )
+        : operation;
+    if (_isTerminal(normalized.status)) {
+      _activeOperations.remove(normalized.id);
+      _lastOperation = normalized;
+      final serviceId = normalized.serviceId;
       if (serviceId != null && serviceId != ServiceId.codexAppServer) {
         unawaited(_refreshServiceConfiguration(serviceId));
       }
       return;
     }
-    _activeOperations[operation.id] = operation;
+    _activeOperations[normalized.id] = normalized;
     _lastOperation = null;
   }
 
@@ -291,6 +327,36 @@ final class ServiceTreeController extends ChangeNotifier {
       _configurationError = 'configuration_failed：$error';
     } finally {
       _savingConfiguration = false;
+      _notify();
+    }
+  }
+
+  void dismissPasswordNotification() {
+    if (_passwordError == null && _passwordSuccess == null) return;
+    _passwordError = null;
+    _passwordSuccess = null;
+    _notify();
+  }
+
+  Future<void> saveGatewayPassword({required String newPassword}) async {
+    if (_savingPassword) return;
+    _savingPassword = true;
+    _passwordError = null;
+    _passwordSuccess = null;
+    _notify();
+    try {
+      _gatewayPassword = await _configurationClient.saveGatewayPassword(
+        newPassword: newPassword,
+      );
+      _passwordSuccess = '网页登录密码已保存，所有已有网页登录会话均已退出。';
+    } on SupervisorConfigurationException catch (error) {
+      _passwordError = error.remediation == null
+          ? '${error.code}：${error.message}'
+          : '${error.code}：${error.message} ${error.remediation}';
+    } on Object catch (error) {
+      _passwordError = 'gateway_password_update_failed：$error';
+    } finally {
+      _savingPassword = false;
       _notify();
     }
   }
@@ -333,6 +399,32 @@ final class ServiceTreeController extends ChangeNotifier {
     } finally {
       _savingConfiguration = false;
       _notify();
+    }
+  }
+
+  Future<void> _refreshGatewayPassword() async {
+    const maximumAttempts = 2;
+    for (var attempt = 1; attempt <= maximumAttempts; attempt += 1) {
+      try {
+        _gatewayPassword = await _configurationClient
+            .getGatewayPasswordStatus();
+        _passwordError = null;
+        _notify();
+        return;
+      } on SupervisorConfigurationException catch (error) {
+        if (attempt < maximumAttempts &&
+            _isTransientConfigurationFailure(error)) {
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+          continue;
+        }
+        _passwordError = error.remediation == null
+            ? '${error.code}：${error.message}'
+            : '${error.code}：${error.message} ${error.remediation}';
+      } on Object catch (error) {
+        _passwordError = 'gateway_password_unavailable：$error';
+      }
+      _notify();
+      return;
     }
   }
 
@@ -568,6 +660,11 @@ final class ServiceTreeController extends ChangeNotifier {
     unawaited(_logs.close());
     super.dispose();
   }
+}
+
+bool _isTransientConfigurationFailure(SupervisorConfigurationException error) {
+  return error.code == 'supervisor_unavailable' ||
+      (error.statusCode ?? 0) >= 500;
 }
 
 bool _isTerminal(OperationStatus status) => switch (status) {

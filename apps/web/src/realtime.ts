@@ -1,7 +1,8 @@
 import type { HostSummary, LeaseState } from "@gpt-remote/protocol";
 import type { ServerRequest } from "./types";
 
-export type ConnectionState = "connecting" | "connected" | "reconnecting" | "offline";
+export type ConnectionState =
+  "connecting" | "connected" | "reconnecting" | "offline";
 
 export interface NotificationEvent {
   hostId: string;
@@ -33,6 +34,28 @@ interface RpcErrorShape {
   message: string;
 }
 
+function createUuid(): string {
+  if (typeof crypto !== "undefined") {
+    if (typeof crypto.randomUUID === "function") {
+      return crypto.randomUUID();
+    }
+    if (typeof crypto.getRandomValues === "function") {
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+      bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+      const hex = Array.from(bytes, (b) =>
+        b.toString(16).padStart(2, "0")
+      ).join("");
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    }
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (char) => {
+    const rand = Math.floor(Math.random() * 16);
+    const value = char === "x" ? rand : (rand & 0x3) | 0x8;
+    return value.toString(16);
+  });
+}
+
 export class GatewaySocket {
   private socket: WebSocket | null = null;
   private readonly pending = new Map<string, PendingRequest>();
@@ -59,12 +82,20 @@ export class GatewaySocket {
   }
 
   private open(): void {
-    if (this.socket && (this.socket.readyState === WebSocket.OPEN || this.socket.readyState === WebSocket.CONNECTING)) {
+    if (
+      this.socket &&
+      (this.socket.readyState === WebSocket.OPEN ||
+        this.socket.readyState === WebSocket.CONNECTING)
+    ) {
       return;
     }
-    this.callbacks.onState(this.reconnectAttempts > 0 ? "reconnecting" : "connecting");
+    this.callbacks.onState(
+      this.reconnectAttempts > 0 ? "reconnecting" : "connecting"
+    );
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const socket = new WebSocket(`${protocol}//${window.location.host}/ws/browser`);
+    const socket = new WebSocket(
+      `${protocol}//${window.location.host}/ws/browser`
+    );
     this.socket = socket;
 
     socket.onmessage = (event) => this.handleMessage(event);
@@ -78,7 +109,7 @@ export class GatewaySocket {
       if (this.socket === socket) this.socket = null;
       if (this.pingTimer !== null) window.clearInterval(this.pingTimer);
       this.pingTimer = null;
-      this.rejectPending(new Error("Gateway connection closed"));
+      this.rejectPending(new Error("网关连接已关闭"));
       if (!this.manuallyClosed) {
         this.callbacks.onState("reconnecting");
         this.scheduleReconnect();
@@ -89,7 +120,10 @@ export class GatewaySocket {
   private scheduleReconnect(): void {
     if (this.manuallyClosed || this.reconnectTimer !== null) return;
     this.reconnectAttempts += 1;
-    const delay = Math.min(1000 * 2 ** Math.min(this.reconnectAttempts - 1, 5), 30_000);
+    const delay = Math.min(
+      1000 * 2 ** Math.min(this.reconnectAttempts - 1, 5),
+      30_000
+    );
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
       this.open();
@@ -99,7 +133,7 @@ export class GatewaySocket {
   private startPing(): void {
     if (this.pingTimer !== null) window.clearInterval(this.pingTimer);
     this.pingTimer = window.setInterval(() => {
-      this.send({ type: "ping", nonce: crypto.randomUUID() });
+      this.send({ type: "ping", nonce: createUuid() });
     }, 15_000);
   }
 
@@ -113,14 +147,18 @@ export class GatewaySocket {
     const type = message.type;
     if (type === "ready") {
       this.callbacks.onState("connected");
-      const hosts = Array.isArray(message.hosts) ? (message.hosts as HostSummary[]) : [];
+      const hosts = Array.isArray(message.hosts)
+        ? (message.hosts as HostSummary[])
+        : [];
       this.callbacks.onHosts(hosts);
       this.subscribeAll(hosts);
       this.startPing();
       return;
     }
     if (type === "hosts") {
-      const hosts = Array.isArray(message.hosts) ? (message.hosts as HostSummary[]) : [];
+      const hosts = Array.isArray(message.hosts)
+        ? (message.hosts as HostSummary[])
+        : [];
       this.callbacks.onHosts(hosts);
       this.subscribeAll(hosts);
       return;
@@ -129,6 +167,7 @@ export class GatewaySocket {
       const host = message.host as HostSummary | undefined;
       if (host) {
         this.callbacks.onHosts([host]);
+        if (host.status === "online") this.subscribe(host.id);
       }
       return;
     }
@@ -158,7 +197,10 @@ export class GatewaySocket {
       return;
     }
     if (type === "lease.released") {
-      this.callbacks.onLeaseReleased(String(message.hostId ?? ""), String(message.threadId ?? ""));
+      this.callbacks.onLeaseReleased(
+        String(message.hostId ?? ""),
+        String(message.threadId ?? "")
+      );
       return;
     }
     if (type === "server.request") {
@@ -176,7 +218,7 @@ export class GatewaySocket {
       return;
     }
     if (type === "error") {
-      this.callbacks.onError(String(message.message ?? "Gateway error"));
+      this.callbacks.onError(String(message.message ?? "网关错误"));
     }
   }
 
@@ -189,15 +231,15 @@ export class GatewaySocket {
   }
 
   request(hostId: string, method: string, params: unknown): Promise<unknown> {
-    const id = crypto.randomUUID();
+    const id = createUuid();
     return new Promise((resolve, reject) => {
       if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
-        reject(new Error("Gateway is not connected"));
+        reject(new Error("网关未连接"));
         return;
       }
       const timer = window.setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`Request timed out: ${method}`));
+        reject(new Error(`请求超时：${method}`));
       }, 120_000);
       this.pending.set(id, { resolve, reject, timer });
       this.send({ type: "rpc", id, hostId, method, params });
@@ -205,15 +247,15 @@ export class GatewaySocket {
   }
 
   acquireLease(hostId: string, threadId: string): Promise<unknown> {
-    const id = crypto.randomUUID();
+    const id = createUuid();
     return new Promise((resolve, reject) => {
       if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
-        reject(new Error("Gateway is not connected"));
+        reject(new Error("网关未连接"));
         return;
       }
       const timer = window.setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error("Lease request timed out"));
+        reject(new Error("会话控制请求超时"));
       }, 15_000);
       this.pending.set(id, { resolve, reject, timer });
       this.send({ type: "lease.acquire", id, hostId, threadId });
@@ -224,7 +266,7 @@ export class GatewaySocket {
     hostId: string,
     id: string,
     result?: unknown,
-    error?: { code: number; message: string },
+    error?: { code: number; message: string }
   ): void {
     this.send({ type: "server.response", hostId, id, result, error });
   }

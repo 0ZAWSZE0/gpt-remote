@@ -1,15 +1,33 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { HostSummary } from "@gpt-remote/protocol";
 import { useGateway } from "./gateway-context";
 import { getCachedThreads } from "./api";
-import type { ModelListResponse, ModelOption, Project, ProjectListResponse, ThreadListResponse, ThreadRecord } from "./types";
+import { dedupeThreads } from "./project-groups";
+import type {
+  ModelListResponse,
+  ModelOption,
+  Project,
+  ProjectListResponse,
+  ThreadListResponse,
+  ThreadRecord,
+} from "./types";
 
 interface WorkspaceContextValue {
   hosts: HostSummary[];
   selectedHostId: string | null;
   selectedHost: HostSummary | null;
   setSelectedHostId(hostId: string): void;
+  preferredProjectId: string | null;
+  setPreferredProjectId(projectId: string | null): void;
   projects: Project[];
   models: ModelOption[];
   threads: ThreadRecord[];
@@ -28,7 +46,8 @@ const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
 export function useWorkspace(): WorkspaceContextValue {
   const value = useContext(WorkspaceContext);
-  if (!value) throw new Error("useWorkspace must be used inside WorkspaceProvider");
+  if (!value)
+    throw new Error("useWorkspace must be used inside WorkspaceProvider");
   return value;
 }
 
@@ -39,7 +58,12 @@ function asError(value: unknown): Error | null {
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const { hosts, connectionState, request, notifications } = useGateway();
   const queryClient = useQueryClient();
-  const [selectedHostId, setSelectedHostIdState] = useState<string | null>(null);
+  const [selectedHostId, setSelectedHostIdState] = useState<string | null>(
+    null
+  );
+  const [preferredProjectId, setPreferredProjectId] = useState<string | null>(
+    null
+  );
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   useEffect(() => {
@@ -48,30 +72,40 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       return;
     }
     if (!selectedHostId || !hosts.some((host) => host.id === selectedHostId)) {
-      const preferred = hosts.find((host) => host.status === "online") ?? hosts[0];
+      const preferred =
+        hosts.find((host) => host.status === "online") ?? hosts[0];
       setSelectedHostIdState(preferred?.id ?? null);
     }
   }, [hosts, selectedHostId]);
 
   const selectedHost = hosts.find((host) => host.id === selectedHostId) ?? null;
-  const online = selectedHost?.status === "online" && connectionState === "connected";
+  const online =
+    selectedHost?.status === "online" && connectionState === "connected";
 
   const projectsQuery = useQuery({
     queryKey: ["projects", selectedHostId],
-    queryFn: async () => (await request(selectedHostId!, "project/list", { limit: 100 })) as ProjectListResponse,
+    queryFn: async () =>
+      (await request(selectedHostId!, "project/list", {
+        limit: 100,
+      })) as ProjectListResponse,
     enabled: Boolean(selectedHostId && online),
     retry: false,
   });
   const modelsQuery = useQuery({
     queryKey: ["models", selectedHostId],
-    queryFn: async () => (await request(selectedHostId!, "model/list", {})) as ModelListResponse,
+    queryFn: async () =>
+      (await request(selectedHostId!, "model/list", {})) as ModelListResponse,
     enabled: Boolean(selectedHostId && online),
     retry: false,
   });
   const threadsQuery = useQuery({
     queryKey: ["threads", selectedHostId],
-    queryFn: async () => (await request(selectedHostId!, "thread/list", { limit: 100 })) as ThreadListResponse,
+    queryFn: async () =>
+      (await request(selectedHostId!, "thread/list", {
+        limit: 100,
+      })) as ThreadListResponse,
     enabled: Boolean(selectedHostId && online),
+    refetchInterval: 10_000,
     retry: false,
   });
   const cachedThreadsQuery = useQuery({
@@ -83,36 +117,55 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!selectedHostId) return;
-    const relevant = notifications.some((event) =>
-      ["thread/started", "thread/name/updated", "thread/archived", "thread/unarchived", "turn/completed"].includes(event.method),
-    );
-    if (relevant) {
-      void queryClient.invalidateQueries({ queryKey: ["threads", selectedHostId] });
-      void queryClient.invalidateQueries({ queryKey: ["cached-threads", selectedHostId] });
+    const latest = notifications.at(-1);
+    if (!latest) return;
+    if (
+      [
+        "thread/started",
+        "thread/name/updated",
+        "thread/archived",
+        "thread/unarchived",
+        "turn/started",
+        "turn/completed",
+        "turn/interrupted",
+      ].includes(latest.method)
+    ) {
+      void queryClient.invalidateQueries({
+        queryKey: ["threads", selectedHostId],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["cached-threads", selectedHostId],
+      });
     }
   }, [notifications, queryClient, selectedHostId]);
 
   const refreshThreads = useCallback(async () => {
     if (!selectedHostId) return;
-    await queryClient.invalidateQueries({ queryKey: ["threads", selectedHostId] });
-    await queryClient.invalidateQueries({ queryKey: ["cached-threads", selectedHostId] });
+    await queryClient.invalidateQueries({
+      queryKey: ["threads", selectedHostId],
+    });
+    await queryClient.invalidateQueries({
+      queryKey: ["cached-threads", selectedHostId],
+    });
   }, [queryClient, selectedHostId]);
 
   const threads = useMemo(() => {
-    if (online) return threadsQuery.data?.data ?? [];
-    return cachedThreadsQuery.data?.map((thread) => ({
-      id: thread.threadId,
-      name: thread.title,
-      preview: thread.preview,
-      projectId: thread.projectId,
-      cwd: "",
-      model: null,
-      reasoningEffort: null,
-      status: thread.status,
-      createdAt: thread.updatedAt,
-      updatedAt: thread.updatedAt,
-      recencyAt: thread.updatedAt,
-    })) ?? [];
+    if (online) return dedupeThreads(threadsQuery.data?.data ?? []);
+    return dedupeThreads(
+      cachedThreadsQuery.data?.map((thread) => ({
+        id: thread.threadId,
+        name: thread.title,
+        preview: thread.preview,
+        projectId: thread.projectId,
+        cwd: "",
+        model: null,
+        reasoningEffort: null,
+        status: thread.status,
+        createdAt: thread.updatedAt,
+        updatedAt: thread.updatedAt,
+        recencyAt: thread.updatedAt,
+      })) ?? []
+    );
   }, [cachedThreadsQuery.data, online, threadsQuery.data?.data]);
 
   const value = useMemo<WorkspaceContextValue>(
@@ -120,13 +173,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       hosts,
       selectedHostId,
       selectedHost,
-      setSelectedHostId: (hostId) => setSelectedHostIdState(hostId),
+      setSelectedHostId: (hostId) => {
+        setSelectedHostIdState(hostId);
+        setPreferredProjectId(null);
+      },
+      preferredProjectId,
+      setPreferredProjectId,
       projects: projectsQuery.data?.data ?? [],
       models: modelsQuery.data?.data ?? [],
       threads,
       projectsLoading: projectsQuery.isLoading,
       modelsLoading: modelsQuery.isLoading,
-      threadsLoading: online ? threadsQuery.isLoading : cachedThreadsQuery.isLoading,
+      threadsLoading: online
+        ? threadsQuery.isLoading
+        : cachedThreadsQuery.isLoading,
       projectsError: asError(projectsQuery.error),
       threadsError: asError(threadsQuery.error ?? cachedThreadsQuery.error),
       refreshThreads,
@@ -138,6 +198,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       hosts,
       selectedHostId,
       selectedHost,
+      preferredProjectId,
       projectsQuery.data?.data,
       modelsQuery.data?.data,
       threads,
@@ -150,8 +211,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       cachedThreadsQuery.error,
       refreshThreads,
       sidebarOpen,
-    ],
+    ]
   );
 
-  return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
+  return (
+    <WorkspaceContext.Provider value={value}>
+      {children}
+    </WorkspaceContext.Provider>
+  );
 }

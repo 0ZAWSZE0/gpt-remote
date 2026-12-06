@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'app.dart';
 import 'session/loopback_supervisor_connector.dart';
 import 'session/session_descriptor_store.dart';
+import 'session/supervisor_process_launcher.dart';
 
 final GlobalKey _screenshotBoundaryKey = GlobalKey();
 
@@ -15,6 +16,7 @@ void main() {
   WidgetsFlutterBinding.ensureInitialized();
   final connector = LoopbackSupervisorConnector(
     SessionDescriptorStore.forCurrentUser(),
+    processLauncher: const MethodChannelSupervisorProcessLauncher(),
   );
   final screenshotPath =
       Platform.environment['GPT_REMOTE_OPERATIONS_SMOKE_SCREENSHOT'];

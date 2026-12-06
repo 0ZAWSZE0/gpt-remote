@@ -186,7 +186,7 @@ export async function installControlPlaneFixture(
           turn: { id: activeTurnId, status: "inProgress" },
         });
         return;
-      } else if (rpcMethod === "thread/read") {
+      } else if (rpcMethod === "thread/read" || rpcMethod === "thread/resume") {
         const params = message.params as { threadId?: string } | undefined;
         const thread = FIXTURE.threads.find(
           (candidate) => candidate.id === params?.threadId
@@ -202,7 +202,20 @@ export async function installControlPlaneFixture(
           });
           return;
         }
-        result = { thread };
+        result = {
+          thread,
+          model: thread.model ?? "gpt-5-codex",
+          approvalPolicy: "on-request",
+          approvalsReviewer: "user",
+          sandbox: {
+            type: "workspaceWrite",
+            writableRoots: [],
+            networkAccess: false,
+            excludeTmpdirEnvVar: false,
+            excludeSlashTmp: false,
+          },
+          reasoningEffort: thread.reasoningEffort ?? "high",
+        };
       } else {
         unexpected.push(`rpc ${rpcMethod}`);
         send({

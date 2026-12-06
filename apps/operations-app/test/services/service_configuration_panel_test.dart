@@ -1,9 +1,28 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:forui/forui.dart';
 import 'package:gpt_remote_operations/features/services/service_configuration_panel.dart';
+import 'package:gpt_remote_operations/theme/app_theme.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:operations_protocol/operations_protocol.dart';
 
 import '../support/service_fixtures.dart';
+
+Widget _wrapWithApp(Widget child) {
+  return MaterialApp(
+    locale: const Locale('zh', 'CN'),
+    supportedLocales: const <Locale>[Locale('zh', 'CN'), Locale('en')],
+    localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
+      FLocalizations.delegate,
+      ...GlobalMaterialLocalizations.delegates,
+    ],
+    theme: AppTheme.build(Brightness.light),
+    builder: (context, widget) => FTheme(
+      data: AppTheme.buildForui(Brightness.light),
+      child: widget ?? const SizedBox.shrink(),
+    ),
+    home: Scaffold(body: SingleChildScrollView(child: child)),
+  );
+}
 
 void main() {
   testWidgets(
@@ -31,41 +50,35 @@ void main() {
       );
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: SingleChildScrollView(
-              child: ConfigurationWorkspace(
-                gatewayConfiguration: testConfigurationState(
-                  pending: pending,
-                  active: pending,
-                  applied: applied,
-                  lastKnownGood: applied,
-                  restartRequired: false,
-                  rollbackAvailable: true,
-                  failedAttempt: failedAttempt,
-                ),
-                hostAgentConfiguration: testConfigurationState(
-                  serviceId: ServiceId.hostAgent,
-                ),
-                globalSettings: testGlobalSettingsState(),
-                networkReadiness: testNetworkReadinessState(),
-                checkingNetwork: false,
-                networkError: null,
-                saving: false,
-                error: null,
-                onSaveGateway: (configuration) async {
-                  savedGateway = configuration;
-                },
-                onSaveHostAgent: (_) async {},
-                onSaveGlobalSettings: (settings) async {
-                  savedSettings = settings;
-                },
-                onRunNetworkReadiness: () async {},
-                onRollback: (serviceId) async {
-                  rolledBackService = serviceId;
-                },
-              ),
+        _wrapWithApp(
+          ConfigurationWorkspace(
+            gatewayConfiguration: testConfigurationState(
+              pending: pending,
+              active: pending,
+              applied: applied,
+              lastKnownGood: applied,
+              restartRequired: false,
+              rollbackAvailable: true,
+              failedAttempt: failedAttempt,
             ),
+            hostAgentConfiguration: testConfigurationState(
+              serviceId: ServiceId.hostAgent,
+            ),
+            globalSettings: testGlobalSettingsState(),
+            networkReadiness: testNetworkReadinessState(),
+            checkingNetwork: false,
+            saving: false,
+            onSaveGateway: (configuration) async {
+              savedGateway = configuration;
+            },
+            onSaveHostAgent: (_) async {},
+            onSaveGlobalSettings: (settings) async {
+              savedSettings = settings;
+            },
+            onRunNetworkReadiness: () async {},
+            onRollback: (serviceId) async {
+              rolledBackService = serviceId;
+            },
           ),
         ),
       );
@@ -96,7 +109,7 @@ void main() {
 
       await tester.tap(find.byKey(const Key('rollback-gateway')));
       await tester.pumpAndSettle();
-      expect(find.text('回滚并重启 Gateway？'), findsOneWidget);
+      expect(find.text('回滚并重启 网关？'), findsOneWidget);
       await tester.tap(find.byKey(const Key('confirm-configuration-rollback')));
       await tester.pumpAndSettle();
       expect(rolledBackService, ServiceId.gateway);
@@ -124,27 +137,21 @@ void main() {
     tester,
   ) async {
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: SingleChildScrollView(
-            child: ConfigurationWorkspace(
-              gatewayConfiguration: testConfigurationState(),
-              hostAgentConfiguration: testConfigurationState(
-                serviceId: ServiceId.hostAgent,
-              ),
-              globalSettings: testGlobalSettingsState(),
-              networkReadiness: testNetworkReadinessState(),
-              checkingNetwork: false,
-              networkError: null,
-              saving: false,
-              error: null,
-              onSaveGateway: (_) async {},
-              onSaveHostAgent: (_) async {},
-              onSaveGlobalSettings: (_) async {},
-              onRunNetworkReadiness: () async {},
-              onRollback: (_) async {},
-            ),
+      _wrapWithApp(
+        ConfigurationWorkspace(
+          gatewayConfiguration: testConfigurationState(),
+          hostAgentConfiguration: testConfigurationState(
+            serviceId: ServiceId.hostAgent,
           ),
+          globalSettings: testGlobalSettingsState(),
+          networkReadiness: testNetworkReadinessState(),
+          checkingNetwork: false,
+          saving: false,
+          onSaveGateway: (_) async {},
+          onSaveHostAgent: (_) async {},
+          onSaveGlobalSettings: (_) async {},
+          onRunNetworkReadiness: () async {},
+          onRollback: (_) async {},
         ),
       ),
     );
@@ -155,33 +162,27 @@ void main() {
     );
     await tester.ensureVisible(find.byKey(const Key('save-global-settings')));
     await tester.tap(find.byKey(const Key('save-global-settings')));
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(find.textContaining('5 到 60'), findsOneWidget);
   });
   testWidgets('rejects a public LAN address before saving', (tester) async {
     var saves = 0;
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: SingleChildScrollView(
-            child: ConfigurationWorkspace(
-              gatewayConfiguration: testConfigurationState(),
-              hostAgentConfiguration: testConfigurationState(
-                serviceId: ServiceId.hostAgent,
-              ),
-              globalSettings: testGlobalSettingsState(),
-              networkReadiness: testNetworkReadinessState(),
-              checkingNetwork: false,
-              networkError: null,
-              saving: false,
-              error: null,
-              onSaveGateway: (_) async {},
-              onSaveHostAgent: (_) async {},
-              onSaveGlobalSettings: (_) async => saves += 1,
-              onRunNetworkReadiness: () async {},
-              onRollback: (_) async {},
-            ),
+      _wrapWithApp(
+        ConfigurationWorkspace(
+          gatewayConfiguration: testConfigurationState(),
+          hostAgentConfiguration: testConfigurationState(
+            serviceId: ServiceId.hostAgent,
           ),
+          globalSettings: testGlobalSettingsState(),
+          networkReadiness: testNetworkReadinessState(),
+          checkingNetwork: false,
+          saving: false,
+          onSaveGateway: (_) async {},
+          onSaveHostAgent: (_) async {},
+          onSaveGlobalSettings: (_) async => saves += 1,
+          onRunNetworkReadiness: () async {},
+          onRollback: (_) async {},
         ),
       ),
     );
@@ -189,7 +190,7 @@ void main() {
     await tester.enterText(find.byKey(const Key('lan-address')), '8.8.8.8');
     await tester.ensureVisible(find.byKey(const Key('save-global-settings')));
     await tester.tap(find.byKey(const Key('save-global-settings')));
-    await tester.pump();
+    await tester.pumpAndSettle();
 
     expect(find.text('LAN 地址必须是 RFC1918 私有 IPv4 地址。'), findsOneWidget);
     expect(saves, 0);
@@ -232,47 +233,40 @@ void main() {
           requiresElevation: true,
         );
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: SingleChildScrollView(
-                child: ConfigurationWorkspace(
-                  gatewayConfiguration: testConfigurationState(),
-                  hostAgentConfiguration: testConfigurationState(
-                    serviceId: ServiceId.hostAgent,
-                  ),
-                  globalSettings: testGlobalSettingsState(
-                    settings: testGlobalSettings(lanAddress: '192.168.1.20'),
-                  ),
-                  networkReadiness: testNetworkReadinessState(
-                    result: testNetworkReadinessReport(
-                      overall: scenario.$1,
-                      privilege: NetworkReadinessPrivilege.standard,
-                      checks: <NetworkReadinessCheck>[
-                        testNetworkReadinessCheck(
-                          id: 'privilege',
-                          status: scenario.$3,
-                          failureCategory: NetworkReadinessFailureCategory
-                              .insufficientPrivileges,
-                          summary: 'Privilege evidence is limited.',
-                          nextActions:
-                              scenario.$1 == NetworkReadinessOverall.pass
-                              ? <NetworkReadinessAction>[]
-                              : <NetworkReadinessAction>[action],
-                        ),
-                      ],
+          _wrapWithApp(
+            ConfigurationWorkspace(
+              gatewayConfiguration: testConfigurationState(),
+              hostAgentConfiguration: testConfigurationState(
+                serviceId: ServiceId.hostAgent,
+              ),
+              globalSettings: testGlobalSettingsState(
+                settings: testGlobalSettings(lanAddress: '192.168.1.20'),
+              ),
+              networkReadiness: testNetworkReadinessState(
+                result: testNetworkReadinessReport(
+                  overall: scenario.$1,
+                  privilege: NetworkReadinessPrivilege.standard,
+                  checks: <NetworkReadinessCheck>[
+                    testNetworkReadinessCheck(
+                      id: 'privilege',
+                      status: scenario.$3,
+                      failureCategory: NetworkReadinessFailureCategory
+                          .insufficientPrivileges,
+                      summary: 'Privilege evidence is limited.',
+                      nextActions: scenario.$1 == NetworkReadinessOverall.pass
+                          ? <NetworkReadinessAction>[]
+                          : <NetworkReadinessAction>[action],
                     ),
-                  ),
-                  saving: false,
-                  checkingNetwork: false,
-                  error: null,
-                  networkError: null,
-                  onSaveGateway: (_) async {},
-                  onSaveHostAgent: (_) async {},
-                  onSaveGlobalSettings: (_) async {},
-                  onRunNetworkReadiness: () async {},
-                  onRollback: (_) async {},
+                  ],
                 ),
               ),
+              saving: false,
+              checkingNetwork: false,
+              onSaveGateway: (_) async {},
+              onSaveHostAgent: (_) async {},
+              onSaveGlobalSettings: (_) async {},
+              onRunNetworkReadiness: () async {},
+              onRollback: (_) async {},
             ),
           ),
         );
@@ -286,6 +280,55 @@ void main() {
           expect(find.textContaining('不会自动提权'), findsOneWidget);
         }
       }
+    },
+  );
+
+  testWidgets(
+    'toggles login-start checkboxes and runs Network Readiness check',
+    (tester) async {
+      GlobalSettings? savedSettings;
+      var readinessChecks = 0;
+
+      await tester.pumpWidget(
+        _wrapWithApp(
+          ConfigurationWorkspace(
+            gatewayConfiguration: testConfigurationState(),
+            hostAgentConfiguration: testConfigurationState(
+              serviceId: ServiceId.hostAgent,
+            ),
+            globalSettings: testGlobalSettingsState(
+              settings: testGlobalSettings(lanAddress: '192.168.1.20'),
+            ),
+            networkReadiness: testNetworkReadinessState(),
+            checkingNetwork: false,
+            saving: false,
+            onSaveGateway: (_) async {},
+            onSaveHostAgent: (_) async {},
+            onSaveGlobalSettings: (settings) async {
+              savedSettings = settings;
+            },
+            onRunNetworkReadiness: () async => readinessChecks += 1,
+            onRollback: (_) async {},
+          ),
+        ),
+      );
+
+      await tester.ensureVisible(
+        find.byKey(const Key('operations-app-login-start')),
+      );
+      await tester.tap(find.byKey(const Key('operations-app-login-start')));
+      await tester.pump();
+      await tester.ensureVisible(find.byKey(const Key('save-global-settings')));
+      await tester.tap(find.byKey(const Key('save-global-settings')));
+      await tester.pumpAndSettle();
+      expect(savedSettings?.operationsAppLoginStart, true);
+
+      await tester.ensureVisible(
+        find.byKey(const Key('run-network-readiness')),
+      );
+      await tester.tap(find.byKey(const Key('run-network-readiness')));
+      await tester.pumpAndSettle();
+      expect(readinessChecks, 1);
     },
   );
 }

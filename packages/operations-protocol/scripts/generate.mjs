@@ -109,6 +109,7 @@ pub const OPERATION_PATH_PREFIX: &str = "/v1/operations/";
 pub const EVENTS_PATH: &str = "/v1/events";
 pub const SERVICE_CONFIGURATION_PATH_SUFFIX: &str = "/configuration";
 pub const GLOBAL_SETTINGS_PATH: &str = "/v1/settings";
+pub const GATEWAY_PASSWORD_PATH: &str = "/v1/gateway/password";
 pub const NETWORK_READINESS_CHECK_PATH: &str = "/v1/network-readiness/check";
 pub const NETWORK_READINESS_LATEST_PATH: &str = "/v1/network-readiness/latest";
 pub const SERVICE_EVENTS_PATH_SUFFIX: &str = "/events";
@@ -205,6 +206,8 @@ pub struct AppServerObservation {
     pub user_agent: Option<String>,
     pub server_capabilities: Option<serde_json::Value>,
     pub checked_at: String,
+    #[serde(default)]
+    pub active_turn_count: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -224,6 +227,8 @@ pub struct ServiceObservation {
     pub restart_policy: RestartPolicy,
     pub last_transition_at: String,
     pub current_operation_id: Option<String>,
+    #[serde(default)]
+    pub active_turn_count: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -465,6 +470,43 @@ pub struct GlobalSettingsState {
     pub effects: GlobalSettingsEffects,
 }
 
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GatewayPasswordStatus {
+    pub configured: bool,
+    pub password: Option<String>,
+}
+
+impl std::fmt::Debug for GatewayPasswordStatus {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GatewayPasswordStatus")
+            .field("configured", &self.configured)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GatewayPasswordUpdateRequest {
+    pub current_password: Option<String>,
+    pub new_password: String,
+}
+
+impl std::fmt::Debug for GatewayPasswordUpdateRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GatewayPasswordUpdateRequest")
+            .field(
+                "current_password",
+                &self.current_password.as_ref().map(|_| "<redacted>"),
+            )
+            .field("new_password", &"<redacted>")
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NetworkReadinessInput {
@@ -589,6 +631,7 @@ const String operationsOperationPathPrefix = '/v1/operations/';
 const String operationsEventsPath = '/v1/events';
 const String operationsServiceConfigurationPathSuffix = '/configuration';
 const String operationsGlobalSettingsPath = '/v1/settings';
+const String operationsGatewayPasswordPath = '/v1/gateway/password';
 const String operationsNetworkReadinessCheckPath = '/v1/network-readiness/check';
 const String operationsNetworkReadinessLatestPath = '/v1/network-readiness/latest';
 const String operationsServiceEventsPathSuffix = '/events';
@@ -831,6 +874,7 @@ class AppServerObservation {
     required this.userAgent,
     required this.serverCapabilities,
     required this.checkedAt,
+    this.activeTurnCount = 0,
   });
 
   factory AppServerObservation.fromJson(Map<String, dynamic> json) {
@@ -845,6 +889,7 @@ class AppServerObservation {
       'userAgent',
       'serverCapabilities',
       'checkedAt',
+      'activeTurnCount',
     });
     return AppServerObservation(
       protocolVersion: _requiredString(json, 'protocolVersion'),
@@ -865,6 +910,7 @@ class AppServerObservation {
       userAgent: _nullableString(json, 'userAgent'),
       serverCapabilities: _nullableMap(json, 'serverCapabilities'),
       checkedAt: _requiredString(json, 'checkedAt'),
+      activeTurnCount: _defaultedInt(json, 'activeTurnCount'),
     );
   }
 
@@ -878,6 +924,7 @@ class AppServerObservation {
   final String? userAgent;
   final Map<String, dynamic>? serverCapabilities;
   final String checkedAt;
+  final int activeTurnCount;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
     'protocolVersion': protocolVersion,
@@ -890,6 +937,7 @@ class AppServerObservation {
     'userAgent': userAgent,
     'serverCapabilities': serverCapabilities,
     'checkedAt': checkedAt,
+    'activeTurnCount': activeTurnCount,
   };
 }
 
@@ -909,6 +957,7 @@ class ServiceObservation {
     required this.restartPolicy,
     required this.lastTransitionAt,
     required this.currentOperationId,
+    this.activeTurnCount = 0,
   });
 
   factory ServiceObservation.fromJson(Map<String, dynamic> json) {
@@ -927,6 +976,7 @@ class ServiceObservation {
       'restartPolicy',
       'lastTransitionAt',
       'currentOperationId',
+      'activeTurnCount',
     });
     return ServiceObservation(
       serviceId: ServiceId.fromJson(_requiredValue(json, 'serviceId')),
@@ -972,6 +1022,7 @@ class ServiceObservation {
       ),
       lastTransitionAt: _requiredString(json, 'lastTransitionAt'),
       currentOperationId: _nullableString(json, 'currentOperationId'),
+      activeTurnCount: _defaultedInt(json, 'activeTurnCount'),
     );
   }
 
@@ -989,6 +1040,7 @@ class ServiceObservation {
   final RestartPolicy restartPolicy;
   final String lastTransitionAt;
   final String? currentOperationId;
+  final int activeTurnCount;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
     'serviceId': serviceId.wireValue,
@@ -1005,6 +1057,7 @@ class ServiceObservation {
     'restartPolicy': restartPolicy.toJson(),
     'lastTransitionAt': lastTransitionAt,
     'currentOperationId': currentOperationId,
+    'activeTurnCount': activeTurnCount,
   };
 }
 
@@ -1991,6 +2044,66 @@ class GlobalSettingsState {
   };
 }
 
+class GatewayPasswordStatus {
+  const GatewayPasswordStatus({
+    required this.configured,
+    required this.password,
+  });
+
+  factory GatewayPasswordStatus.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{'configured', 'password'});
+    return GatewayPasswordStatus(
+      configured: _requiredBool(json, 'configured'),
+      password: _nullableString(json, 'password'),
+    );
+  }
+
+  final bool configured;
+  final String? password;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'configured': configured,
+    'password': password,
+  };
+
+  @override
+  String toString() {
+    return 'GatewayPasswordStatus(configured: $configured, password: <redacted>)';
+  }
+}
+
+class GatewayPasswordUpdateRequest {
+  const GatewayPasswordUpdateRequest({
+    this.currentPassword,
+    required this.newPassword,
+  });
+
+  factory GatewayPasswordUpdateRequest.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'currentPassword',
+      'newPassword',
+    });
+    return GatewayPasswordUpdateRequest(
+      currentPassword: _nullableString(json, 'currentPassword'),
+      newPassword: _requiredString(json, 'newPassword'),
+    );
+  }
+
+  final String? currentPassword;
+  final String newPassword;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    if (currentPassword != null) 'currentPassword': currentPassword,
+    'newPassword': newPassword,
+  };
+
+  @override
+  String toString() {
+    return 'GatewayPasswordUpdateRequest(currentPassword: <redacted>, '
+        'newPassword: <redacted>)';
+  }
+}
+
 class NetworkReadinessInput {
   const NetworkReadinessInput({
     required this.lanAddress,
@@ -2490,6 +2603,13 @@ String? _nullableString(Map<String, dynamic> json, String key) {
   if (value == null) return null;
   if (value is String) return value;
   throw FormatException('Missing or invalid nullable string field: ' + key);
+}
+
+int _defaultedInt(Map<String, dynamic> json, String key, {int defaultValue = 0}) {
+  if (!json.containsKey(key) || json[key] == null) return defaultValue;
+  final Object? value = json[key];
+  if (value is int) return value;
+  throw FormatException('Missing or invalid integer field: ' + key);
 }
 
 int _requiredInt(Map<String, dynamic> json, String key) {

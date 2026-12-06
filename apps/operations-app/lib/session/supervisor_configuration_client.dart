@@ -24,6 +24,12 @@ abstract interface class SupervisorConfigurationClient {
 
   Future<GlobalSettingsState> saveGlobalSettings(GlobalSettings settings);
 
+  Future<GatewayPasswordStatus> getGatewayPasswordStatus();
+
+  Future<GatewayPasswordStatus> saveGatewayPassword({
+    required String newPassword,
+  });
+
   Future<NetworkReadinessState> getLatestNetworkReadiness();
 
   Future<NetworkReadinessState> checkNetworkReadiness();
@@ -66,6 +72,7 @@ final class LoopbackSupervisorConfigurationClient
   }) : _httpClientFactory = httpClientFactory ?? HttpClient.new;
 
   static const Duration _connectionTimeout = Duration(seconds: 3);
+  static const Duration _responseTimeout = Duration(seconds: 12);
   static const int _maximumResponseBytes = 64 * 1024;
 
   final ConnectedSupervisorSession _session;
@@ -134,6 +141,27 @@ final class LoopbackSupervisorConfigurationClient
   }
 
   @override
+  Future<GatewayPasswordStatus> getGatewayPasswordStatus() async {
+    final body = await _request(
+      method: 'GET',
+      path: operationsGatewayPasswordPath,
+    );
+    return GatewayPasswordStatus.fromJson(body);
+  }
+
+  @override
+  Future<GatewayPasswordStatus> saveGatewayPassword({
+    required String newPassword,
+  }) async {
+    final body = await _request(
+      method: 'PUT',
+      path: operationsGatewayPasswordPath,
+      body: GatewayPasswordUpdateRequest(newPassword: newPassword).toJson(),
+    );
+    return GatewayPasswordStatus.fromJson(body);
+  }
+
+  @override
   Future<NetworkReadinessState> getLatestNetworkReadiness() async {
     final body = await _request(
       method: 'GET',
@@ -185,7 +213,7 @@ final class LoopbackSupervisorConfigurationClient
         request.write(jsonEncode(body));
       }
 
-      final response = await request.close().timeout(_connectionTimeout);
+      final response = await request.close().timeout(_responseTimeout);
       final bytes = await _readLimited(response);
       final decoded = _decodeObject(bytes);
       if (response.statusCode >= 200 && response.statusCode < 300) {
@@ -228,7 +256,7 @@ final class LoopbackSupervisorConfigurationClient
   Future<Uint8List> _readLimited(HttpClientResponse response) async {
     final builder = BytesBuilder(copy: false);
     var total = 0;
-    await for (final chunk in response.timeout(_connectionTimeout)) {
+    await for (final chunk in response.timeout(_responseTimeout)) {
       total += chunk.length;
       if (total > _maximumResponseBytes) {
         throw const FormatException('Supervisor response is too large.');

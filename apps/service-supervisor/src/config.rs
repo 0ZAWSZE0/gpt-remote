@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 use directories::BaseDirs;
 use std::env;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const DEFAULT_HEALTH_INTERVAL: Duration = Duration::from_secs(5);
@@ -35,6 +35,7 @@ pub struct RecoveryConfig {
 pub struct GatewayConfig {
     pub node_program: PathBuf,
     pub entrypoint: PathBuf,
+    pub password_admin_entrypoint: PathBuf,
     pub data_dir: PathBuf,
     pub web_dist_dir: PathBuf,
     pub host: String,
@@ -95,6 +96,16 @@ impl SupervisorConfig {
             .unwrap_or_else(|| install_root.join("node").join("node.exe"));
         let entrypoint = env_path("GPT_REMOTE_OPERATIONS_GATEWAY_ENTRYPOINT")
             .unwrap_or_else(|| install_root.join("gateway").join("dist").join("index.js"));
+        let password_admin_entrypoint = env_path(
+            "GPT_REMOTE_OPERATIONS_GATEWAY_PASSWORD_ADMIN_ENTRYPOINT",
+        )
+        .unwrap_or_else(|| {
+            entrypoint
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join("cli")
+                .join("password-admin.js")
+        });
         let data_dir = env_path("GPT_REMOTE_OPERATIONS_GATEWAY_DATA_DIR")
             .unwrap_or_else(|| data_root.join("gateway-data"));
         let web_dist_dir = env_path("GPT_REMOTE_OPERATIONS_GATEWAY_WEB_DIST")
@@ -170,6 +181,7 @@ impl SupervisorConfig {
             gateway: GatewayConfig {
                 node_program,
                 entrypoint,
+                password_admin_entrypoint,
                 data_dir,
                 web_dist_dir,
                 host: "0.0.0.0".to_string(),

@@ -777,10 +777,22 @@ impl RootServiceRuntime {
             }
         };
         if let Some(operation_id) = operation_id {
+            let progress = self
+                .inner
+                .observations
+                .operation(operation_id)
+                .map(|operation| {
+                    if operation.progress >= 0.65 {
+                        0.85
+                    } else {
+                        0.35
+                    }
+                })
+                .unwrap_or(0.35);
             self.inner.observations.update_operation(
                 operation_id,
                 OperationStatus::Running,
-                0.35,
+                progress,
                 "The process started with a complete configuration revision; waiting for three successful health probes.",
             );
         }
@@ -1163,6 +1175,65 @@ impl RootServiceRuntime {
                 }
             }
         }
+    }
+
+    pub async fn shutdown_for_supervisor_exit(&self) {
+        let service_id = self.inner.definition.service_id;
+        let mut process = self.inner.process.lock().await;
+        let generation = process.generation;
+        let Some(instance) = process.instance.as_mut() else {
+            return;
+        };
+        let preserved_desired = self.desired_state();
+        self.inner
+            .observations
+            .mark_stopping(service_id, generation, preserved_desired);
+
+        let mut exited_gracefully = false;
+        if instance.request_shutdown().is_ok() {
+            let deadline = std::time::Instant::now() + self.inner.stop_timeout;
+            loop {
+                match instance.status() {
+                    Ok(Some(_)) => {
+                        exited_gracefully = true;
+                        break;
+                    }
+                    Ok(None) if std::time::Instant::now() < deadline => {
+                        tokio::time::sleep(OPERATION_POLL_INTERVAL).await;
+                    }
+                    Ok(None) | Err(_) => break,
+                }
+            }
+        }
+
+        if exited_gracefully {
+            process.instance.take();
+            process.abort_tasks();
+            self.inner.observations.mark_stopped(
+                service_id,
+                generation,
+                preserved_desired,
+                "The service stopped gracefully during Service Supervisor shutdown.",
+            );
+            return;
+        }
+
+        let _ = instance.force_terminate().await;
+        let force_deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < force_deadline {
+            match instance.status() {
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) => tokio::time::sleep(OPERATION_POLL_INTERVAL).await,
+            }
+        }
+        process.instance.take();
+        process.abort_tasks();
+        self.inner.observations.mark_stopped(
+            service_id,
+            generation,
+            preserved_desired,
+            "The service was force stopped during Service Supervisor shutdown.",
+        );
     }
 
     pub async fn force_stop_for_stack(&self) -> StackStopOutcome {

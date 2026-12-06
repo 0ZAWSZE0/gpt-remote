@@ -12,6 +12,7 @@ const String operationsOperationPathPrefix = '/v1/operations/';
 const String operationsEventsPath = '/v1/events';
 const String operationsServiceConfigurationPathSuffix = '/configuration';
 const String operationsGlobalSettingsPath = '/v1/settings';
+const String operationsGatewayPasswordPath = '/v1/gateway/password';
 const String operationsNetworkReadinessCheckPath = '/v1/network-readiness/check';
 const String operationsNetworkReadinessLatestPath = '/v1/network-readiness/latest';
 const String operationsServiceEventsPathSuffix = '/events';
@@ -39,6 +40,11 @@ const List<String> operationsErrorCodes = <String>[
   "operation_not_found",
   "operation_terminal",
   "operation_too_late",
+  "gateway_password_unavailable",
+  "gateway_password_update_failed",
+  "invalid_current_password",
+  "invalid_password_payload",
+  "password_too_short",
 ];
 
 enum ServiceId {
@@ -662,7 +668,12 @@ enum ErrorCode {
   unmanagedInstancePresent("unmanaged_instance_present"),
   operationNotFound("operation_not_found"),
   operationTerminal("operation_terminal"),
-  operationTooLate("operation_too_late");
+  operationTooLate("operation_too_late"),
+  gatewayPasswordUnavailable("gateway_password_unavailable"),
+  gatewayPasswordUpdateFailed("gateway_password_update_failed"),
+  invalidCurrentPassword("invalid_current_password"),
+  invalidPasswordPayload("invalid_password_payload"),
+  passwordTooShort("password_too_short");
 
   const ErrorCode(this.wireValue);
 
@@ -687,6 +698,11 @@ enum ErrorCode {
       "operation_not_found" => ErrorCode.operationNotFound,
       "operation_terminal" => ErrorCode.operationTerminal,
       "operation_too_late" => ErrorCode.operationTooLate,
+      "gateway_password_unavailable" => ErrorCode.gatewayPasswordUnavailable,
+      "gateway_password_update_failed" => ErrorCode.gatewayPasswordUpdateFailed,
+      "invalid_current_password" => ErrorCode.invalidCurrentPassword,
+      "invalid_password_payload" => ErrorCode.invalidPasswordPayload,
+      "password_too_short" => ErrorCode.passwordTooShort,
       _ => throw FormatException('Invalid ErrorCode value.'),
     };
   }
@@ -919,6 +935,7 @@ class AppServerObservation {
     required this.userAgent,
     required this.serverCapabilities,
     required this.checkedAt,
+    this.activeTurnCount = 0,
   });
 
   factory AppServerObservation.fromJson(Map<String, dynamic> json) {
@@ -933,6 +950,7 @@ class AppServerObservation {
       'userAgent',
       'serverCapabilities',
       'checkedAt',
+      'activeTurnCount',
     });
     return AppServerObservation(
       protocolVersion: _requiredString(json, 'protocolVersion'),
@@ -953,6 +971,7 @@ class AppServerObservation {
       userAgent: _nullableString(json, 'userAgent'),
       serverCapabilities: _nullableMap(json, 'serverCapabilities'),
       checkedAt: _requiredString(json, 'checkedAt'),
+      activeTurnCount: _defaultedInt(json, 'activeTurnCount'),
     );
   }
 
@@ -966,6 +985,7 @@ class AppServerObservation {
   final String? userAgent;
   final Map<String, dynamic>? serverCapabilities;
   final String checkedAt;
+  final int activeTurnCount;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
     'protocolVersion': protocolVersion,
@@ -978,6 +998,7 @@ class AppServerObservation {
     'userAgent': userAgent,
     'serverCapabilities': serverCapabilities,
     'checkedAt': checkedAt,
+    'activeTurnCount': activeTurnCount,
   };
 }
 
@@ -997,6 +1018,7 @@ class ServiceObservation {
     required this.restartPolicy,
     required this.lastTransitionAt,
     required this.currentOperationId,
+    this.activeTurnCount = 0,
   });
 
   factory ServiceObservation.fromJson(Map<String, dynamic> json) {
@@ -1015,6 +1037,7 @@ class ServiceObservation {
       'restartPolicy',
       'lastTransitionAt',
       'currentOperationId',
+      'activeTurnCount',
     });
     return ServiceObservation(
       serviceId: ServiceId.fromJson(_requiredValue(json, 'serviceId')),
@@ -1060,6 +1083,7 @@ class ServiceObservation {
       ),
       lastTransitionAt: _requiredString(json, 'lastTransitionAt'),
       currentOperationId: _nullableString(json, 'currentOperationId'),
+      activeTurnCount: _defaultedInt(json, 'activeTurnCount'),
     );
   }
 
@@ -1077,6 +1101,7 @@ class ServiceObservation {
   final RestartPolicy restartPolicy;
   final String lastTransitionAt;
   final String? currentOperationId;
+  final int activeTurnCount;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
     'serviceId': serviceId.wireValue,
@@ -1093,6 +1118,7 @@ class ServiceObservation {
     'restartPolicy': restartPolicy.toJson(),
     'lastTransitionAt': lastTransitionAt,
     'currentOperationId': currentOperationId,
+    'activeTurnCount': activeTurnCount,
   };
 }
 
@@ -2079,6 +2105,66 @@ class GlobalSettingsState {
   };
 }
 
+class GatewayPasswordStatus {
+  const GatewayPasswordStatus({
+    required this.configured,
+    required this.password,
+  });
+
+  factory GatewayPasswordStatus.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{'configured', 'password'});
+    return GatewayPasswordStatus(
+      configured: _requiredBool(json, 'configured'),
+      password: _nullableString(json, 'password'),
+    );
+  }
+
+  final bool configured;
+  final String? password;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'configured': configured,
+    'password': password,
+  };
+
+  @override
+  String toString() {
+    return 'GatewayPasswordStatus(configured: $configured, password: <redacted>)';
+  }
+}
+
+class GatewayPasswordUpdateRequest {
+  const GatewayPasswordUpdateRequest({
+    this.currentPassword,
+    required this.newPassword,
+  });
+
+  factory GatewayPasswordUpdateRequest.fromJson(Map<String, dynamic> json) {
+    _rejectUnknownFields(json, const <String>{
+      'currentPassword',
+      'newPassword',
+    });
+    return GatewayPasswordUpdateRequest(
+      currentPassword: _nullableString(json, 'currentPassword'),
+      newPassword: _requiredString(json, 'newPassword'),
+    );
+  }
+
+  final String? currentPassword;
+  final String newPassword;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    if (currentPassword != null) 'currentPassword': currentPassword,
+    'newPassword': newPassword,
+  };
+
+  @override
+  String toString() {
+    return 'GatewayPasswordUpdateRequest(currentPassword: <redacted>, '
+        'newPassword: <redacted>)';
+  }
+}
+
 class NetworkReadinessInput {
   const NetworkReadinessInput({
     required this.lanAddress,
@@ -2578,6 +2664,13 @@ String? _nullableString(Map<String, dynamic> json, String key) {
   if (value == null) return null;
   if (value is String) return value;
   throw FormatException('Missing or invalid nullable string field: ' + key);
+}
+
+int _defaultedInt(Map<String, dynamic> json, String key, {int defaultValue = 0}) {
+  if (!json.containsKey(key) || json[key] == null) return defaultValue;
+  final Object? value = json[key];
+  if (value is int) return value;
+  throw FormatException('Missing or invalid integer field: ' + key);
 }
 
 int _requiredInt(Map<String, dynamic> json, String key) {

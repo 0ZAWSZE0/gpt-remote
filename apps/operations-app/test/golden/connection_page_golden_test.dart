@@ -26,6 +26,10 @@ void main() {
     final iconLoader = FontLoader('MaterialIcons')
       ..addFont(Future.value(ByteData.sublistView(iconBytes)));
     await iconLoader.load();
+
+    final lucideLoader = FontLoader('packages/forui_lucide/ForuiLucideIcons')
+      ..addFont(rootBundle.load('packages/forui_lucide/assets/lucide.ttf'));
+    await lucideLoader.load();
   });
 
   testWidgets('connected desktop golden at 1440x900 light', (tester) async {
@@ -39,7 +43,7 @@ void main() {
       observationFactory: driver.factory,
     );
     await expectLater(
-      find.byType(Scaffold),
+      find.byKey(const Key('desktop-window-frame')),
       matchesGoldenFile('goldens/connected-light-1440x900.png'),
     );
   });
@@ -55,7 +59,7 @@ void main() {
       observationFactory: driver.factory,
     );
     await expectLater(
-      find.byType(Scaffold),
+      find.byKey(const Key('desktop-window-frame')),
       matchesGoldenFile('goldens/connected-dark-1440x900.png'),
     );
   });
@@ -71,7 +75,7 @@ void main() {
       observationFactory: driver.factory,
     );
     await expectLater(
-      find.byType(Scaffold),
+      find.byKey(const Key('desktop-window-frame')),
       matchesGoldenFile('goldens/connected-light-1024x720.png'),
     );
   });
@@ -108,7 +112,7 @@ void main() {
       observationFactory: driver.factory,
     );
     await expectLater(
-      find.byType(Scaffold),
+      find.byKey(const Key('desktop-window-frame')),
       matchesGoldenFile(
         'goldens/host-agent-disconnected-app-server-failed-light-1024x720.png',
       ),
@@ -144,14 +148,9 @@ void main() {
       connector: _FixedConnector(testConnectedSession()),
       observationFactory: driver.factory,
     );
-    await tester.scrollUntilVisible(
-      find.byKey(const Key('app-server-unsupported-help')),
-      320,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pumpAndSettle();
+
     await expectLater(
-      find.byType(Scaffold),
+      find.byKey(const Key('desktop-window-frame')),
       matchesGoldenFile(
         'goldens/app-server-controls-failed-light-1440x900.png',
       ),
@@ -211,11 +210,7 @@ void main() {
       observationFactory: driver.factory,
       configurationDriver: configurations,
     );
-    final configurationTab = find.byKey(
-      const Key('service-tab-configuration-gateway'),
-    );
-    await tester.ensureVisible(configurationTab);
-    await tester.tap(configurationTab);
+    await tester.tap(find.byKey(const Key('workspace-nav-settings')));
     await tester.pumpAndSettle();
     await tester.scrollUntilVisible(
       find.byKey(const Key('configuration-failed-attempt-gateway')),
@@ -224,7 +219,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     await expectLater(
-      find.byType(Scaffold),
+      find.byKey(const Key('desktop-window-frame')),
       matchesGoldenFile('goldens/configuration-failed-light-1440x900.png'),
     );
   });
@@ -244,7 +239,7 @@ void main() {
       ),
     );
     await expectLater(
-      find.byType(Scaffold),
+      find.byKey(const Key('desktop-window-frame')),
       matchesGoldenFile('goldens/disconnected-light-1024x720.png'),
     );
   });
@@ -295,7 +290,7 @@ void main() {
       observationFactory: driver.factory,
     );
     await expectLater(
-      find.byType(Scaffold),
+      find.byKey(const Key('desktop-window-frame')),
       matchesGoldenFile('goldens/stack-stop-waiting-light-1440x900.png'),
     );
   });
@@ -311,7 +306,7 @@ void main() {
       observationFactory: driver.factory,
     );
     await expectLater(
-      find.byType(Scaffold),
+      find.byKey(const Key('desktop-window-frame')),
       matchesGoldenFile('goldens/stack-stop-waiting-dark-1440x900.png'),
     );
   });
@@ -327,7 +322,7 @@ void main() {
       observationFactory: driver.factory,
     );
     await expectLater(
-      find.byType(Scaffold),
+      find.byKey(const Key('desktop-window-frame')),
       matchesGoldenFile('goldens/stack-stop-waiting-light-1024x720.png'),
     );
   });
@@ -377,7 +372,8 @@ Future<void> _pumpGolden(
           : ThemeMode.light,
     ),
   );
-  await tester.pumpAndSettle();
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 350));
 }
 
 final class _FixedConnector implements SupervisorConnector {

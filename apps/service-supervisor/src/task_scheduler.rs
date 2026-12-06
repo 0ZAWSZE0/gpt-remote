@@ -167,6 +167,17 @@ pub trait TaskSchedulerPort: Send + Sync {
     fn set_logon_trigger_enabled(&self, enabled: bool) -> Result<TaskSnapshot>;
 }
 
+/// Removes any pre-existing Windows Task Scheduler logon task for Service
+/// Supervisor from prior versions so it no longer auto-starts independently
+/// of the Operations App. Returns `true` if a task existed and was removed.
+pub fn cleanup_retired_supervisor_task(task: &dyn TaskSchedulerPort) -> Result<bool> {
+    if task.query()?.is_some() {
+        task.remove()?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 pub fn current_user_sid() -> Result<String> {
     platform::current_user_sid()
 }

@@ -144,4 +144,101 @@ void main() {
       NetworkReadinessOverall.pass,
     );
   });
+  test(
+    'loads and updates the WebUI password without exposing credentials',
+    () async {
+      final observations = ObservationStreamDriver(<EventEnvelope>[
+        testEnvelope(
+          eventType: EventType.snapshot,
+          payload: testSnapshot(<ServiceObservation>[testGatewayObservation()])
+              .toJson(),
+        ),
+      ]);
+      final configurations = ConfigurationClientDriver(
+        gatewayPassword: const GatewayPasswordStatus(
+          configured: true,
+          password: 'current-password',
+        ),
+      );
+      final operations = OperationClientDriver(
+        onSubmit:
+            ({
+              required serviceId,
+              required action,
+              required clientOperationId,
+              confirmation,
+            }) async => testOperation(
+              serviceId: serviceId,
+              action: action,
+              status: OperationStatus.succeeded,
+            ),
+      );
+      final controller = ServiceTreeController(
+        session: testConnectedSession(),
+        clientFactory: observations.factory,
+        operationClientFactory: operations.factory,
+        configurationClientFactory: configurations.factory,
+      );
+      addTearDown(() async {
+        controller.dispose();
+        await observations.dispose();
+      });
+
+      controller.start();
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(controller.gatewayPassword?.configured, isTrue);
+      expect(configurations.passwordReads, 1);
+
+      await controller.saveGatewayPassword(newPassword: 'new-password');
+
+      expect(configurations.passwordSaves, 1);
+      expect(configurations.lastNewPassword, 'new-password');
+      expect(controller.gatewayPassword?.configured, isTrue);
+      expect(controller.gatewayPassword?.password, 'new-password');
+      expect(controller.passwordSuccess, contains('所有已有网页登录会话均已退出'));
+      expect(controller.passwordError, isNull);
+    },
+  );
+  test('retries a transient WebUI password load failure', () async {
+    final observations = ObservationStreamDriver(<EventEnvelope>[
+      testEnvelope(
+        eventType: EventType.snapshot,
+        payload: testSnapshot(<ServiceObservation>[testGatewayObservation()])
+            .toJson(),
+      ),
+    ]);
+    final configurations = ConfigurationClientDriver(
+      gatewayPassword: const GatewayPasswordStatus(
+        configured: true,
+        password: 'current-password',
+      ),
+    )..passwordReadFailures = 1;
+    final operations = OperationClientDriver(
+      onSubmit: ({
+        required serviceId,
+        required action,
+        required clientOperationId,
+        confirmation,
+      }) async => testOperation(),
+    );
+    final controller = ServiceTreeController(
+      session: testConnectedSession(),
+      clientFactory: observations.factory,
+      operationClientFactory: operations.factory,
+      configurationClientFactory: configurations.factory,
+    );
+    addTearDown(() async {
+      controller.dispose();
+      await observations.dispose();
+    });
+
+    controller.start();
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+
+    expect(configurations.passwordReads, 2);
+    expect(controller.gatewayPassword?.configured, isTrue);
+    expect(controller.passwordError, isNull);
+  });
 }

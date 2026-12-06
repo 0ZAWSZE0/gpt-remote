@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Outlet } from "@tanstack/react-router";
-import { AlertTriangle, CheckCircle2, ShieldAlert, X } from "lucide-react";
+import { toastManager } from "@/components/ui/toast";
 import { useGateway } from "./gateway-context";
 import { useWorkspace } from "./workspace-context";
 import { Sidebar } from "./sidebar";
@@ -13,14 +13,27 @@ interface NotificationToast {
 
 function ErrorToast() {
   const { lastError, clearError } = useGateway();
-  if (!lastError) return null;
-  return (
-    <div className="error-toast" role="alert">
-      <AlertTriangle size={17} />
-      <span>{lastError}</span>
-      <button className="icon-button" onClick={clearError} aria-label="Dismiss error"><X size={15} /></button>
-    </div>
-  );
+  useEffect(() => {
+    if (!lastError) return;
+    toastManager.add({
+      type: "error",
+      title: lastError,
+      timeout: 8_000,
+      onClose: clearError,
+    });
+  }, [clearError, lastError]);
+  return null;
+}
+
+function pushToasts(additions: NotificationToast[]) {
+  for (const toast of additions) {
+    toastManager.add({
+      id: toast.id,
+      type: toast.kind === "approval" ? "warning" : "success",
+      title: toast.message,
+      timeout: 6_000,
+    });
+  }
 }
 
 function stripTitleBadge(value: string): string {
@@ -29,7 +42,6 @@ function stripTitleBadge(value: string): string {
 
 function GlobalNotifications() {
   const { notifications, serverRequests } = useGateway();
-  const [toasts, setToasts] = useState<NotificationToast[]>([]);
   const [unread, setUnread] = useState(0);
   const seenNotifications = useRef(new Set<string>());
   const seenRequests = useRef(new Set<string>());
@@ -41,32 +53,39 @@ function GlobalNotifications() {
       const id = `${event.hostId}:${event.seq}`;
       if (seenNotifications.current.has(id)) continue;
       seenNotifications.current.add(id);
-      const turn = event.params.turn && typeof event.params.turn === "object"
-        ? event.params.turn as Record<string, unknown>
-        : null;
-      const turnId = typeof event.params.turnId === "string"
-        ? event.params.turnId
-        : typeof turn?.id === "string"
-          ? turn.id
+      const turn =
+        event.params.turn && typeof event.params.turn === "object"
+          ? (event.params.turn as Record<string, unknown>)
           : null;
+      const turnId =
+        typeof event.params.turnId === "string"
+          ? event.params.turnId
+          : typeof turn?.id === "string"
+            ? turn.id
+            : null;
       const completionKey = `${event.hostId}:${turnId ?? event.seq}`;
       const turnStatus = typeof turn?.status === "string" ? turn.status : null;
-      if ((event.method === "turn/completed" || event.method === "turn/interrupted") && !seenCompletionKeys.current.has(completionKey)) {
+      if (
+        (event.method === "turn/completed" ||
+          event.method === "turn/interrupted") &&
+        !seenCompletionKeys.current.has(completionKey)
+      ) {
         seenCompletionKeys.current.add(completionKey);
         additions.push({
           id: `complete:${completionKey}`,
           kind: "complete",
-          message: event.method === "turn/interrupted" || turnStatus === "interrupted"
-            ? "Codex turn was interrupted."
-            : turnStatus === "failed"
-              ? "Codex turn failed."
-              : "Codex finished a turn.",
+          message:
+            event.method === "turn/interrupted" || turnStatus === "interrupted"
+              ? "Codex 本轮已中断。"
+              : turnStatus === "failed"
+                ? "Codex 本轮执行失败。"
+                : "Codex 已完成本轮。",
         });
       }
     }
     if (additions.length === 0) return;
     if (document.hidden) setUnread((value) => value + additions.length);
-    setToasts((current) => [...current, ...additions].slice(-3));
+    pushToasts(additions);
   }, [notifications]);
 
   useEffect(() => {
@@ -77,44 +96,48 @@ function GlobalNotifications() {
       additions.push({
         id: `approval:${request.id}`,
         kind: "approval",
-        message: "Codex is waiting for your approval.",
+        message: "Codex 正在等待你的批准。",
       });
     }
     if (additions.length === 0) return;
     if (document.hidden) setUnread((value) => value + additions.length);
-    setToasts((current) => [...current, ...additions].slice(-3));
+    pushToasts(additions);
   }, [serverRequests]);
 
   useEffect(() => {
     const handleTurnFinished = (raw: Event) => {
-      const detail = (raw as CustomEvent<{ hostId?: string; turnId?: string; status?: string }>).detail;
+      const detail = (
+        raw as CustomEvent<{
+          hostId?: string;
+          turnId?: string;
+          status?: string;
+        }>
+      ).detail;
       if (!detail?.hostId || !detail.turnId) return;
       const key = `${detail.hostId}:${detail.turnId}`;
       if (seenCompletionKeys.current.has(key)) return;
       seenCompletionKeys.current.add(key);
       if (document.hidden) setUnread((value) => value + 1);
-      setToasts((current) => [
-        ...current,
+      pushToasts([
         {
           id: `complete:${key}`,
-          kind: "complete" as const,
-          message: detail.status === "interrupted"
-            ? "Codex turn was interrupted."
-            : detail.status === "failed"
-              ? "Codex turn failed."
-              : "Codex finished a turn.",
+          kind: "complete",
+          message:
+            detail.status === "interrupted"
+              ? "Codex 本轮已中断。"
+              : detail.status === "failed"
+                ? "Codex 本轮执行失败。"
+                : "Codex 已完成本轮。",
         },
-      ].slice(-3));
+      ]);
     };
     window.addEventListener("gpt-remote:turn-finished", handleTurnFinished);
-    return () => window.removeEventListener("gpt-remote:turn-finished", handleTurnFinished);
+    return () =>
+      window.removeEventListener(
+        "gpt-remote:turn-finished",
+        handleTurnFinished
+      );
   }, []);
-  useEffect(() => {
-    if (toasts.length === 0) return;
-    const timer = window.setTimeout(() => setToasts([]), 6_000);
-    return () => window.clearTimeout(timer);
-  }, [toasts]);
-
   useEffect(() => {
     const handleVisibility = () => {
       if (!document.hidden) setUnread(0);
@@ -138,40 +161,33 @@ function GlobalNotifications() {
     };
     applyBadge();
     const observer = new MutationObserver(applyBadge);
-    observer.observe(title, { childList: true, subtree: true, characterData: true });
+    observer.observe(title, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
     return () => {
       observer.disconnect();
       document.title = stripTitleBadge(document.title);
     };
   }, [unread]);
 
-  if (toasts.length === 0) return null;
-  return (
-    <div className="notification-stack" aria-live="polite">
-      {toasts.map((toast) => (
-        <div className={`notification-toast ${toast.kind}`} key={toast.id} role="status">
-          {toast.kind === "approval" ? <ShieldAlert size={18} /> : <CheckCircle2 size={18} />}
-          <span>{toast.message}</span>
-          <button
-            className="icon-button"
-            aria-label="Dismiss notification"
-            onClick={() => setToasts((current) => current.filter((item) => item.id !== toast.id))}
-          >
-            <X size={15} />
-          </button>
-        </div>
-      ))}
-    </div>
-  );
+  return null;
 }
 
 export function AppShell({ children }: { children: ReactNode }) {
   const { sidebarOpen, closeSidebar } = useWorkspace();
   return (
-    <div className="app-shell">
+    <div className="app-shell flex h-dvh w-full overflow-hidden bg-background">
       <Sidebar />
-      {sidebarOpen ? <button className="sidebar-scrim" aria-label="Close sidebar" onClick={closeSidebar} /> : null}
-      <main className="workspace">
+      {sidebarOpen ? (
+        <button
+          className="sidebar-scrim fixed inset-0 z-30 hidden bg-black/50 backdrop-blur-[2px] mobile:block"
+          aria-label="关闭侧边栏"
+          onClick={closeSidebar}
+        />
+      ) : null}
+      <main className="workspace flex min-w-0 flex-1 flex-col">
         {children ?? <Outlet />}
       </main>
       <GlobalNotifications />

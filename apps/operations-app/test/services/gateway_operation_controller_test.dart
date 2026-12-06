@@ -26,7 +26,7 @@ void main() {
 
     await _confirmStop(tester);
 
-    expect(find.textContaining('操作 running'), findsOneWidget);
+    expect(find.textContaining('停止网关进行中'), findsOneWidget);
     observationDriver.emit(
       testEnvelope(
         eventType: EventType.operation,
@@ -39,10 +39,10 @@ void main() {
         ).toJson(),
       ),
     );
-    await tester.pumpAndSettle();
+    await _pumpFrames(tester);
 
-    expect(find.byKey(const Key('operation-result-banner')), findsOneWidget);
-    expect(find.textContaining('操作结果：succeeded'), findsOneWidget);
+    expect(find.byKey(const Key('app-notification-toast')), findsOneWidget);
+    expect(find.textContaining('停止网关成功'), findsOneWidget);
   });
 
   testWidgets(
@@ -74,10 +74,10 @@ void main() {
       expect(cancel, findsOneWidget);
       expect(find.textContaining('进程变更后取消请求会被拒绝'), findsOneWidget);
       await tester.tap(cancel);
-      await tester.pumpAndSettle();
+      await _pumpFrames(tester);
 
       expect(cancelled, <String>['operation-1234']);
-      expect(find.textContaining('操作结果：cancelled'), findsOneWidget);
+      expect(find.textContaining('停止网关已取消'), findsOneWidget);
       expect(
         find.byKey(const Key('operation-progress-operation-1234')),
         findsNothing,
@@ -110,9 +110,9 @@ void main() {
 
     await _confirmStop(tester);
 
-    expect(find.byKey(const Key('operation-error-banner')), findsOneWidget);
+    expect(find.byKey(const Key('app-notification-toast')), findsOneWidget);
     expect(find.textContaining('operation_in_progress'), findsOneWidget);
-    expect(find.byKey(const Key('retry-operation')), findsOneWidget);
+    expect(find.byKey(const Key('app-notification-action')), findsOneWidget);
   });
 
   testWidgets(
@@ -141,10 +141,9 @@ void main() {
           ).toJson(),
         ),
       );
-      await tester.pumpAndSettle();
+      await _pumpFrames(tester);
 
-      expect(find.textContaining('操作结果：stop-timed-out'), findsOneWidget);
-      expect(find.textContaining('Force Stop is required'), findsOneWidget);
+      expect(find.textContaining('停止网关超时，需要使用强制停止。'), findsOneWidget);
     },
   );
 
@@ -171,7 +170,7 @@ void main() {
     );
 
     await tester.tap(find.byKey(const Key('operation-start-gateway')));
-    await tester.pumpAndSettle();
+    await _pumpFrames(tester);
     observationDriver.emit(
       testEnvelope(
         eventType: EventType.operation,
@@ -184,9 +183,9 @@ void main() {
         ).toJson(),
       ),
     );
-    await tester.pumpAndSettle();
+    await _pumpFrames(tester);
 
-    expect(find.textContaining('操作结果：failed'), findsOneWidget);
+    expect(find.textContaining('启动网关失败'), findsOneWidget);
     expect(find.textContaining('did not become healthy'), findsOneWidget);
   });
 
@@ -230,13 +229,13 @@ void main() {
       );
 
       await tester.tap(find.byKey(const Key('operation-start-gateway')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('retry-operation')));
-      await tester.pumpAndSettle();
+      await _pumpFrames(tester);
+      await tester.tap(find.byKey(const Key('app-notification-action')));
+      await _pumpFrames(tester);
 
-      expect(find.byKey(const Key('operation-result-banner')), findsOneWidget);
-      expect(find.textContaining('操作结果：succeeded'), findsOneWidget);
-      expect(find.textContaining('操作 running'), findsNothing);
+      expect(find.byKey(const Key('app-notification-toast')), findsOneWidget);
+      expect(find.textContaining('启动网关成功'), findsOneWidget);
+      expect(find.textContaining('启动网关进行中'), findsNothing);
     },
   );
 
@@ -269,7 +268,7 @@ void main() {
         services: services,
       );
 
-      expect(find.text('部分降级 · degraded', skipOffstage: false), findsOneWidget);
+      expect(find.text('有服务需处理', skipOffstage: false), findsOneWidget);
       observationDriver.emit(
         testEnvelope(
           eventType: EventType.serviceObservation,
@@ -284,10 +283,10 @@ void main() {
           ).toJson(),
         ),
       );
-      await tester.pumpAndSettle();
+      await _pumpFrames(tester);
 
-      expect(find.text('部分降级 · degraded', skipOffstage: false), findsOneWidget);
-      expect(find.textContaining('unhealthy · unhealthy'), findsNothing);
+      expect(find.text('有服务需处理', skipOffstage: false), findsOneWidget);
+      expect(find.text('整体异常', skipOffstage: false), findsNothing);
     },
   );
 
@@ -315,7 +314,7 @@ void main() {
       );
 
       await tester.tap(find.byKey(const Key('operation-start-gateway')));
-      await tester.pumpAndSettle();
+      await _pumpFrames(tester);
       observationDriver.emit(
         testEnvelope(
           eventType: EventType.operation,
@@ -328,13 +327,13 @@ void main() {
           ).toJson(),
         ),
       );
-      await tester.pumpAndSettle();
+      await _pumpFrames(tester);
       response.complete(testOperation(action: OperationAction.start));
-      await tester.pumpAndSettle();
+      await _pumpFrames(tester);
 
-      expect(find.byKey(const Key('operation-result-banner')), findsOneWidget);
-      expect(find.textContaining('操作结果：succeeded'), findsOneWidget);
-      expect(find.textContaining('操作 running'), findsNothing);
+      expect(find.byKey(const Key('app-notification-toast')), findsOneWidget);
+      expect(find.textContaining('启动网关成功'), findsOneWidget);
+      expect(find.textContaining('启动网关进行中'), findsNothing);
     },
   );
 
@@ -372,10 +371,10 @@ void main() {
     );
 
     await tester.tap(find.byKey(const Key('operation-start-gateway')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const Key('retry-operation')), findsOneWidget);
-    await tester.tap(find.byKey(const Key('retry-operation')));
-    await tester.pumpAndSettle();
+    await _pumpFrames(tester);
+    expect(find.byKey(const Key('app-notification-action')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('app-notification-action')));
+    await _pumpFrames(tester);
 
     expect(operationClient.submittedClientOperationIds, hasLength(2));
     expect(
@@ -411,7 +410,7 @@ Future<ObservationStreamDriver> _pumpApp(
       configurationClientFactory: configurationDriver.factory,
     ),
   );
-  await tester.pumpAndSettle();
+  await _pumpFrames(tester);
   return observationDriver;
 }
 
@@ -419,9 +418,9 @@ Future<void> _confirmStop(WidgetTester tester) async {
   final stop = find.byKey(const Key('operation-stop-gateway'));
   await tester.ensureVisible(stop);
   await tester.tap(stop);
-  await tester.pumpAndSettle();
+  await _pumpFrames(tester);
   await tester.tap(find.byKey(const Key('confirm-operation')));
-  await tester.pumpAndSettle();
+  await _pumpFrames(tester);
 }
 
 final class _FixedConnector implements SupervisorConnector {
@@ -431,4 +430,11 @@ final class _FixedConnector implements SupervisorConnector {
 
   @override
   Future<SupervisorConnectionResult> connect() async => result;
+}
+
+Future<void> _pumpFrames(WidgetTester tester) async {
+  await tester.pump();
+  for (var i = 0; i < 12; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
 }

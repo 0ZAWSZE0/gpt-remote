@@ -195,7 +195,11 @@ for (const field of [
   );
 }
 
-for (const route of ["/v1/services/{id}/configuration", "/v1/settings"]) {
+for (const route of [
+  "/v1/services/{id}/configuration",
+  "/v1/settings",
+  "/v1/gateway/password",
+]) {
   const pathItem = openapi.paths?.[route];
   assert(pathItem?.get, route + " GET operation is required");
   assert(pathItem?.put, route + " PUT operation is required");
@@ -215,6 +219,8 @@ for (const name of [
   "ServiceConfigurationState",
   "GlobalSettings",
   "GlobalSettingsState",
+  "GatewayPasswordStatus",
+  "GatewayPasswordUpdateRequest",
 ]) {
   const schema = openapi.components?.schemas?.[name];
   assert(schema?.type === "object", name + " must be an object schema");

@@ -1,4 +1,12 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import type { HostSummary, LeaseState } from "@gpt-remote/protocol";
 import type { ServerRequest } from "./types";
 import type { ConnectionState, NotificationEvent } from "./realtime";
@@ -16,7 +24,7 @@ export interface GatewayContextValue {
     hostId: string,
     id: string,
     result?: unknown,
-    error?: { code: number; message: string },
+    error?: { code: number; message: string }
   ): void;
   clearError(): void;
 }
@@ -35,12 +43,15 @@ function leaseKey(hostId: string, threadId: string): string {
 
 export function GatewayProvider({ children }: { children: ReactNode }) {
   const [hosts, setHosts] = useState<HostSummary[]>([]);
-  const [connectionState, setConnectionState] = useState<ConnectionState>("connecting");
+  const [connectionState, setConnectionState] =
+    useState<ConnectionState>("connecting");
   const [notifications, setNotifications] = useState<NotificationEvent[]>([]);
   const [serverRequests, setServerRequests] = useState<ServerRequest[]>([]);
   const [leases, setLeases] = useState<Record<string, LeaseState>>({});
   const [lastError, setLastError] = useState<string | null>(null);
-  const socketRef = useState<{ current: import("./realtime").GatewaySocket | null }>(() => ({ current: null }))[0];
+  const socketRef = useState<{
+    current: import("./realtime").GatewaySocket | null;
+  }>(() => ({ current: null }))[0];
 
   useEffect(() => {
     let active = true;
@@ -57,7 +68,10 @@ export function GatewayProvider({ children }: { children: ReactNode }) {
           });
         },
         onLease: (lease) => {
-          setLeases((current) => ({ ...current, [leaseKey(lease.hostId, lease.threadId)]: lease }));
+          setLeases((current) => ({
+            ...current,
+            [leaseKey(lease.hostId, lease.threadId)]: lease,
+          }));
         },
         onLeaseReleased: (hostId, threadId) => {
           setLeases((current) => {
@@ -68,7 +82,12 @@ export function GatewayProvider({ children }: { children: ReactNode }) {
         },
         onNotification: (event) => {
           setNotifications((current) => {
-            if (current.some((item) => item.hostId === event.hostId && item.seq === event.seq)) return current;
+            if (
+              current.some(
+                (item) => item.hostId === event.hostId && item.seq === event.seq
+              )
+            )
+              return current;
             return [...current.slice(-1499), event];
           });
         },
@@ -79,7 +98,9 @@ export function GatewayProvider({ children }: { children: ReactNode }) {
           });
         },
         onServerRequestResolved: (id) => {
-          setServerRequests((current) => current.filter((item) => item.id !== id));
+          setServerRequests((current) =>
+            current.filter((item) => item.id !== id)
+          );
         },
         onError: (message) => setLastError(message),
       });
@@ -93,23 +114,34 @@ export function GatewayProvider({ children }: { children: ReactNode }) {
     };
   }, [socketRef]);
 
-  const request = useCallback(async (hostId: string, method: string, params: unknown) => {
-    const socket = socketRef.current;
-    if (!socket) throw new Error("Gateway is not connected");
-    return socket.request(hostId, method, params);
-  }, [socketRef]);
+  const request = useCallback(
+    async (hostId: string, method: string, params: unknown) => {
+      const socket = socketRef.current;
+      if (!socket) throw new Error("网关未连接");
+      return socket.request(hostId, method, params);
+    },
+    [socketRef]
+  );
 
-  const acquireLease = useCallback(async (hostId: string, threadId: string) => {
-    const socket = socketRef.current;
-    if (!socket) throw new Error("Gateway is not connected");
-    return socket.acquireLease(hostId, threadId);
-  }, [socketRef]);
+  const acquireLease = useCallback(
+    async (hostId: string, threadId: string) => {
+      const socket = socketRef.current;
+      if (!socket) throw new Error("网关未连接");
+      return socket.acquireLease(hostId, threadId);
+    },
+    [socketRef]
+  );
 
   const respondToServerRequest = useCallback(
-    (hostId: string, id: string, result?: unknown, error?: { code: number; message: string }) => {
+    (
+      hostId: string,
+      id: string,
+      result?: unknown,
+      error?: { code: number; message: string }
+    ) => {
       socketRef.current?.sendServerResponse(hostId, id, result, error);
     },
-    [socketRef],
+    [socketRef]
   );
 
   const value = useMemo<GatewayContextValue>(
@@ -125,8 +157,20 @@ export function GatewayProvider({ children }: { children: ReactNode }) {
       respondToServerRequest,
       clearError: () => setLastError(null),
     }),
-    [hosts, connectionState, notifications, serverRequests, leases, lastError, request, acquireLease, respondToServerRequest],
+    [
+      hosts,
+      connectionState,
+      notifications,
+      serverRequests,
+      leases,
+      lastError,
+      request,
+      acquireLease,
+      respondToServerRequest,
+    ]
   );
 
-  return <GatewayContext.Provider value={value}>{children}</GatewayContext.Provider>;
+  return (
+    <GatewayContext.Provider value={value}>{children}</GatewayContext.Provider>
+  );
 }

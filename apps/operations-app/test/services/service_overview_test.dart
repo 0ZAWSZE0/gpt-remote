@@ -1,11 +1,14 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:forui/forui.dart';
 import 'package:gpt_remote_operations/features/services/operations_overview.dart';
+import 'package:gpt_remote_operations/theme/app_theme.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:operations_protocol/operations_protocol.dart';
 
 import '../support/service_fixtures.dart';
 
 void main() {
+  final statusColors = AppTheme.buildForui(Brightness.light).statusColors;
   testWidgets(
     'stopped, unhealthy, and unknown Gateway states have distinct accessible indicators',
     (tester) async {
@@ -19,16 +22,14 @@ void main() {
       expect(find.text('stopped'), findsNWidgets(2));
       expect(find.text('已停止'), findsOneWidget);
       expect(
-        find.bySemanticsLabel(
-          'Gateway，生命周期状态：stopped，健康状态：unknown，期望状态：stopped',
-        ),
+        find.bySemanticsLabel('网关，生命周期状态：stopped，健康状态：unknown，期望状态：stopped'),
         findsOneWidget,
       );
       final stoppedIcon = tester.widget<Icon>(
         find.byKey(const Key('health-indicator-gateway')),
       );
-      expect(stoppedIcon.icon, Icons.stop_circle_outlined);
-      expect(stoppedIcon.color, const Color(0xFF5F6368));
+      expect(stoppedIcon.icon, FLucideIcons.circleStop);
+      expect(stoppedIcon.color, statusColors.unknown);
 
       final unhealthy = testGatewayObservation(
         healthState: HealthState.unhealthy,
@@ -40,15 +41,15 @@ void main() {
       expect(find.textContaining('gateway_invalid_response'), findsOneWidget);
       expect(
         find.bySemanticsLabel(
-          'Gateway，生命周期状态：running，健康状态：unhealthy，期望状态：running，失败分类：gateway_invalid_response，实例：managed',
+          '网关，生命周期状态：running，健康状态：unhealthy，期望状态：running，失败分类：gateway_invalid_response，实例：managed',
         ),
         findsOneWidget,
       );
       final unhealthyIcon = tester.widget<Icon>(
         find.byKey(const Key('health-indicator-gateway')),
       );
-      expect(unhealthyIcon.icon, Icons.error);
-      expect(unhealthyIcon.color, const Color(0xFFB3261E));
+      expect(unhealthyIcon.icon, FLucideIcons.circleAlert);
+      expect(unhealthyIcon.color, statusColors.stopped);
 
       final unknown = testGatewayObservation(healthState: HealthState.unknown);
       await _pumpOverview(tester, unknown);
@@ -57,8 +58,8 @@ void main() {
       final unknownIcon = tester.widget<Icon>(
         find.byKey(const Key('health-indicator-gateway')),
       );
-      expect(unknownIcon.icon, Icons.help_outline);
-      expect(unknownIcon.color, const Color(0xFF9A6700));
+      expect(unknownIcon.icon, FLucideIcons.circleQuestionMark);
+      expect(unknownIcon.color, statusColors.degraded);
 
       expect(stoppedIcon.color, isNot(unhealthyIcon.color));
       expect(unhealthyIcon.color, isNot(unknownIcon.color));
@@ -86,7 +87,11 @@ void main() {
       ];
       await tester.pumpWidget(
         MaterialApp(
-          theme: ThemeData(useMaterial3: true),
+          theme: AppTheme.build(Brightness.light),
+          builder: (context, child) => FTheme(
+            data: AppTheme.buildForui(Brightness.light),
+            child: child ?? const SizedBox.shrink(),
+          ),
           home: Scaffold(
             body: ServiceOverview(snapshot: testSnapshot(services)),
           ),
@@ -94,21 +99,21 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('degraded'), findsOneWidget);
-      expect(find.text('Gateway 连接'), findsOneWidget);
+      expect(find.text('有服务需处理'), findsOneWidget);
+      expect(find.text('网关连接'), findsOneWidget);
       expect(find.text('disconnected'), findsOneWidget);
       expect(find.text('初始化状态'), findsOneWidget);
       expect(find.text('failed'), findsNWidgets(2));
       expect(find.textContaining('app_server_start_failed'), findsOneWidget);
       expect(
         find.bySemanticsLabel(
-          'Host Agent，生命周期状态：running，健康状态：healthy，期望状态：running，Gateway 连接：disconnected，实例：managed',
+          '本机助手，生命周期状态：running，健康状态：healthy，期望状态：running，网关连接：disconnected，实例：managed',
         ),
         findsOneWidget,
       );
       expect(
         find.bySemanticsLabel(
-          'Codex app-server，生命周期状态：failed，健康状态：unhealthy，期望状态：running，初始化状态：failed，失败分类：app_server_start_failed，实例：managed',
+          'Codex 引擎，生命周期状态：failed，健康状态：unhealthy，期望状态：running，初始化状态：failed，失败分类：app_server_start_failed，实例：managed',
         ),
         findsOneWidget,
       );
@@ -136,7 +141,11 @@ void main() {
       ];
       await tester.pumpWidget(
         MaterialApp(
-          theme: ThemeData(useMaterial3: true),
+          theme: AppTheme.build(Brightness.light),
+          builder: (context, child) => FTheme(
+            data: AppTheme.buildForui(Brightness.light),
+            child: child ?? const SizedBox.shrink(),
+          ),
           home: Scaffold(
             body: ServiceOverview(snapshot: testSnapshot(services)),
           ),
@@ -144,10 +153,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Gateway'), findsOneWidget);
-      expect(find.text('Host Agent'), findsOneWidget);
-      expect(find.text('Codex app-server'), findsOneWidget);
-      expect(find.byIcon(Icons.subdirectory_arrow_right), findsOneWidget);
+      expect(find.text('网关'), findsOneWidget);
+      expect(find.text('本机助手'), findsOneWidget);
+      expect(find.text('Codex 引擎'), findsOneWidget);
+      expect(find.byIcon(FLucideIcons.cornerDownRight), findsOneWidget);
       expect(find.text('unmanaged'), findsOneWidget);
       expect(find.text('外部实例'), findsOneWidget);
     },
@@ -178,7 +187,11 @@ void main() {
     (tester) async {
       await tester.pumpWidget(
         MaterialApp(
-          theme: ThemeData(useMaterial3: true),
+          theme: AppTheme.build(Brightness.light),
+          builder: (context, child) => FTheme(
+            data: AppTheme.buildForui(Brightness.light),
+            child: child ?? const SizedBox.shrink(),
+          ),
           home: Scaffold(
             body: ServiceOverview(
               snapshot: testSnapshot(<ServiceObservation>[
@@ -234,7 +247,7 @@ void main() {
                     retentionBytes: 2097152,
                   ),
               logEvents: const Stream<LogExcerpt>.empty(),
-              gatewayConfigurationWorkspace: const Text('Gateway 专属配置'),
+              gatewayConfigurationWorkspace: const Text('网关专属配置'),
             ),
           ),
         ),
@@ -267,7 +280,7 @@ void main() {
         find.byKey(const Key('service-tab-configuration-gateway')),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Gateway 专属配置'), findsOneWidget);
+      expect(find.text('网关专属配置'), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('service-tab-overview-gateway')));
       await tester.pumpAndSettle();
@@ -286,7 +299,11 @@ Future<void> _pumpOverview(
   addTearDown(tester.view.resetDevicePixelRatio);
   await tester.pumpWidget(
     MaterialApp(
-      theme: ThemeData(useMaterial3: true),
+      theme: AppTheme.build(Brightness.light),
+      builder: (context, child) => FTheme(
+        data: AppTheme.buildForui(Brightness.light),
+        child: child ?? const SizedBox.shrink(),
+      ),
       home: Scaffold(
         body: ServiceOverview(
           snapshot: testSnapshot(<ServiceObservation>[observation]),

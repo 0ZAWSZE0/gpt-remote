@@ -557,6 +557,8 @@ impl ObservationStore {
                 LifecycleState::Running | LifecycleState::Stopping | LifecycleState::StopTimedOut
             ))
         .then_some(InstanceKind::Managed);
+        let turn_count_changed =
+            runtime.observation.active_turn_count != app_server.active_turn_count;
         let changed = runtime.observation.lifecycle_state != lifecycle_state
             || runtime.observation.health_state != health_state
             || runtime.observation.failure_category != app_server.failure_category
@@ -569,6 +571,7 @@ impl ObservationStore {
         runtime.observation.initialization_state = Some(app_server.initialization_state);
         runtime.observation.instance_kind = expected_instance_kind;
         runtime.observation.instance_id = app_server.instance_id.clone();
+        runtime.observation.active_turn_count = app_server.active_turn_count;
         runtime.observation.health_evidence = match health_state {
             HealthState::Healthy => Some(HealthEvidence {
                 result: HealthProbeResult::Healthy,
@@ -609,6 +612,8 @@ impl ObservationStore {
             {
                 inner.notify_recovery(index);
             }
+        } else if turn_count_changed {
+            inner.publish_observation(index);
         }
     }
 
@@ -621,7 +626,8 @@ impl ObservationStore {
         let changed = runtime.observation.lifecycle_state != LifecycleState::Unknown
             || runtime.observation.health_state != HealthState::Unknown
             || runtime.observation.failure_category != Some(failure_category)
-            || runtime.observation.initialization_state.is_some();
+            || runtime.observation.initialization_state.is_some()
+            || runtime.observation.active_turn_count != 0;
         if !changed {
             return;
         }
@@ -632,6 +638,7 @@ impl ObservationStore {
         runtime.observation.instance_kind = None;
         runtime.observation.instance_id = None;
         runtime.observation.health_evidence = None;
+        runtime.observation.active_turn_count = 0;
         inner.publish_state_change(
             index,
             ServiceEventKind::Process,
@@ -796,7 +803,7 @@ impl ObservationStore {
                 return Some(operation.clone());
             }
             operation.status = status;
-            operation.progress = progress.clamp(0.0, 1.0);
+            operation.progress = operation.progress.max(progress.clamp(0.0, 1.0));
             operation.message = Some(message.into());
             operation.updated_at = timestamp();
             (
@@ -1441,6 +1448,7 @@ fn initial_observation(
         restart_policy: definition.restart_policy.clone(),
         last_transition_at: timestamp(),
         current_operation_id: None,
+        active_turn_count: 0,
     }
 }
 

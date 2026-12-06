@@ -4,14 +4,18 @@ use service_supervisor::operations_contract::{
 };
 use service_supervisor::persistence::StateStore;
 use service_supervisor::settings::{EffectiveHealthSchedule, HealthSchedule, SettingsRuntime};
-use service_supervisor::task_scheduler::{TaskSchedulerPort, TaskSnapshot};
+use service_supervisor::task_scheduler::{
+    TaskSchedulerPort, TaskSnapshot, cleanup_retired_supervisor_task,
+};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[derive(Default)]
 struct FakeTaskState {
+    exists: bool,
     trigger_enabled: bool,
     applied: Vec<bool>,
+    removed_count: usize,
 }
 
 struct FakeTaskScheduler {
@@ -21,8 +25,10 @@ struct FakeTaskScheduler {
 impl FakeTaskScheduler {
     fn new(trigger_enabled: bool) -> (Self, Arc<Mutex<FakeTaskState>>) {
         let state = Arc::new(Mutex::new(FakeTaskState {
+            exists: true,
             trigger_enabled,
             applied: Vec::new(),
+            removed_count: 0,
         }));
         (
             Self {
@@ -40,6 +46,10 @@ impl TaskSchedulerPort for FakeTaskScheduler {
     }
 
     fn remove(&self) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        state.exists = false;
+        state.trigger_enabled = false;
+        state.removed_count += 1;
         Ok(())
     }
 
@@ -49,6 +59,9 @@ impl TaskSchedulerPort for FakeTaskScheduler {
 
     fn query(&self) -> Result<Option<TaskSnapshot>> {
         let state = self.state.lock().unwrap();
+        if !state.exists {
+            return Ok(None);
+        }
         Ok(Some(TaskSnapshot {
             task_path: "\\GPT Remote Operations\\test".to_string(),
             user_id: "test-user".to_string(),
@@ -146,10 +159,15 @@ fn settings_apply_health_cadence_and_both_login_triggers() {
     assert!(state.effects.log_retention.message.contains("3 days"));
     assert_eq!(state.effects.supervisor_login_start.observed, Some(false));
     assert_eq!(
+        state.effects.supervisor_login_start.status,
+        SettingEffectStatus::Applied
+    );
+    assert_eq!(
         state.effects.operations_app_login_start.observed,
         Some(true)
     );
-    assert_eq!(supervisor_state.lock().unwrap().applied, vec![false]);
+    assert!(supervisor_state.lock().unwrap().applied.is_empty());
+    assert_eq!(supervisor_state.lock().unwrap().removed_count, 1);
     assert_eq!(operations_app_state.lock().unwrap().applied, vec![true]);
     assert_eq!(store.global_settings().unwrap().settings, state.settings);
 }
@@ -255,11 +273,64 @@ fn missing_optional_task_is_reported_instead_of_claiming_success() {
 
     assert_eq!(
         state.effects.supervisor_login_start.status,
-        SettingEffectStatus::Failed
+        SettingEffectStatus::Unsupported
     );
-    assert_eq!(state.effects.supervisor_login_start.observed, None);
+    assert_eq!(state.effects.supervisor_login_start.observed, Some(false));
     assert_eq!(
         state.effects.operations_app_login_start.status,
         SettingEffectStatus::Failed
     );
+}
+
+#[test]
+fn retired_supervisor_login_start_does_not_enable_task_and_cleans_up_existing_task() {
+    let directory = tempfile::tempdir().expect("state directory");
+    let store = StateStore::open(directory.path()).expect("open state store");
+    bootstrap(&store, directory.path());
+    let (supervisor, supervisor_state) = FakeTaskScheduler::new(true);
+    let runtime = SettingsRuntime::new(
+        store,
+        HealthSchedule::new(EffectiveHealthSchedule {
+            probe_interval: Duration::from_secs(5),
+            stale_after: Duration::from_secs(15),
+        }),
+        Some(Arc::new(supervisor)),
+        None,
+    )
+    .expect("settings runtime");
+
+    let state = runtime
+        .save(GlobalSettings {
+            health_interval_seconds: 15,
+            log_retention_days: 7,
+            lan_address: None,
+            supervisor_login_start: true,
+            operations_app_login_start: false,
+        })
+        .expect("persist requested settings");
+
+    assert_eq!(
+        state.effects.supervisor_login_start.status,
+        SettingEffectStatus::Unsupported
+    );
+    assert_eq!(state.effects.supervisor_login_start.observed, Some(false));
+    let guard = supervisor_state.lock().unwrap();
+    assert!(guard.applied.is_empty());
+    assert!(!guard.exists);
+    assert_eq!(guard.removed_count, 1);
+}
+
+#[test]
+fn cleanup_retired_supervisor_task_removes_existing_task_and_is_idempotent() {
+    let (supervisor, supervisor_state) = FakeTaskScheduler::new(true);
+
+    let removed_first =
+        cleanup_retired_supervisor_task(&supervisor).expect("cleanup existing task");
+    let removed_second = cleanup_retired_supervisor_task(&supervisor).expect("cleanup absent task");
+
+    assert!(removed_first);
+    assert!(!removed_second);
+    let guard = supervisor_state.lock().unwrap();
+    assert!(!guard.exists);
+    assert_eq!(guard.removed_count, 1);
 }

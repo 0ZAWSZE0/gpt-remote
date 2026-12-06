@@ -11,7 +11,10 @@ import type {
   HostSummary,
   LeaseState,
 } from "@gpt-remote/protocol";
-import { parseAgentClientMessage, parseBrowserClientMessage } from "@gpt-remote/protocol";
+import {
+  parseAgentClientMessage,
+  parseBrowserClientMessage,
+} from "@gpt-remote/protocol";
 import type { Db } from "./db/index.js";
 import type { DatabaseContext } from "./db/index.js";
 import { hosts, leases, threadSummaries } from "./db/schema.js";
@@ -27,7 +30,8 @@ import { sha256Hex } from "./auth.js";
 
 // @noble/ed25519 v3 requires an explicit SHA-512 implementation. Node
 // crypto keeps verification dependency-free and works in the Gateway runtime.
-ed.hashes.sha512 = (message) => crypto.createHash("sha512").update(message).digest();
+ed.hashes.sha512 = (message) =>
+  crypto.createHash("sha512").update(message).digest();
 
 const LEASE_TTL_MS = 90_000;
 const ENROLLMENT_TTL_MS = 10 * 60_000;
@@ -40,8 +44,12 @@ export const REQUIRED_HOST_CAPABILITIES = [
   "lease",
 ] as const;
 
-export function missingHostCapabilities(capabilities: readonly string[]): string[] {
-  return REQUIRED_HOST_CAPABILITIES.filter((required) => !capabilities.includes(required));
+export function missingHostCapabilities(
+  capabilities: readonly string[]
+): string[] {
+  return REQUIRED_HOST_CAPABILITIES.filter(
+    (required) => !capabilities.includes(required)
+  );
 }
 
 export interface HostMetadata {
@@ -72,7 +80,12 @@ interface HostConnection extends HostDescriptor {
   lastSeq: number;
   pendingRpc: Map<
     string,
-    { browserConnectionId: string; browserRequestId: string; method: string; threadId: string | null }
+    {
+      browserConnectionId: string;
+      browserRequestId: string;
+      method: string;
+      threadId: string | null;
+    }
   >;
 }
 
@@ -89,7 +102,10 @@ function now(): number {
   return Date.now();
 }
 
-function send(socket: WebSocket, message: BrowserServerMessage | AgentServerMessage): void {
+function send(
+  socket: WebSocket,
+  message: BrowserServerMessage | AgentServerMessage
+): void {
   if (socket.readyState === 1) socket.send(JSON.stringify(message));
 }
 
@@ -104,7 +120,9 @@ export function enrollmentCodeHash(code: string): string {
 export function parseCapabilities(json: string): string[] {
   try {
     const value: unknown = JSON.parse(json);
-    return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+    return Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === "string")
+      : [];
   } catch {
     return [];
   }
@@ -166,7 +184,21 @@ export class HostRegistry {
   }
 
   listHostSummaries(): HostSummary[] {
-    return this.db.select().from(hosts).all().map((row) => this.toSummary(row.id));
+    return this.db
+      .select()
+      .from(hosts)
+      .all()
+      .map((row) => this.toSummary(row.id));
+  }
+
+  hasHost(hostId: string): boolean {
+    return Boolean(
+      this.db
+        .select({ id: hosts.id })
+        .from(hosts)
+        .where(eq(hosts.id, hostId))
+        .get()
+    );
   }
 
   private toSummary(hostId: string): HostSummary {
@@ -195,13 +227,21 @@ export class HostRegistry {
   }
 
   private broadcastHosts(): void {
-    const message: BrowserServerMessage = { type: "hosts", hosts: this.listHostSummaries() };
-    for (const browser of this.browserConnections.values()) send(browser.socket, message);
+    const message: BrowserServerMessage = {
+      type: "hosts",
+      hosts: this.listHostSummaries(),
+    };
+    for (const browser of this.browserConnections.values())
+      send(browser.socket, message);
   }
 
   private broadcastHostStatus(hostId: string): void {
-    const message: BrowserServerMessage = { type: "host.status", host: this.toSummary(hostId) };
-    for (const browser of this.browserConnections.values()) send(browser.socket, message);
+    const message: BrowserServerMessage = {
+      type: "host.status",
+      host: this.toSummary(hostId),
+    };
+    for (const browser of this.browserConnections.values())
+      send(browser.socket, message);
   }
 
   private getBrowser(connectionId: string): BrowserConnection | undefined {
@@ -219,14 +259,21 @@ export class HostRegistry {
     return true;
   }
 
-  private broadcastToHostSubscribers(hostId: string, message: BrowserServerMessage): void {
+  private broadcastToHostSubscribers(
+    hostId: string,
+    message: BrowserServerMessage
+  ): void {
     for (const browser of this.browserConnections.values()) {
       if (browser.subscriptions.has(hostId)) send(browser.socket, message);
     }
   }
 
   private releaseBrowserLeases(connectionId: string): void {
-    const rows = this.db.select().from(leases).where(eq(leases.connectionId, connectionId)).all();
+    const rows = this.db
+      .select()
+      .from(leases)
+      .where(eq(leases.connectionId, connectionId))
+      .all();
     if (rows.length === 0) return;
     this.db.delete(leases).where(eq(leases.connectionId, connectionId)).run();
     for (const row of rows) {
@@ -287,7 +334,11 @@ export class HostRegistry {
       pendingRpc: new Map(),
     };
     this.browserConnections.set(id, browser);
-    send(socket, { type: "ready", connectionId: id, hosts: this.listHostSummaries() });
+    send(socket, {
+      type: "ready",
+      connectionId: id,
+      hosts: this.listHostSummaries(),
+    });
 
     socket.on("message", (raw) => {
       void this.handleBrowserRaw(browser, raw.toString());
@@ -306,7 +357,10 @@ export class HostRegistry {
     });
   }
 
-  private async handleBrowserRaw(browser: BrowserConnection, raw: string): Promise<void> {
+  private async handleBrowserRaw(
+    browser: BrowserConnection,
+    raw: string
+  ): Promise<void> {
     let sessionActive = false;
     try {
       sessionActive = this.isSessionActive(browser.sessionId);
@@ -322,7 +376,11 @@ export class HostRegistry {
     try {
       message = parseBrowserClientMessage(JSON.parse(raw));
     } catch {
-      send(browser.socket, { type: "error", code: "bad_frame", message: "Invalid browser message" });
+      send(browser.socket, {
+        type: "error",
+        code: "bad_frame",
+        message: "Invalid browser message",
+      });
       return;
     }
 
@@ -337,10 +395,20 @@ export class HostRegistry {
         this.sendLeasesForHost(browser, message.hostId);
         return;
       case "lease.acquire":
-        await this.handleLeaseAcquire(browser, message.id, message.hostId, message.threadId);
+        await this.handleLeaseAcquire(
+          browser,
+          message.id,
+          message.hostId,
+          message.threadId
+        );
         return;
       case "lease.release":
-        this.handleLeaseRelease(browser, message.id, message.hostId, message.threadId);
+        this.handleLeaseRelease(
+          browser,
+          message.id,
+          message.hostId,
+          message.threadId
+        );
         return;
       case "server.response":
         this.handleServerResponse(browser, message);
@@ -353,13 +421,16 @@ export class HostRegistry {
 
   private async handleBrowserRpc(
     browser: BrowserConnection,
-    message: Extract<BrowserClientMessage, { type: "rpc" }>,
+    message: Extract<BrowserClientMessage, { type: "rpc" }>
   ): Promise<void> {
     if (!ALLOWED_CLIENT_METHODS.has(message.method)) {
       send(browser.socket, {
         type: "rpc.response",
         id: message.id,
-        error: { code: -32003, message: `Method not allowed: ${message.method}` },
+        error: {
+          code: -32003,
+          message: `Method not allowed: ${message.method}`,
+        },
       });
       return;
     }
@@ -371,7 +442,10 @@ export class HostRegistry {
         send(browser.socket, {
           type: "rpc.response",
           id: message.id,
-          error: { code: -32010, message: "Thread is controlled by another device" },
+          error: {
+            code: -32010,
+            message: "Thread is controlled by another device",
+          },
         });
         return;
       }
@@ -405,7 +479,7 @@ export class HostRegistry {
   private acquireLease(
     browser: BrowserConnection,
     hostId: string,
-    threadId: string,
+    threadId: string
   ): LeaseState | null {
     const current = this.db
       .select()
@@ -413,7 +487,11 @@ export class HostRegistry {
       .where(and(eq(leases.hostId, hostId), eq(leases.threadId, threadId)))
       .get();
     const currentTime = now();
-    if (current && current.connectionId !== browser.id && current.staleAt > currentTime) {
+    if (
+      current &&
+      current.connectionId !== browser.id &&
+      current.staleAt > currentTime
+    ) {
       return null;
     }
     if (current) {
@@ -475,7 +553,7 @@ export class HostRegistry {
     browser: BrowserConnection,
     requestId: string,
     hostId: string,
-    threadId: string,
+    threadId: string
   ): void {
     if (!this.getHost(hostId)?.authenticated) {
       send(browser.socket, {
@@ -490,18 +568,25 @@ export class HostRegistry {
       send(browser.socket, {
         type: "rpc.response",
         id: requestId,
-        error: { code: -32010, message: "Thread is controlled by another device" },
+        error: {
+          code: -32010,
+          message: "Thread is controlled by another device",
+        },
       });
       return;
     }
-    send(browser.socket, { type: "rpc.response", id: requestId, result: { ok: true } });
+    send(browser.socket, {
+      type: "rpc.response",
+      id: requestId,
+      result: { ok: true },
+    });
   }
 
   private handleLeaseRelease(
     browser: BrowserConnection,
     requestId: string,
     hostId: string,
-    threadId: string,
+    threadId: string
   ): void {
     const current = this.db
       .select()
@@ -512,12 +597,19 @@ export class HostRegistry {
       send(browser.socket, {
         type: "rpc.response",
         id: requestId,
-        error: { code: -32011, message: "Lease is not held by this connection" },
+        error: {
+          code: -32011,
+          message: "Lease is not held by this connection",
+        },
       });
       return;
     }
     this.releaseLease(hostId, threadId);
-    send(browser.socket, { type: "rpc.response", id: requestId, result: { ok: true } });
+    send(browser.socket, {
+      type: "rpc.response",
+      id: requestId,
+      result: { ok: true },
+    });
   }
 
   private touchLeases(connectionId: string): void {
@@ -530,25 +622,43 @@ export class HostRegistry {
   }
 
   private releaseLease(hostId: string, threadId: string): void {
-    this.db.delete(leases).where(and(eq(leases.hostId, hostId), eq(leases.threadId, threadId))).run();
-    this.broadcastToHostSubscribers(hostId, { type: "lease.released", hostId, threadId });
+    this.db
+      .delete(leases)
+      .where(and(eq(leases.hostId, hostId), eq(leases.threadId, threadId)))
+      .run();
+    this.broadcastToHostSubscribers(hostId, {
+      type: "lease.released",
+      hostId,
+      threadId,
+    });
   }
 
   acceptHost(socket: WebSocket): void {
     let connection: HostConnection | null = null;
 
     socket.on("message", (raw) => {
-      void this.handleHostRaw(socket, raw.toString(), (next) => {
-        connection = next;
-      }, () => connection);
+      void this.handleHostRaw(
+        socket,
+        raw.toString(),
+        (next) => {
+          connection = next;
+        },
+        () => connection
+      );
     });
     socket.on("close", () => {
-      if (connection?.authenticated && this.hostConnections.get(connection.hostId) === connection) {
+      if (
+        connection?.authenticated &&
+        this.hostConnections.get(connection.hostId) === connection
+      ) {
         this.markHostOffline(connection.hostId);
       }
     });
     socket.on("error", () => {
-      if (connection?.authenticated && this.hostConnections.get(connection.hostId) === connection) {
+      if (
+        connection?.authenticated &&
+        this.hostConnections.get(connection.hostId) === connection
+      ) {
         this.markHostOffline(connection.hostId);
       }
     });
@@ -558,44 +668,67 @@ export class HostRegistry {
     socket: WebSocket,
     raw: string,
     setConnection: (connection: HostConnection) => void,
-    getConnection: () => HostConnection | null,
+    getConnection: () => HostConnection | null
   ): Promise<void> {
     let message: AgentClientMessage;
     try {
       message = parseAgentClientMessage(JSON.parse(raw));
     } catch {
-      send(socket, { type: "error", code: "bad_frame", message: "Invalid Host Agent message" });
+      send(socket, {
+        type: "error",
+        code: "bad_frame",
+        message: "Invalid Host Agent message",
+      });
       return;
     }
 
     if (message.type === "enroll.begin") {
-      const existing = this.db.select().from(hosts).where(eq(hosts.id, message.hostId)).get();
+      const existing = this.db
+        .select()
+        .from(hosts)
+        .where(eq(hosts.id, message.hostId))
+        .get();
       if (existing?.enrolledAt) {
-        send(socket, { type: "error", code: "already_enrolled", message: "Host is already enrolled" });
+        send(socket, {
+          type: "error",
+          code: "already_enrolled",
+          message: "Host is already enrolled",
+        });
         return;
       }
       const descriptor = hostDescriptorFromMessage(message);
       const metadataColumns = hostMetadataColumns(descriptor);
       const missing = missingHostCapabilities(descriptor.capabilities);
       if (missing.length > 0) {
-        this.db.insert(hosts).values({
-          id: descriptor.hostId,
-          name: message.name,
-          publicKey: descriptor.publicKey,
-          status: "incompatible",
-          ...metadataColumns,
-          pendingCodeHash: null,
-          enrollmentExpiresAt: null,
-          enrolledAt: null,
-          lastSeenAt: now(),
-        }).onConflictDoUpdate({ target: hosts.id, set: {
-          name: message.name,
-          publicKey: descriptor.publicKey,
-          status: "incompatible",
-          ...metadataColumns,
-          lastSeenAt: now(),
-        } }).run();
-        send(socket, { type: "error", code: "incompatible", message: `Host is missing required capabilities: ${missing.join(", ")}` });
+        this.db
+          .insert(hosts)
+          .values({
+            id: descriptor.hostId,
+            name: message.name,
+            publicKey: descriptor.publicKey,
+            status: "incompatible",
+            ...metadataColumns,
+            pendingCodeHash: null,
+            enrollmentExpiresAt: null,
+            enrolledAt: null,
+            lastSeenAt: now(),
+          })
+          .onConflictDoUpdate({
+            target: hosts.id,
+            set: {
+              name: message.name,
+              publicKey: descriptor.publicKey,
+              status: "incompatible",
+              ...metadataColumns,
+              lastSeenAt: now(),
+            },
+          })
+          .run();
+        send(socket, {
+          type: "error",
+          code: "incompatible",
+          message: `Host is missing required capabilities: ${missing.join(", ")}`,
+        });
         socket.close(1008, "incompatible host");
         this.broadcastHosts();
         return;
@@ -634,9 +767,21 @@ export class HostRegistry {
     }
 
     if (message.type === "host.hello") {
-      const row = this.db.select().from(hosts).where(eq(hosts.id, message.hostId)).get();
-      if (!row?.enrolledAt || !row.publicKey || row.publicKey !== message.publicKey) {
-        send(socket, { type: "error", code: "host_unknown", message: "Host enrollment was not found" });
+      const row = this.db
+        .select()
+        .from(hosts)
+        .where(eq(hosts.id, message.hostId))
+        .get();
+      if (
+        !row?.enrolledAt ||
+        !row.publicKey ||
+        row.publicKey !== message.publicKey
+      ) {
+        send(socket, {
+          type: "error",
+          code: "host_unknown",
+          message: "Host enrollment was not found",
+        });
         return;
       }
       const connection: HostConnection = {
@@ -655,7 +800,11 @@ export class HostRegistry {
 
     const connection = getConnection();
     if (!connection) {
-      send(socket, { type: "error", code: "not_authenticated", message: "Authenticate before sending Host messages" });
+      send(socket, {
+        type: "error",
+        code: "not_authenticated",
+        message: "Authenticate before sending Host messages",
+      });
       return;
     }
 
@@ -665,7 +814,11 @@ export class HostRegistry {
     }
 
     if (!connection.authenticated) {
-      send(socket, { type: "error", code: "not_authenticated", message: "Authenticate before sending Host messages" });
+      send(socket, {
+        type: "error",
+        code: "not_authenticated",
+        message: "Authenticate before sending Host messages",
+      });
       return;
     }
 
@@ -689,25 +842,43 @@ export class HostRegistry {
     }
   }
 
-  private issueChallenge(connection: HostConnection, purpose: "enrollment" | "session"): void {
+  private issueChallenge(
+    connection: HostConnection,
+    purpose: "enrollment" | "session"
+  ): void {
     const nonce = crypto.randomBytes(32).toString("base64url");
     connection.challengeNonce = nonce;
     connection.challengePurpose = purpose;
     send(connection.socket, { type: "challenge", nonce, purpose });
   }
 
-  private async handleHostSignature(connection: HostConnection, signature: string): Promise<void> {
-    if (!connection.challengeNonce || !connection.publicKey || !connection.challengePurpose) {
-      send(connection.socket, { type: "error", code: "no_challenge", message: "No authentication challenge is active" });
+  private async handleHostSignature(
+    connection: HostConnection,
+    signature: string
+  ): Promise<void> {
+    if (
+      !connection.challengeNonce ||
+      !connection.publicKey ||
+      !connection.challengePurpose
+    ) {
+      send(connection.socket, {
+        type: "error",
+        code: "no_challenge",
+        message: "No authentication challenge is active",
+      });
       return;
     }
     const valid = await ed.verifyAsync(
       Buffer.from(signature, "base64url"),
       Buffer.from(connection.challengeNonce, "utf8"),
-      Buffer.from(connection.publicKey, "base64url"),
+      Buffer.from(connection.publicKey, "base64url")
     );
     if (!valid) {
-      send(connection.socket, { type: "error", code: "bad_signature", message: "Host signature verification failed" });
+      send(connection.socket, {
+        type: "error",
+        code: "bad_signature",
+        message: "Host signature verification failed",
+      });
       connection.socket.close(1008, "bad signature");
       return;
     }
@@ -717,13 +888,24 @@ export class HostRegistry {
     if (purpose === "session") {
       const missing = missingHostCapabilities(connection.capabilities);
       if (missing.length > 0) {
-        this.db.update(hosts).set({
-          status: "incompatible",
-          ...hostMetadataColumns(connection),
-          lastSeenAt: now(),
-        }).where(eq(hosts.id, connection.hostId)).run();
-        this.invalidateActiveHostForIncompatibility(connection.hostId, connection.socket);
-        send(connection.socket, { type: "error", code: "incompatible", message: `Host is missing required capabilities: ${missing.join(", ")}` });
+        this.db
+          .update(hosts)
+          .set({
+            status: "incompatible",
+            ...hostMetadataColumns(connection),
+            lastSeenAt: now(),
+          })
+          .where(eq(hosts.id, connection.hostId))
+          .run();
+        this.invalidateActiveHostForIncompatibility(
+          connection.hostId,
+          connection.socket
+        );
+        send(connection.socket, {
+          type: "error",
+          code: "incompatible",
+          message: `Host is missing required capabilities: ${missing.join(", ")}`,
+        });
         connection.socket.close(1008, "incompatible host");
         this.broadcastHosts();
         return;
@@ -731,11 +913,15 @@ export class HostRegistry {
       connection.authenticated = true;
       const previous = this.hostConnections.get(connection.hostId);
       this.hostConnections.set(connection.hostId, connection);
-      this.db.update(hosts).set({
-        status: "online",
-        ...hostMetadataColumns(connection),
-        lastSeenAt: now(),
-      }).where(eq(hosts.id, connection.hostId)).run();
+      this.db
+        .update(hosts)
+        .set({
+          status: "online",
+          ...hostMetadataColumns(connection),
+          lastSeenAt: now(),
+        })
+        .where(eq(hosts.id, connection.hostId))
+        .run();
       if (previous && previous !== connection) {
         previous.authenticated = false;
         previous.socket.close(1008, "superseded by authenticated reconnect");
@@ -759,10 +945,20 @@ export class HostRegistry {
     const row = this.db
       .select()
       .from(hosts)
-      .where(and(eq(hosts.pendingCodeHash, codeHash), eq(hosts.status, "pending"), isNull(hosts.enrolledAt)))
+      .where(
+        and(
+          eq(hosts.pendingCodeHash, codeHash),
+          eq(hosts.status, "pending"),
+          isNull(hosts.enrolledAt)
+        )
+      )
       .get();
     const currentTime = now();
-    if (!row || !row.enrollmentExpiresAt || row.enrollmentExpiresAt <= currentTime) {
+    if (
+      !row ||
+      !row.enrollmentExpiresAt ||
+      row.enrollmentExpiresAt <= currentTime
+    ) {
       throw new Error("Enrollment code is invalid or expired");
     }
     this.db
@@ -787,7 +983,7 @@ export class HostRegistry {
 
   private handleHostRpcResponse(
     connection: HostConnection,
-    message: Extract<AgentClientMessage, { type: "rpc.response" }>,
+    message: Extract<AgentClientMessage, { type: "rpc.response" }>
   ): void {
     const pending = connection.pendingRpc.get(message.id);
     if (!pending) return;
@@ -807,7 +1003,12 @@ export class HostRegistry {
         this.db
           .update(leases)
           .set({ turnId, heartbeatAt: now(), staleAt: now() + LEASE_TTL_MS })
-          .where(and(eq(leases.hostId, connection.hostId), eq(leases.threadId, pending.threadId)))
+          .where(
+            and(
+              eq(leases.hostId, connection.hostId),
+              eq(leases.threadId, pending.threadId)
+            )
+          )
           .run();
       }
     }
@@ -816,13 +1017,16 @@ export class HostRegistry {
 
   private handleHostServerRequest(
     connection: HostConnection,
-    message: Extract<AgentClientMessage, { type: "server.request" }>,
+    message: Extract<AgentClientMessage, { type: "server.request" }>
   ): void {
     if (!ALLOWED_SERVER_METHODS.has(message.method)) {
       send(connection.socket, {
         type: "server.response",
         id: message.id,
-        error: { code: -32003, message: `Server request not allowed: ${message.method}` },
+        error: {
+          code: -32003,
+          message: `Server request not allowed: ${message.method}`,
+        },
       });
       return;
     }
@@ -851,7 +1055,11 @@ export class HostRegistry {
   }
 
   private sendLeasesForHost(browser: BrowserConnection, hostId: string): void {
-    const rows = this.db.select().from(leases).where(eq(leases.hostId, hostId)).all();
+    const rows = this.db
+      .select()
+      .from(leases)
+      .where(eq(leases.hostId, hostId))
+      .all();
     for (const row of rows) {
       send(browser.socket, {
         type: "lease.state",
@@ -869,7 +1077,10 @@ export class HostRegistry {
       });
     }
   }
-  private sendPendingServerRequests(browser: BrowserConnection, hostId: string): void {
+  private sendPendingServerRequests(
+    browser: BrowserConnection,
+    hostId: string
+  ): void {
     for (const pending of this.serverRequests.values()) {
       if (pending.hostId !== hostId) continue;
       send(browser.socket, {
@@ -884,11 +1095,15 @@ export class HostRegistry {
 
   private handleServerResponse(
     browser: BrowserConnection,
-    message: Extract<BrowserClientMessage, { type: "server.response" }>,
+    message: Extract<BrowserClientMessage, { type: "server.response" }>
   ): void {
     const pending = this.serverRequests.get(message.id);
     if (!pending || pending.hostId !== message.hostId) {
-      send(browser.socket, { type: "error", code: "unknown_request", message: "Approval request is no longer active" });
+      send(browser.socket, {
+        type: "error",
+        code: "unknown_request",
+        message: "Approval request is no longer active",
+      });
       return;
     }
     this.serverRequests.delete(message.id);
@@ -908,7 +1123,11 @@ export class HostRegistry {
     });
   }
 
-  private handleHostNotification(connection: HostConnection, method: string, params: unknown): void {
+  private handleHostNotification(
+    connection: HostConnection,
+    method: string,
+    params: unknown
+  ): void {
     connection.lastSeq += 1;
     const seq = connection.lastSeq;
     this.broadcastToHostSubscribers(connection.hostId, {
@@ -937,16 +1156,23 @@ export class HostRegistry {
       const thread = candidate as Record<string, unknown>;
       if (typeof thread.id !== "string") continue;
       const status =
-        typeof thread.status === "object" && thread.status && "type" in thread.status
+        typeof thread.status === "object" &&
+        thread.status &&
+        "type" in thread.status
           ? String((thread.status as Record<string, unknown>).type)
           : "unknown";
-      const updatedAt = typeof thread.updatedAt === "number" ? thread.updatedAt : Math.floor(Date.now() / 1000);
-      const title = typeof thread.name === "string" && thread.name.length > 0
-        ? thread.name
-        : typeof thread.preview === "string" && thread.preview.length > 0
-          ? thread.preview.slice(0, 80)
-          : "Untitled thread";
-      const projectId = typeof thread.projectId === "string" ? thread.projectId : null;
+      const updatedAt =
+        typeof thread.updatedAt === "number"
+          ? thread.updatedAt
+          : Math.floor(Date.now() / 1000);
+      const title =
+        typeof thread.name === "string" && thread.name.length > 0
+          ? thread.name
+          : typeof thread.preview === "string" && thread.preview.length > 0
+            ? thread.preview.slice(0, 80)
+            : "Untitled thread";
+      const projectId =
+        typeof thread.projectId === "string" ? thread.projectId : null;
       const preview = typeof thread.preview === "string" ? thread.preview : "";
       const values = {
         hostId,
@@ -969,19 +1195,30 @@ export class HostRegistry {
     }
   }
 
-  private invalidateActiveHostForIncompatibility(hostId: string, rejectingSocket: WebSocket): void {
+  private invalidateActiveHostForIncompatibility(
+    hostId: string,
+    rejectingSocket: WebSocket
+  ): void {
     const active = this.hostConnections.get(hostId);
     if (!active) return;
     active.authenticated = false;
     this.markHostOffline(hostId, "incompatible");
-    if (active.socket !== rejectingSocket) active.socket.close(1008, "incompatible host");
+    if (active.socket !== rejectingSocket)
+      active.socket.close(1008, "incompatible host");
   }
 
-  private markHostOffline(hostId: string, status: "offline" | "incompatible" = "offline"): void {
+  private markHostOffline(
+    hostId: string,
+    status: "offline" | "incompatible" = "offline"
+  ): void {
     const connection = this.hostConnections.get(hostId);
     if (!connection) return;
     this.hostConnections.delete(hostId);
-    this.db.update(hosts).set({ status, lastSeenAt: now() }).where(eq(hosts.id, hostId)).run();
+    this.db
+      .update(hosts)
+      .set({ status, lastSeenAt: now() })
+      .where(eq(hosts.id, hostId))
+      .run();
     for (const pending of connection.pendingRpc.values()) {
       const browser = this.getBrowser(pending.browserConnectionId);
       if (browser) {
@@ -995,7 +1232,11 @@ export class HostRegistry {
     for (const [id, pending] of this.serverRequests) {
       if (pending.hostId !== hostId) continue;
       this.serverRequests.delete(id);
-      this.broadcastToHostSubscribers(hostId, { type: "server.request.resolved", id, hostId });
+      this.broadcastToHostSubscribers(hostId, {
+        type: "server.request.resolved",
+        id,
+        hostId,
+      });
     }
     this.broadcastHostStatus(hostId);
   }
@@ -1020,16 +1261,21 @@ export class HostRegistry {
         });
       }
     }
-    const expired = this.db.select().from(leases).where(lt(leases.staleAt, currentTime)).all();
+    const expired = this.db
+      .select()
+      .from(leases)
+      .where(lt(leases.staleAt, currentTime))
+      .all();
     for (const lease of expired) {
       this.releaseLease(lease.hostId, lease.threadId);
     }
   }
 
   cachedThreads(hostId: string): unknown[] {
-    return this.db.select().from(threadSummaries).where(eq(threadSummaries.hostId, hostId)).all();
+    return this.db
+      .select()
+      .from(threadSummaries)
+      .where(eq(threadSummaries.hostId, hostId))
+      .all();
   }
 }
-
-
-

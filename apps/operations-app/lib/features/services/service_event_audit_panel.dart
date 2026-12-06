@@ -1,7 +1,11 @@
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
+import 'package:forui/forui.dart';
 import 'package:operations_protocol/operations_protocol.dart';
+
+import '../../notifications/app_notifications.dart';
+import '../../theme/app_theme.dart';
 
 typedef ServiceEventsLoader = Future<ServiceEventPage> Function({
   required ServiceId serviceId,
@@ -23,7 +27,7 @@ typedef AuditEntriesLoader = Future<AuditEntryPage> Function({
   String? operationId,
 });
 
-enum _EventAuditTab { events, audit }
+enum ServiceEventAuditTab { events, audit }
 
 final class ServiceEventAuditPanel extends StatefulWidget {
   const ServiceEventAuditPanel({
@@ -32,12 +36,18 @@ final class ServiceEventAuditPanel extends StatefulWidget {
     this.loadEvents,
     this.loadAudit,
     this.initiallyExpanded = false,
+    this.initialTab = ServiceEventAuditTab.events,
+    this.showTabSelector = true,
+    this.embedded = false,
   });
 
   final ServiceId serviceId;
   final ServiceEventsLoader? loadEvents;
   final AuditEntriesLoader? loadAudit;
   final bool initiallyExpanded;
+  final ServiceEventAuditTab initialTab;
+  final bool showTabSelector;
+  final bool embedded;
 
   @override
   State<ServiceEventAuditPanel> createState() => _ServiceEventAuditPanelState();
@@ -46,7 +56,21 @@ final class ServiceEventAuditPanel extends StatefulWidget {
 final class _ServiceEventAuditPanelState extends State<ServiceEventAuditPanel> {
   static const int _pageSize = 20;
 
-  _EventAuditTab _tab = _EventAuditTab.events;
+  ServiceEventAuditTab _tab = ServiceEventAuditTab.events;
+  bool _expanded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _tab = widget.initialTab;
+    _expanded = widget.initiallyExpanded;
+    if (widget.embedded || _expanded) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_loaded && !_loading) unawaited(_reload());
+      });
+    }
+  }
+
   EventSeverity? _eventSeverity;
   FailureCategory? _failureCategory;
   AuditOutcome? _auditOutcome;
@@ -57,7 +81,6 @@ final class _ServiceEventAuditPanelState extends State<ServiceEventAuditPanel> {
   bool _loading = false;
   bool _loaded = false;
   bool _replayGap = false;
-  String? _error;
   int _request = 0;
 
   bool get _available => widget.loadEvents != null || widget.loadAudit != null;
@@ -65,148 +88,218 @@ final class _ServiceEventAuditPanelState extends State<ServiceEventAuditPanel> {
   @override
   Widget build(BuildContext context) {
     if (!_available) return const SizedBox.shrink();
-    final scheme = Theme.of(context).colorScheme;
-    return ExpansionTile(
-      key: Key('service-event-audit-${widget.serviceId.wireValue}'),
-      tilePadding: const EdgeInsets.symmetric(horizontal: 4),
-      childrenPadding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
-      initiallyExpanded: widget.initiallyExpanded,
-      leading: Icon(Icons.manage_search_outlined, color: scheme.primary),
-      title: const Text('事件与审计证据'),
-      subtitle: const Text('持久记录、过滤与分页；内容在写入前已脱敏'),
-      onExpansionChanged: (expanded) {
-        if (expanded && !_loaded && !_loading) {
-          unawaited(_reload());
-        }
-      },
-      children: <Widget>[
-        SegmentedButton<_EventAuditTab>(
+    final theme = FTheme.of(context);
+    final colors = theme.colors;
+    final children = <Widget>[
+      if (widget.showTabSelector) ...<Widget>[
+        FTabs(
           key: const Key('event-audit-tab-selector'),
-          segments: const <ButtonSegment<_EventAuditTab>>[
-            ButtonSegment<_EventAuditTab>(
-              value: _EventAuditTab.events,
-              icon: Icon(Icons.timeline),
-              label: Text('Service Events'),
+          control: FTabControl.lifted(
+            index: _tab == ServiceEventAuditTab.events ? 0 : 1,
+            onChange: (index) {
+              final next = index == 0
+                  ? ServiceEventAuditTab.events
+                  : ServiceEventAuditTab.audit;
+              if (next == _tab) return;
+              setState(() {
+                _tab = next;
+                _clearCurrent();
+              });
+              unawaited(_reload());
+            },
+          ),
+          children: const <FTabEntry>[
+            FTabEntry(
+              label: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(FLucideIcons.activity, size: 15),
+                  SizedBox(width: 6),
+                  Text('Service Events'),
+                ],
+              ),
+              child: SizedBox.shrink(),
             ),
-            ButtonSegment<_EventAuditTab>(
-              value: _EventAuditTab.audit,
-              icon: Icon(Icons.policy_outlined),
-              label: Text('审计'),
+            FTabEntry(
+              label: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(FLucideIcons.shieldCheck, size: 15),
+                  SizedBox(width: 6),
+                  Text('审计'),
+                ],
+              ),
+              child: SizedBox.shrink(),
             ),
           ],
-          selected: <_EventAuditTab>{_tab},
-          onSelectionChanged: (selection) {
-            setState(() {
-              _tab = selection.single;
-              _clearCurrent();
-            });
-            unawaited(_reload());
-          },
         ),
         const SizedBox(height: 12),
-        _filters(context),
-        const SizedBox(height: 10),
-        if (_replayGap) const _GapNotice(),
-        if (_error != null)
-          _EventAuditError(
-            message: _error!,
-            onRetry: () => unawaited(_reload()),
-          ),
-        if (_loading && !_loaded)
-          const Padding(
-            padding: EdgeInsets.all(20),
-            child: Center(child: CircularProgressIndicator()),
-          )
-        else if (_loaded && _currentCount == 0)
-          const Padding(
-            padding: EdgeInsets.all(16),
-            child: Text('当前过滤条件下没有持久记录。'),
-          )
-        else
-          ..._items(context),
-        if (_loaded)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Wrap(
-              spacing: 8,
-              children: <Widget>[
-                OutlinedButton.icon(
-                  key: const Key('event-audit-refresh'),
-                  onPressed: _loading ? null : () => unawaited(_reload()),
-                  icon: const Icon(Icons.refresh),
-                  label: const Text('刷新'),
-                ),
-                if (_nextCursor != null)
-                  FilledButton.tonalIcon(
-                    key: const Key('event-audit-load-more'),
-                    onPressed: _loading ? null : () => unawaited(_loadMore()),
-                    icon: _loading
-                        ? const SizedBox.square(
-                            dimension: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.expand_more),
-                    label: const Text('加载更多'),
-                  ),
-              ],
+      ],
+      _filters(context),
+      const SizedBox(height: 10),
+      if (_replayGap) const _GapNotice(),
+
+      if (_loading && !_loaded)
+        const Padding(
+          padding: EdgeInsets.all(20),
+          child: Center(child: FCircularProgress()),
+        )
+      else if (_loaded && _currentCount == 0)
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(
+            '当前过滤条件下没有持久记录。',
+            style: theme.typography.body.sm.copyWith(
+              color: colors.mutedForeground,
             ),
           ),
-      ],
+        )
+      else if (_currentCount > 0)
+        FItemGroup(divider: FItemDivider.full, children: _items(context)),
+      if (_loaded)
+        Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              FButton(
+                key: const Key('event-audit-refresh'),
+                variant: FButtonVariant.outline,
+                size: FButtonSizeVariant.sm,
+                mainAxisSize: MainAxisSize.min,
+                onPress: _loading ? null : () => unawaited(_reload()),
+                prefix: const Icon(FLucideIcons.refreshCw, size: 15),
+                child: const Text('刷新'),
+              ),
+              if (_nextCursor != null)
+                FButton(
+                  key: const Key('event-audit-load-more'),
+                  variant: FButtonVariant.secondary,
+                  size: FButtonSizeVariant.sm,
+                  mainAxisSize: MainAxisSize.min,
+                  onPress: _loading ? null : () => unawaited(_loadMore()),
+                  prefix: _loading
+                      ? const FCircularProgress(
+                          size: FCircularProgressSizeVariant.xs,
+                        )
+                      : const Icon(FLucideIcons.chevronDown, size: 15),
+                  child: const Text('加载更多'),
+                ),
+            ],
+          ),
+        ),
+    ];
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: children,
+    );
+    if (widget.embedded) {
+      return Padding(
+        key: Key('service-event-audit-${widget.serviceId.wireValue}'),
+        padding: const EdgeInsets.only(top: 4),
+        child: content,
+      );
+    }
+    return FCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          FItem(
+            key: Key('service-event-audit-${widget.serviceId.wireValue}'),
+            semanticsExpanded: _expanded,
+            prefix: Icon(FLucideIcons.search, size: 18, color: colors.primary),
+            title: const Text('事件与审计证据'),
+            subtitle: const Text('持久记录、过滤与分页；内容在写入前已脱敏'),
+            suffix: Icon(
+              _expanded ? FLucideIcons.chevronUp : FLucideIcons.chevronDown,
+              size: 16,
+              color: colors.mutedForeground,
+            ),
+            onPress: () {
+              final nextExpanded = !_expanded;
+              setState(() => _expanded = nextExpanded);
+              if (nextExpanded && !_loaded && !_loading) {
+                unawaited(_reload());
+              }
+            },
+          ),
+          if (_expanded) ...<Widget>[
+            const FDivider(),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              child: content,
+            ),
+          ],
+        ],
+      ),
     );
   }
 
   int get _currentCount =>
-      _tab == _EventAuditTab.events ? _events.length : _audit.length;
+      _tab == ServiceEventAuditTab.events ? _events.length : _audit.length;
 
   Widget _filters(BuildContext context) {
-    if (_tab == _EventAuditTab.events) {
+    if (_tab == ServiceEventAuditTab.events) {
       return Wrap(
         spacing: 12,
         runSpacing: 8,
         children: <Widget>[
-          DropdownButton<EventSeverity?>(
-            key: const Key('event-severity-filter'),
-            value: _eventSeverity,
-            hint: const Text('全部级别'),
-            items: <DropdownMenuItem<EventSeverity?>>[
-              const DropdownMenuItem<EventSeverity?>(
-                value: null,
-                child: Text('全部级别'),
+          SizedBox(
+            width: 190,
+            child: FSelect<EventSeverity?>.rich(
+              key: const Key('event-severity-filter'),
+              size: FTextFieldSizeVariant.sm,
+              control: FSelectControl<EventSeverity?>.lifted(
+                value: _eventSeverity,
+                onChange: (value) {
+                  setState(() => _eventSeverity = value);
+                  unawaited(_reload());
+                },
               ),
-              for (final severity in EventSeverity.values)
-                DropdownMenuItem<EventSeverity?>(
-                  value: severity,
-                  child: Text(severity.wireValue),
+              enabled: !_loading,
+              hint: '全部级别',
+              format: (value) => value?.wireValue ?? '全部级别',
+              children: <FSelectItemMixin>[
+                FSelectItem<EventSeverity?>(
+                  title: const Text('全部级别'),
+                  value: null,
                 ),
-            ],
-            onChanged: _loading
-                ? null
-                : (value) {
-                    setState(() => _eventSeverity = value);
-                    unawaited(_reload());
-                  },
+                for (final severity in EventSeverity.values)
+                  FSelectItem<EventSeverity?>(
+                    title: Text(severity.wireValue),
+                    value: severity,
+                  ),
+              ],
+            ),
           ),
-          DropdownButton<FailureCategory?>(
-            key: const Key('event-failure-filter'),
-            value: _failureCategory,
-            hint: const Text('全部失败分类'),
-            items: <DropdownMenuItem<FailureCategory?>>[
-              const DropdownMenuItem<FailureCategory?>(
-                value: null,
-                child: Text('全部失败分类'),
+          SizedBox(
+            width: 220,
+            child: FSelect<FailureCategory?>.rich(
+              key: const Key('event-failure-filter'),
+              size: FTextFieldSizeVariant.sm,
+              control: FSelectControl<FailureCategory?>.lifted(
+                value: _failureCategory,
+                onChange: (value) {
+                  setState(() => _failureCategory = value);
+                  unawaited(_reload());
+                },
               ),
-              for (final category in FailureCategory.values)
-                DropdownMenuItem<FailureCategory?>(
-                  value: category,
-                  child: Text(category.wireValue),
+              enabled: !_loading,
+              hint: '全部失败分类',
+              format: (value) => value?.wireValue ?? '全部失败分类',
+              children: <FSelectItemMixin>[
+                FSelectItem<FailureCategory?>(
+                  title: const Text('全部失败分类'),
+                  value: null,
                 ),
-            ],
-            onChanged: _loading
-                ? null
-                : (value) {
-                    setState(() => _failureCategory = value);
-                    unawaited(_reload());
-                  },
+                for (final category in FailureCategory.values)
+                  FSelectItem<FailureCategory?>(
+                    title: Text(category.wireValue),
+                    value: category,
+                  ),
+              ],
+            ),
           ),
         ],
       );
@@ -215,62 +308,74 @@ final class _ServiceEventAuditPanelState extends State<ServiceEventAuditPanel> {
       spacing: 12,
       runSpacing: 8,
       children: <Widget>[
-        DropdownButton<AuditOutcome?>(
-          key: const Key('audit-outcome-filter'),
-          value: _auditOutcome,
-          hint: const Text('全部结果'),
-          items: <DropdownMenuItem<AuditOutcome?>>[
-            const DropdownMenuItem<AuditOutcome?>(
-              value: null,
-              child: Text('全部结果'),
+        SizedBox(
+          width: 190,
+          child: FSelect<AuditOutcome?>.rich(
+            key: const Key('audit-outcome-filter'),
+            size: FTextFieldSizeVariant.sm,
+            control: FSelectControl<AuditOutcome?>.lifted(
+              value: _auditOutcome,
+              onChange: (value) {
+                setState(() => _auditOutcome = value);
+                unawaited(_reload());
+              },
             ),
-            for (final outcome in AuditOutcome.values)
-              DropdownMenuItem<AuditOutcome?>(
-                value: outcome,
-                child: Text(outcome.wireValue),
+            enabled: !_loading,
+            hint: '全部结果',
+            format: (value) => value?.wireValue ?? '全部结果',
+            children: <FSelectItemMixin>[
+              FSelectItem<AuditOutcome?>(
+                title: const Text('全部结果'),
+                value: null,
               ),
-          ],
-          onChanged: _loading
-              ? null
-              : (value) {
-                  setState(() => _auditOutcome = value);
-                  unawaited(_reload());
-                },
+              for (final outcome in AuditOutcome.values)
+                FSelectItem<AuditOutcome?>(
+                  title: Text(outcome.wireValue),
+                  value: outcome,
+                ),
+            ],
+          ),
         ),
-        DropdownButton<OperationAction?>(
-          key: const Key('audit-action-filter'),
-          value: _auditAction,
-          hint: const Text('全部操作'),
-          items: <DropdownMenuItem<OperationAction?>>[
-            const DropdownMenuItem<OperationAction?>(
-              value: null,
-              child: Text('全部操作'),
+        SizedBox(
+          width: 210,
+          child: FSelect<OperationAction?>.rich(
+            key: const Key('audit-action-filter'),
+            size: FTextFieldSizeVariant.sm,
+            control: FSelectControl<OperationAction?>.lifted(
+              value: _auditAction,
+              onChange: (value) {
+                setState(() => _auditAction = value);
+                unawaited(_reload());
+              },
             ),
-            for (final action in OperationAction.values)
-              DropdownMenuItem<OperationAction?>(
-                value: action,
-                child: Text(action.wireValue),
+            enabled: !_loading,
+            hint: '全部操作',
+            format: (value) => value?.wireValue ?? '全部操作',
+            children: <FSelectItemMixin>[
+              FSelectItem<OperationAction?>(
+                title: const Text('全部操作'),
+                value: null,
               ),
-          ],
-          onChanged: _loading
-              ? null
-              : (value) {
-                  setState(() => _auditAction = value);
-                  unawaited(_reload());
-                },
+              for (final action in OperationAction.values)
+                FSelectItem<OperationAction?>(
+                  title: Text(action.wireValue),
+                  value: action,
+                ),
+            ],
+          ),
         ),
       ],
     );
   }
 
-  List<Widget> _items(BuildContext context) {
-    if (_tab == _EventAuditTab.events) {
+  List<FItemMixin> _items(BuildContext context) {
+    final statusColors = FTheme.of(context).statusColors;
+    if (_tab == ServiceEventAuditTab.events) {
       return _events
           .map(
-            (event) => ListTile(
+            (event) => FItem(
               key: Key('service-event-${event.eventId}'),
-              dense: true,
-              leading: _severityIcon(context, event.severity),
+              prefix: _severityIcon(context, event.severity),
               title: Text(event.message),
               subtitle: Text(_eventSubtitle(event)),
             ),
@@ -279,16 +384,16 @@ final class _ServiceEventAuditPanelState extends State<ServiceEventAuditPanel> {
     }
     return _audit
         .map(
-          (entry) => ListTile(
+          (entry) => FItem(
             key: Key('audit-entry-${entry.sequence}'),
-            dense: true,
-            leading: Icon(
+            prefix: Icon(
               entry.outcome == AuditOutcome.succeeded
-                  ? Icons.verified_outlined
-                  : Icons.report_gmailerrorred,
+                  ? FLucideIcons.shieldCheck
+                  : FLucideIcons.shieldAlert,
+              size: 16,
               color: entry.outcome == AuditOutcome.succeeded
-                  ? const Color(0xFF16784A)
-                  : Theme.of(context).colorScheme.error,
+                  ? statusColors.running
+                  : statusColors.stopped,
             ),
             title: Text(entry.message),
             subtitle: Text(_auditSubtitle(entry)),
@@ -315,15 +420,16 @@ final class _ServiceEventAuditPanelState extends State<ServiceEventAuditPanel> {
   }
 
   Widget _severityIcon(BuildContext context, EventSeverity severity) {
+    final statusColors = FTheme.of(context).statusColors;
     final (icon, color) = switch (severity) {
-      EventSeverity.info => (Icons.info_outline, const Color(0xFF35618E)),
-      EventSeverity.warning => (Icons.warning_amber, const Color(0xFF9A6700)),
-      EventSeverity.error => (
-        Icons.error_outline,
-        Theme.of(context).colorScheme.error,
+      EventSeverity.info => (FLucideIcons.info, statusColors.info),
+      EventSeverity.warning => (
+        FLucideIcons.triangleAlert,
+        statusColors.degraded,
       ),
+      EventSeverity.error => (FLucideIcons.circleAlert, statusColors.stopped),
     };
-    return Icon(icon, color: color);
+    return Icon(icon, size: 16, color: color);
   }
 
   void _clearCurrent() {
@@ -331,18 +437,14 @@ final class _ServiceEventAuditPanelState extends State<ServiceEventAuditPanel> {
     _audit.clear();
     _nextCursor = null;
     _loaded = false;
-    _error = null;
     _replayGap = false;
   }
 
   Future<void> _reload() async {
     final request = ++_request;
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+    setState(() => _loading = true);
     try {
-      if (_tab == _EventAuditTab.events) {
+      if (_tab == ServiceEventAuditTab.events) {
         final page = await widget.loadEvents!(
           serviceId: widget.serviceId,
           after: 0,
@@ -379,7 +481,14 @@ final class _ServiceEventAuditPanelState extends State<ServiceEventAuditPanel> {
       }
     } on Object catch (error) {
       if (!mounted || request != _request) return;
-      setState(() => _error = error.toString());
+      AppNotificationScope.maybeOf(context)?.show(
+        message: '事件与审计加载失败 · $error',
+        tone: AppNotificationTone.error,
+        action: AppNotificationAction(
+          label: '重试',
+          onPressed: () => unawaited(_reload()),
+        ),
+      );
     } finally {
       if (mounted && request == _request) {
         setState(() => _loading = false);
@@ -393,7 +502,7 @@ final class _ServiceEventAuditPanelState extends State<ServiceEventAuditPanel> {
     final request = ++_request;
     setState(() => _loading = true);
     try {
-      if (_tab == _EventAuditTab.events) {
+      if (_tab == ServiceEventAuditTab.events) {
         final page = await widget.loadEvents!(
           serviceId: widget.serviceId,
           after: cursor,
@@ -424,7 +533,14 @@ final class _ServiceEventAuditPanelState extends State<ServiceEventAuditPanel> {
       }
     } on Object catch (error) {
       if (!mounted || request != _request) return;
-      setState(() => _error = error.toString());
+      AppNotificationScope.maybeOf(context)?.show(
+        message: '更多事件与审计加载失败 · $error',
+        tone: AppNotificationTone.error,
+        action: AppNotificationAction(
+          label: '重试',
+          onPressed: () => unawaited(_loadMore()),
+        ),
+      );
     } finally {
       if (mounted && request == _request) {
         setState(() => _loading = false);
@@ -438,50 +554,13 @@ final class _GapNotice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      key: const Key('event-audit-replay-gap'),
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: scheme.tertiaryContainer,
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Text(
-        '部分持久证据已按保留策略清理，当前列表不是完整回放。',
-        style: TextStyle(color: scheme.onTertiaryContainer),
-      ),
-    );
-  }
-}
-
-final class _EventAuditError extends StatelessWidget {
-  const _EventAuditError({required this.message, required this.onRetry});
-
-  final String message;
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      key: const Key('event-audit-error'),
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: scheme.errorContainer,
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: Text(
-              message,
-              style: TextStyle(color: scheme.onErrorContainer),
-            ),
-          ),
-          TextButton(onPressed: onRetry, child: const Text('重试')),
-        ],
+    final statusColors = FTheme.of(context).statusColors;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: FAlert(
+        key: const Key('event-audit-replay-gap'),
+        icon: Icon(FLucideIcons.triangleAlert, color: statusColors.degraded),
+        title: const Text('部分持久证据已按保留策略清理，当前列表不是完整回放。'),
       ),
     );
   }

@@ -553,3 +553,54 @@ test("contract exposes bounded redacted log excerpts with reconnect metadata", (
     assert.match(source, /LogPage/);
   }
 });
+
+test("contract exposes a Supervisor-only WebUI password operation", () => {
+  const openapi = readJson("openapi.json");
+  const schemas = openapi.components.schemas;
+  const password = openapi.paths["/v1/gateway/password"];
+
+  assert.ok(password.get);
+  assert.ok(password.put);
+  assert.deepEqual(password.get.security, [{ bearerAuth: [] }]);
+  assert.deepEqual(password.put.security, [{ bearerAuth: [] }]);
+  assert.equal(
+    password.get.responses["200"].content["application/json"].schema.$ref,
+    "#/components/schemas/GatewayPasswordStatus"
+  );
+  assert.equal(
+    password.put.requestBody.content["application/json"].schema.$ref,
+    "#/components/schemas/GatewayPasswordUpdateRequest"
+  );
+  assert.deepEqual(schemas.GatewayPasswordStatus.required, [
+    "configured",
+    "password",
+  ]);
+  assert.deepEqual(schemas.GatewayPasswordUpdateRequest.required, [
+    "newPassword",
+  ]);
+  assert.equal(
+    schemas.GatewayPasswordUpdateRequest.properties.currentPassword.deprecated,
+    true
+  );
+  assert.equal(
+    schemas.GatewayPasswordUpdateRequest.additionalProperties,
+    false
+  );
+  for (const code of [
+    "invalid_current_password",
+    "invalid_password_payload",
+    "password_too_short",
+    "gateway_password_unavailable",
+    "gateway_password_update_failed",
+  ]) {
+    assert.ok(schemas.ErrorCode.enum.includes(code));
+  }
+
+  const rust = readText("generated/rust/operations_contract.rs");
+  const dart = readText("dart/lib/operations_protocol.dart");
+  for (const source of [rust, dart]) {
+    assert.match(source, /GatewayPasswordStatus/);
+    assert.match(source, /GatewayPasswordUpdateRequest/);
+    assert.match(source, /gateway-password|GATEWAY_PASSWORD|gatewayPassword/);
+  }
+});

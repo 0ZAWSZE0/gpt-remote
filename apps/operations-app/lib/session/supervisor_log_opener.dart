@@ -7,7 +7,7 @@ abstract interface class SupervisorLogOpener {
 final class MethodChannelSupervisorLogOpener implements SupervisorLogOpener {
   const MethodChannelSupervisorLogOpener();
 
-  static const _channel = MethodChannel('gpt_remote/recovery');
+  static const _channel = MethodChannel('gpt_remote/window');
 
   @override
   Future<void> open() async {

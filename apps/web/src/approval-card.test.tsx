@@ -6,7 +6,10 @@ import type { ServerRequest } from "./types";
 
 afterEach(() => cleanup());
 
-function request(method: string, params: Record<string, unknown>): ServerRequest {
+function request(
+  method: string,
+  params: Record<string, unknown>
+): ServerRequest {
   return {
     id: "request-1",
     hostId: "host-1",
@@ -27,10 +30,10 @@ describe("ApprovalCard", () => {
           command: "pnpm test",
         })}
         onRespond={respond}
-      />,
+      />
     );
     expect(screen.getByText("pnpm test")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Approve once" }));
+    fireEvent.click(screen.getByRole("button", { name: "批准一次" }));
     expect(respond).toHaveBeenCalledWith({ decision: "accept" }, undefined);
   });
 
@@ -40,12 +43,12 @@ describe("ApprovalCard", () => {
       <ApprovalCard
         request={request("execCommandApproval", { command: "rm -rf build" })}
         onRespond={respond}
-      />,
+      />
     );
-    fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+    fireEvent.click(screen.getByRole("button", { name: "拒绝" }));
     expect(respond).toHaveBeenCalledWith(
       { decision: { denied: { rejection: "Declined from GPT Remote" } } },
-      undefined,
+      undefined
     );
   });
 
@@ -59,18 +62,24 @@ describe("ApprovalCard", () => {
               id: "target",
               header: "Deployment target",
               question: "Which environment should be deployed?",
-              options: [{ label: "staging", description: "Staging environment" }],
+              options: [
+                { label: "staging", description: "Staging environment" },
+              ],
             },
           ],
         })}
         onRespond={respond}
-      />,
+      />
     );
-    const send = screen.getByRole("button", { name: "Send answer" }) as HTMLButtonElement;
+    const send = screen.getByRole("button", {
+      name: "发送回答",
+    }) as HTMLButtonElement;
     expect(send.disabled).toBe(true);
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "staging" } });
+    fireEvent.click(screen.getByRole("radio", { name: "staging" }));
     expect(send.disabled).toBe(false);
     fireEvent.click(send);
-    expect(respond).toHaveBeenCalledWith({ answers: { target: { answers: ["staging"] } } });
+    expect(respond).toHaveBeenCalledWith({
+      answers: { target: { answers: ["staging"] } },
+    });
   });
 });

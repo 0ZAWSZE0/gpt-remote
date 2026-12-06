@@ -7,22 +7,77 @@ import 'package:operations_protocol/operations_protocol.dart';
 
 import 'session_descriptor_store.dart';
 import 'supervisor_connector.dart';
+import 'supervisor_process_launcher.dart';
 
 final class LoopbackSupervisorConnector implements SupervisorConnector {
-  LoopbackSupervisorConnector(
-    this._descriptorStore, {
+  factory LoopbackSupervisorConnector(
+    SessionDescriptorStore descriptorStore, {
     HttpClient Function()? httpClientFactory,
-  }) : _httpClientFactory = httpClientFactory ?? HttpClient.new;
+    SupervisorProcessLauncher? processLauncher,
+    Duration startupWaitTimeout = const Duration(seconds: 5),
+    Duration startupPollInterval = const Duration(milliseconds: 150),
+  }) => LoopbackSupervisorConnector._(
+    descriptorStore,
+    httpClientFactory ?? HttpClient.new,
+    processLauncher,
+    startupWaitTimeout,
+    startupPollInterval,
+  );
+
+  LoopbackSupervisorConnector._(
+    this._descriptorStore,
+    this._httpClientFactory,
+    this._processLauncher,
+    this._startupWaitTimeout,
+    this._startupPollInterval,
+  );
 
   static const Duration _connectionTimeout = Duration(seconds: 3);
   static const int _maximumResponseBytes = 64 * 1024;
 
   final SessionDescriptorStore _descriptorStore;
   final HttpClient Function() _httpClientFactory;
+  final SupervisorProcessLauncher? _processLauncher;
+  final Duration _startupWaitTimeout;
+  final Duration _startupPollInterval;
 
   @override
   Future<SupervisorConnectionResult> connect() async {
     final path = _descriptorStore.descriptorPath;
+    if (_processLauncher != null) {
+      try {
+        await _processLauncher.ensureStarted();
+      } on SupervisorProcessLaunchException {
+        return DisconnectedSupervisorSession(
+          failure: ConnectionFailure(
+            kind: ConnectionFailureKind.unavailable,
+            descriptorPath: path,
+          ),
+        );
+      }
+
+      final deadline = DateTime.now().add(_startupWaitTimeout);
+      while (true) {
+        final result = await _connectOnce(path);
+        if (result is ConnectedSupervisorSession) {
+          return result;
+        }
+        final failure = (result as DisconnectedSupervisorSession).failure;
+        final retryable =
+            failure.kind == ConnectionFailureKind.descriptorMissing ||
+            failure.kind == ConnectionFailureKind.descriptorInvalid ||
+            failure.kind == ConnectionFailureKind.unavailable ||
+            failure.kind == ConnectionFailureKind.staleSession;
+        if (!retryable || !DateTime.now().isBefore(deadline)) {
+          return result;
+        }
+        await Future<void>.delayed(_startupPollInterval);
+      }
+    }
+    return _connectOnce(path);
+  }
+
+  Future<SupervisorConnectionResult> _connectOnce(String path) async {
     SessionDescriptor descriptor;
     try {
       descriptor = await _descriptorStore.read();

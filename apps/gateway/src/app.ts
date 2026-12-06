@@ -27,6 +27,8 @@ import {
   verifyOwnerPassword,
 } from "./auth.js";
 import { HostRegistry } from "./hosts.js";
+import { inspectLocalImage } from "./local-images.js";
+import { saveHostAttachment } from "./attachments.js";
 
 const setupSchema = z.object({
   token: z.string().min(16),
@@ -39,6 +41,12 @@ const loginSchema = z.object({
 
 const enrollSchema = z.object({
   code: z.string().min(4).max(64),
+});
+
+const attachmentUploadSchema = z.object({
+  name: z.string().min(1).max(255),
+  mimeType: z.string().max(255).optional(),
+  dataBase64: z.string().min(1),
 });
 
 function deviceLabel(userAgent: string | undefined): string {
@@ -171,7 +179,7 @@ export async function buildGateway(
       if (!bootstrapTokenMatches(config, parsed.data.token)) {
         return reply.code(403).send({ error: "Bootstrap token is invalid" });
       }
-      await setOwnerPassword(database.db, parsed.data.password);
+      await setOwnerPassword(database.db, config, parsed.data.password);
       revokeAllSessions(database.db);
       clearBootstrapToken(config);
       const session = createSession(database.db, config);
@@ -194,7 +202,9 @@ export async function buildGateway(
       const parsed = loginSchema.safeParse(request.body);
       if (!parsed.success)
         return reply.code(400).send({ error: "Invalid login payload" });
-      if (!(await verifyOwnerPassword(database.db, parsed.data.password))) {
+      if (
+        !(await verifyOwnerPassword(database.db, config, parsed.data.password))
+      ) {
         return reply.code(401).send({ error: "Invalid password" });
       }
       const session = createSession(database.db, config);
@@ -268,6 +278,63 @@ export async function buildGateway(
         return reply.code(401).send({ error: "Authentication required" });
       }
       return { threads: registry.cachedThreads(request.params.hostId) };
+    }
+  );
+
+  app.get<{
+    Params: { hostId: string };
+    Querystring: { path?: string };
+  }>("/api/hosts/:hostId/image", async (request, reply) => {
+    if (!requireSession(request, reply, config, database)) {
+      return reply.code(401).send({ error: "Authentication required" });
+    }
+    if (!registry.hasHost(request.params.hostId)) {
+      return reply.code(404).send({ error: "Host not found" });
+    }
+    const image = await inspectLocalImage(request.query.path ?? "");
+    if (!image) {
+      return reply.code(404).send({ error: "Image not found" });
+    }
+    return reply
+      .type(image.mimeType)
+      .header("Cache-Control", "private, max-age=60")
+      .header("Content-Length", String(image.size))
+      .header("X-Content-Type-Options", "nosniff")
+      .send(fs.createReadStream(image.realPath));
+  });
+
+  app.post<{
+    Params: { hostId: string };
+  }>(
+    "/api/hosts/:hostId/attachments",
+    { bodyLimit: 36 * 1024 * 1024 },
+    async (request, reply) => {
+      if (!requireSession(request, reply, config, database)) {
+        return reply.code(401).send({ error: "Authentication required" });
+      }
+      if (!registry.hasHost(request.params.hostId)) {
+        return reply.code(404).send({ error: "Host not found" });
+      }
+      const parsed = attachmentUploadSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: "Invalid attachment payload" });
+      }
+      try {
+        const attachment = await saveHostAttachment({
+          hostId: request.params.hostId,
+          name: parsed.data.name,
+          mimeType: parsed.data.mimeType,
+          dataBase64: parsed.data.dataBase64,
+        });
+        return { attachment };
+      } catch (error) {
+        return reply.code(400).send({
+          error:
+            error instanceof Error
+              ? error.message
+              : "Failed to save attachment",
+        });
+      }
     }
   );
 

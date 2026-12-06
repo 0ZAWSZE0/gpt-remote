@@ -1,7 +1,8 @@
 #![cfg(windows)]
 
 use service_supervisor::control::{
-    ControlAction, ControlClient, ControlRequest, ControlServer, ControlStatus, control_pipe_name,
+    ControlAction, ControlClient, ControlRequest, ControlServer, ControlStatus,
+    control_pipe_name_for_runtime,
 };
 use tokio::time::{Duration, timeout};
 
@@ -33,7 +34,9 @@ fn parses_only_exact_fixed_control_requests() {
 #[tokio::test]
 async fn fixed_pipe_reports_status_and_rejects_stale_restart_requests() {
     let instance_id = "11111111-2222-4333-8444-555555555555";
-    let pipe_name = control_pipe_name().expect("current-user pipe name");
+    let runtime = tempfile::tempdir().expect("temporary runtime directory");
+    let pipe_name =
+        control_pipe_name_for_runtime(runtime.path()).expect("runtime-isolated pipe name");
     let (server, mut actions) = ControlServer::start(instance_id, pipe_name.clone()).unwrap();
     let client = ControlClient::new(pipe_name).unwrap();
 

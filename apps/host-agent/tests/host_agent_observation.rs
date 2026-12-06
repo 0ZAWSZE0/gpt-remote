@@ -365,6 +365,115 @@ async fn host_agent_job_object_cleans_up_the_app_server_process_tree() {
     let _ = fs::remove_file(pids);
 }
 
+#[tokio::test]
+async fn app_server_tracks_active_turns_and_resets_on_exit() {
+    let control_dir = tempfile::tempdir().expect("turn control tempdir");
+    let control_file = control_dir.path().join("turn-control.jsonl");
+    let mut agent = RunningAgent::start(
+        codex_fixture(),
+        &[(
+            "GPT_REMOTE_FIXTURE_TURN_CONTROL_FILE",
+            control_file.display().to_string(),
+        )],
+    );
+    let client = reqwest::Client::new();
+    let _ = agent.wait_for_health(&client).await;
+
+    let initial = wait_for_app_server_state(&client, agent.port, &agent.token, |body| {
+        body["lifecycleState"] == "running" && body["initializationState"] == "initialized"
+    })
+    .await;
+    assert_eq!(initial["activeTurnCount"], 0);
+
+    append_control_line(
+        &control_file,
+        r#"{"method":"turn/started","params":{"thread":{"id":"t1"},"turn":{"id":"turn-1"}}}"#,
+    );
+    let one_turn = wait_for_app_server_state(&client, agent.port, &agent.token, |body| {
+        body["activeTurnCount"] == 1
+    })
+    .await;
+    assert_eq!(one_turn["activeTurnCount"], 1);
+
+    append_control_line(
+        &control_file,
+        r#"{"method":"turn/started","params":{"threadId":"t2","turnId":"turn-2"}}"#,
+    );
+    let two_turns = wait_for_app_server_state(&client, agent.port, &agent.token, |body| {
+        body["activeTurnCount"] == 2
+    })
+    .await;
+    assert_eq!(two_turns["activeTurnCount"], 2);
+
+    append_control_line(
+        &control_file,
+        r#"{"method":"turn/completed","params":{"thread":{"id":"t1"},"turn":{"id":"turn-1"}}}"#,
+    );
+    let back_to_one = wait_for_app_server_state(&client, agent.port, &agent.token, |body| {
+        body["activeTurnCount"] == 1
+    })
+    .await;
+    assert_eq!(back_to_one["activeTurnCount"], 1);
+
+    append_control_line(
+        &control_file,
+        r#"{"method":"turn/interrupted","params":{"threadId":"t2","turnId":"turn-2"}}"#,
+    );
+    let back_to_zero = wait_for_app_server_state(&client, agent.port, &agent.token, |body| {
+        body["activeTurnCount"] == 0
+    })
+    .await;
+    assert_eq!(back_to_zero["activeTurnCount"], 0);
+
+    append_control_line(
+        &control_file,
+        r#"{"method":"turn/started","params":{"thread":{"id":"t3"},"turn":{"id":"turn-3"}}}"#,
+    );
+    wait_for_app_server_state(&client, agent.port, &agent.token, |body| {
+        body["activeTurnCount"] == 1
+    })
+    .await;
+
+    append_control_line(&control_file, "exit");
+    let exited = wait_for_app_server_state(&client, agent.port, &agent.token, |body| {
+        body["lifecycleState"] == "failed"
+    })
+    .await;
+    assert_eq!(exited["activeTurnCount"], 0);
+}
+
+fn append_control_line(path: &Path, line: &str) {
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .expect("open turn control file");
+    writeln!(file, "{line}").expect("write turn control line");
+}
+
+async fn wait_for_app_server_state<F>(
+    client: &reqwest::Client,
+    port: u16,
+    token: &str,
+    predicate: F,
+) -> Value
+where
+    F: Fn(&Value) -> bool,
+{
+    for _ in 0..120 {
+        let response = app_server_request(client, port, token).await;
+        if response.status() == StatusCode::OK {
+            let body: Value = response.json().await.expect("app-server JSON");
+            if predicate(&body) {
+                return body;
+            }
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timed out waiting for expected GET /v1/app-server state");
+}
+
 fn wait_for_json(path: &Path, timeout: Duration) -> Value {
     let deadline = Instant::now() + timeout;
     loop {

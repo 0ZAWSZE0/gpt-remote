@@ -4,7 +4,9 @@ import { openDatabase } from "../db/index.js";
 
 async function promptHidden(label: string): Promise<string> {
   if (!process.stdin.isTTY || !process.stdin.setRawMode) {
-    throw new Error("Interactive password entry requires a terminal. Set GPT_REMOTE_NEW_PASSWORD for scripted use.");
+    throw new Error(
+      "Interactive password entry requires a terminal. Set GPT_REMOTE_NEW_PASSWORD for scripted use."
+    );
   }
   return new Promise((resolve, reject) => {
     const stdin = process.stdin;
@@ -59,7 +61,7 @@ async function main(): Promise<void> {
       if (password !== confirmation) throw new Error("Passwords do not match");
     }
     if (password.length < 8) throw new Error("Use at least 8 characters");
-    await setOwnerPassword(database.db, password);
+    await setOwnerPassword(database.db, config, password);
     revokeAllSessions(database.db);
     console.log("Owner password updated. All existing sessions were revoked.");
   } finally {

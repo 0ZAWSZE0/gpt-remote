@@ -17,9 +17,9 @@ Add a local operations subsystem with two new components:
 
 The Service Supervisor is started by a current-user Task Scheduler entry at login. It owns the Gateway and Host Agent process trees, observes their Lifecycle State and Health State, records Service Events and Audit Entries, and sends Windows failure notifications. The Host Agent remains the sole owner of the Codex app-server and exposes a Supervisor-only loopback management interface for nested status and restart operations.
 
-The Operations App provides a desktop service tree, service detail views, bounded Service Operations, configuration, event history, redacted Log Excerpts, Windows notifications, and read-only Network Readiness checks. It is the only formal management UI in the first release; no CLI is promised.
+The Operations App provides task-focused Services, Logs and Audit, and Settings pages, bounded Service Operations, configuration, Services-page Web Login Password management, event history, redacted Log Excerpts, Windows notifications, and read-only Network Readiness checks. It is the only formal management UI in the first release; no CLI is promised.
 
-This work is governed by ADR-0016 (user-session Supervisor), ADR-0017 (operations state outside the Gateway), and ADR-0018 (versioned loopback operations contract).
+This work is governed by ADR-0016 (user-session Supervisor), ADR-0017 (operations state outside the Gateway), ADR-0018 (versioned loopback operations contract), ADR-0020 (task-focused Operations UI), and ADR-0021 (Web login password administration).
 
 ## Goals
 
@@ -39,7 +39,7 @@ This work is governed by ADR-0016 (user-session Supervisor), ADR-0017 (operation
 - Arbitrary shell, PowerShell, command arguments, PID, process-name, or service-name controls.
 - Managing a remote Codex Host or exposing Supervisor APIs over the LAN.
 - Exposing management APIs or data through the Gateway Web Control Plane.
-- Reading or writing Gateway Thread content or the Gateway SQLite database, except the explicitly confirmed one-time legacy copy described under Packaging and Installation.
+- Reading or writing Gateway Thread content or the Gateway SQLite database, except the explicitly confirmed one-time legacy copy and the bounded Web Login Password administration described by ADR-0021.
 - Codex login, account switching, provider changes, configuration writes, plugin installation, or sandbox changes.
 - Firewall mutation, automatic elevation, remote tunneling, TLS, MFA, passkeys, or public exposure.
 - Full log archival, metrics dashboards, charts, terminals, or a file browser.
@@ -84,7 +84,7 @@ The UI must not use these words as synonyms. A running process is not automatica
 ### Operations App (Flutter)
 
 - Read the Supervisor session descriptor and connect through loopback only.
-- Render the Service Tree and Service Observations.
+- Render the Services page from the Service Tree and Service Observations.
 - Submit confirmed Service Operations and show operation progress.
 - Stream events and redacted Log Excerpts.
 - Edit only allowlisted configuration fields.
@@ -313,6 +313,9 @@ No arbitrary arguments, environment maps, command snippets, executable discovery
 ### Secrets
 
 - Service configuration contains no passwords, bearer tokens, session cookies, or enrollment codes.
+- The Operations App may set, read, or change the Gateway Web Login Password through the Supervisor-only password-admin operation. The Gateway stores the same password in an AES-256-GCM-encrypted local record; plaintext is never stored in Operations state, Service Configuration, or Audit Entries.
+- Web Login Password setup and later changes use one non-confirmed password field authorized by the local Supervisor session. The field prefills the reversible current password when available; legacy one-way-hash records receive a generated replacement that must be saved once.
+- A successful password change revokes all Web Control Plane sessions. The Operations App's Supervisor session remains independent.
 - Supervisor management tokens are runtime-generated and excluded from user-editable configuration.
 - Logging and event persistence must redact bearer tokens, password fields, session cookies, Authorization headers, and one-time enrollment codes.
 
@@ -383,8 +386,13 @@ At minimum:
 - `force_stop_required`
 - `invalid_configuration`
 - `invalid_operation`
+- `gateway_password_unavailable`
+- `gateway_password_update_failed`
+- `invalid_current_password`
+- `invalid_password_payload`
 - `network_preflight_unavailable`
 - `not_authorized`
+- `password_too_short`
 - `operation_in_progress`
 - `operation_not_found`
 - `operation_not_supported`
@@ -449,35 +457,39 @@ The Supervisor must not read or write `apps/gateway/data/gpt-remote.db` or any G
 - Closing the window exits the Operations App; the Supervisor continues.
 - The app does not auto-start at login by default and has no tray mode in the first version.
 
-### Overview
+### Primary navigation
 
-- Global stack summary and active-operation banner.
-- Two root service cards: Gateway and Host Agent.
-- Codex app-server rendered as a nested child under Host Agent.
-- Each node shows Lifecycle State, Health State, Failure Category, Desired State, and current operation.
-- Unmanaged Instances are clearly distinct from Managed Instances.
-- Actions are disabled with an explanation when unsupported, conflicting, or unauthorized.
+- Fixed left navigation with three pages: Services, Logs and Audit, and Settings.
+- The App starts on Services. Page and selected-service state persist only while the App is running.
+- Global connection, active-operation, conflict, and configuration banners remain visible across pages.
+- Navigation is keyboard accessible and indicates the current page with shape and text, not color alone.
 
-### Service detail
+### Services page
 
-Tabs:
+- A compact single-line page summary shows overall status and the `Start all` / `Stop all` controls.
+- Managed Services render as content-sized, equal-height minimal Service Summary Cards. Normal desktop widths use a horizontal dependency chain; narrow windows switch to the same chain vertically.
+- Directional arrows connect the cards directly to show `网关 → 本机助手 → Codex 引擎`; there is no separate dependency strip. Arrow semantics describe the relationship without relying on direction or color alone.
+- Gateway, Host Agent, and Codex app-server use the concise Chinese user-facing names `网关`, `本机助手`, and `Codex 引擎`. Each card has a distinct visual icon; any nested-ownership explanation stays in Logs and Audit rather than adding another tag to the card.
+- Each card shows only the visual icon, Chinese service name, top-right Service Status Point, a short abnormal-state hint when needed, and the applicable controls. Lifecycle State, Health State, Desired State, Failure Category, Instance Kind, health evidence, and current Service Operation remain available on Logs and Audit.
+- The Service Status Point uses `red > yellow > green > gray` precedence: red for `failed`, `unhealthy`, or `stop-timed-out`; yellow for `starting`, `stopping`, `degraded`, unknown or disconnected Host Agent Gateway Connectivity, or `Unmanaged`; green only for a managed, running, healthy service with connected Gateway Connectivity where applicable; gray for `stopped` or an unknown state without an instance.
+- A Service Status Point never replaces the explicit text states required for accessibility.
+- A single stateful power control shows Start when a root service is stopped or failed and Stop when it is running or transitional. Restart, Force Stop, restart app-server, Start all, and Stop all remain separate controls. Controls may wrap but are not hidden behind an overflow menu.
+- Clicking a card body or pressing Enter opens Logs and Audit with that service selected. Control buttons do not trigger navigation.
+- Events, Audit Entries, Log Excerpts, configuration editors, and rollback controls do not render inside a Service Summary Card.
 
-- Overview
-- Events
-- Logs
-- Configuration
+### Logs and Audit page
 
-Overview shows health probes, Gateway Connectivity, last transition, restart policy, and controls. Events are filterable by severity and category. Logs stream with copy/export and retention notice. Configuration shows applied, pending, and Last Known Good values with `restartRequired` guidance.
+- A top service selector shows service name and Service Status Point. The first abnormal service is selected by default, otherwise Gateway; card navigation preselects the card service.
+- A selected-service detail header shows recent health probes, consecutive success/failure counts, Gateway Connectivity, Instance ID, version, and About information when available.
+- Tabs expose Events, Audit Entries, and Log Excerpts while preserving severity/category filters, pagination, real-time streaming, copy/export, retention notices, and replay-gap evidence.
+- Service Events, Audit Entries, and Log Excerpts remain independently identified and presented; the page title does not collapse them into a single generic log stream.
 
-The Overview tab also shows About information: Service identity and description, Supervisor/Suite version, Operations Protocol version and major, and the current instance ID when available. Settings are edited from the owning Service detail; Codex app-server points to the Host Agent Configuration tab because it has no independent configuration.
+### Settings page
 
-### Settings
-
-- Health interval.
-- Log retention.
-- LAN address for Network Readiness.
-- Supervisor login auto-start.
-- Optional Operations App login startup; default off.
+- Internal tabs: Service Configuration, Global Settings, and Network Readiness.
+- Service Configuration contains Gateway and Host Agent sections, Pending/Active/Applied/Last Known Good values, `restartRequired` guidance, failed-attempt evidence, and explicit Rollback controls.
+- Global Settings contains health interval, log retention, LAN address, Supervisor login startup, and optional Operations App login startup. The WebUI no longer renders password setup or change forms; its unconfigured state directs the Owner to the Services page.
+- Network Readiness remains read-only and keeps its existing preflight, privilege, remediation, and no-firewall-mutation behavior.
 
 ### Connection failure
 
@@ -587,7 +599,8 @@ The fast pre-commit profile remains a fast subset and must not run the full Wind
 - [x] The Service Supervisor runs in the Owner's login session and is the only controller of Gateway and Host Agent Managed Instances.
 - [x] Codex app-server remains owned by Host Agent and is exposed only through its loopback management interface.
 - [x] The Operations App connects through the versioned authenticated loopback contract and refuses incompatible protocol majors.
-- [x] Overview shows a two-root Service Tree with Codex app-server nested under Host Agent.
+- [ ] Services uses compact Service Summary Cards with the agreed composite Service Status Point, responsive layout, ownership labelling, and unchanged controls.
+- [ ] Fixed left navigation separates Services, Logs and Audit, and Settings while keeping global banners visible across pages.
 - [x] Lifecycle State, Health State, Desired State, Gateway Connectivity, and Failure Category are displayed independently.
 - [x] Start, Stop, Restart, Force stop, Start all, Stop all, and nested app-server Restart follow the agreed confirmation and timeout semantics.
 - [x] Unexpected Gateway and Host Agent exits use bounded backoff; Owner stops do not auto-restart; app-server does not auto-restart.

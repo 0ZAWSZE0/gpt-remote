@@ -30,7 +30,9 @@ function requiredEnvironment(name: string): string {
 
 async function selectOnlineHost(page: Page, hostName: string): Promise<void> {
   await expect(page.locator(".host-picker")).toBeVisible();
-  await expect(page.locator(".connection-pill.connected")).toBeVisible();
+  await expect(page.locator(".connection-line")).toContainText(
+    "Gateway connected"
+  );
   const selectedHostName = (
     await page.locator(".host-picker-copy strong").textContent()
   )?.trim();
@@ -121,7 +123,9 @@ test("a loaded Thread is usable and a prompt creates a streaming Thread", async 
   await page.locator('input[type="password"]').fill(password);
   await signIn.click();
   await page.waitForURL((url) => url.pathname === "/", { timeout: 60_000 });
-  await expect(page.locator(".connection-pill.connected")).toBeVisible();
+  await expect(page.locator(".connection-line")).toContainText(
+    "Gateway connected"
+  );
 
   await selectOnlineHost(page, hostName);
 

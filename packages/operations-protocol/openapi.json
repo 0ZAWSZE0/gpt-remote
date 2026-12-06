@@ -2168,6 +2168,185 @@
           }
         }
       }
+    },
+    "/v1/gateway/password": {
+      "get": {
+        "operationId": "getGatewayPasswordStatus",
+        "summary": "Read whether the Web Control Plane Owner password is configured",
+        "parameters": [
+          {
+            "name": "X-Operations-Protocol-Major",
+            "in": "header",
+            "required": true,
+            "description": "Major version implemented by the Operations App.",
+            "schema": {
+              "type": "integer",
+              "const": 1
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Owner password configuration status; no credential is returned",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayPasswordStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Untrusted browser Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Unsupported operations protocol major",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Gateway password database is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "updateGatewayPassword",
+        "summary": "Set or change the Web Control Plane Owner password",
+        "description": "The Owner supplies one new password from the local Operations App. The password is encrypted at rest for local password echo and is returned only through this authenticated Supervisor loopback operation. All Web Control Plane sessions are revoked after a successful change.",
+        "parameters": [
+          {
+            "name": "X-Operations-Protocol-Major",
+            "in": "header",
+            "required": true,
+            "description": "Major version implemented by the Operations App.",
+            "schema": {
+              "type": "integer",
+              "const": 1
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayPasswordUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Password updated and Web Control Plane sessions revoked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayPasswordStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid update payload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Untrusted browser Origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Unsupported operations protocol major",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Password update failed unexpectedly",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Gateway password database is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2284,7 +2463,12 @@
           "unmanaged_instance_present",
           "operation_not_found",
           "operation_terminal",
-          "operation_too_late"
+          "operation_too_late",
+          "gateway_password_unavailable",
+          "gateway_password_update_failed",
+          "invalid_current_password",
+          "invalid_password_payload",
+          "password_too_short"
         ]
       },
       "ApiError": {
@@ -2529,6 +2713,10 @@
                 "type": "null"
               }
             ]
+          },
+          "activeTurnCount": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       },
@@ -2961,6 +3149,10 @@
           "checkedAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "activeTurnCount": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       },
@@ -3951,6 +4143,37 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {}
+      },
+      "GatewayPasswordStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["configured", "password"],
+        "properties": {
+          "configured": {
+            "type": "boolean"
+          },
+          "password": {
+            "type": ["string", "null"],
+            "description": "The reversible current password, available only to the authenticated local Operations App."
+          }
+        }
+      },
+      "GatewayPasswordUpdateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["newPassword"],
+        "properties": {
+          "currentPassword": {
+            "type": ["string", "null"],
+            "deprecated": true,
+            "description": "Accepted for compatibility with older local clients and ignored."
+          },
+          "newPassword": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 256
+          }
+        }
       }
     }
   }

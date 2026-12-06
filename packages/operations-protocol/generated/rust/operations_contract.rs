@@ -12,6 +12,7 @@ pub const OPERATION_PATH_PREFIX: &str = "/v1/operations/";
 pub const EVENTS_PATH: &str = "/v1/events";
 pub const SERVICE_CONFIGURATION_PATH_SUFFIX: &str = "/configuration";
 pub const GLOBAL_SETTINGS_PATH: &str = "/v1/settings";
+pub const GATEWAY_PASSWORD_PATH: &str = "/v1/gateway/password";
 pub const NETWORK_READINESS_CHECK_PATH: &str = "/v1/network-readiness/check";
 pub const NETWORK_READINESS_LATEST_PATH: &str = "/v1/network-readiness/latest";
 pub const SERVICE_EVENTS_PATH_SUFFIX: &str = "/events";
@@ -41,6 +42,11 @@ pub const ERROR_CODES: &[&str] = &[
     "operation_not_found",
     "operation_terminal",
     "operation_too_late",
+    "gateway_password_unavailable",
+    "gateway_password_update_failed",
+    "invalid_current_password",
+    "invalid_password_payload",
+    "password_too_short",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -431,6 +437,16 @@ pub enum ErrorCode {
     OperationTerminal,
     #[serde(rename = "operation_too_late")]
     OperationTooLate,
+    #[serde(rename = "gateway_password_unavailable")]
+    GatewayPasswordUnavailable,
+    #[serde(rename = "gateway_password_update_failed")]
+    GatewayPasswordUpdateFailed,
+    #[serde(rename = "invalid_current_password")]
+    InvalidCurrentPassword,
+    #[serde(rename = "invalid_password_payload")]
+    InvalidPasswordPayload,
+    #[serde(rename = "password_too_short")]
+    PasswordTooShort,
 }
 
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -512,6 +528,8 @@ pub struct AppServerObservation {
     pub user_agent: Option<String>,
     pub server_capabilities: Option<serde_json::Value>,
     pub checked_at: String,
+    #[serde(default)]
+    pub active_turn_count: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -531,6 +549,8 @@ pub struct ServiceObservation {
     pub restart_policy: RestartPolicy,
     pub last_transition_at: String,
     pub current_operation_id: Option<String>,
+    #[serde(default)]
+    pub active_turn_count: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -770,6 +790,43 @@ pub struct GlobalSettingsState {
     pub updated_at: String,
     pub settings: GlobalSettings,
     pub effects: GlobalSettingsEffects,
+}
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GatewayPasswordStatus {
+    pub configured: bool,
+    pub password: Option<String>,
+}
+
+impl std::fmt::Debug for GatewayPasswordStatus {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GatewayPasswordStatus")
+            .field("configured", &self.configured)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GatewayPasswordUpdateRequest {
+    pub current_password: Option<String>,
+    pub new_password: String,
+}
+
+impl std::fmt::Debug for GatewayPasswordUpdateRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GatewayPasswordUpdateRequest")
+            .field(
+                "current_password",
+                &self.current_password.as_ref().map(|_| "<redacted>"),
+            )
+            .field("new_password", &"<redacted>")
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

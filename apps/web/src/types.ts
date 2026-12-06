@@ -18,7 +18,10 @@ export interface ModelOption {
   isDefault: boolean;
   inputModalities: string[];
   defaultReasoningEffort: string;
-  supportedReasoningEfforts: Array<{ reasoningEffort: string; description: string }>;
+  supportedReasoningEfforts: Array<{
+    reasoningEffort: string;
+    description: string;
+  }>;
 }
 
 export interface ProjectListResponse {
@@ -51,8 +54,20 @@ export interface ThreadListResponse {
   nextCursor: string | null;
 }
 
+export interface SandboxPolicyValue {
+  type: string;
+  writableRoots?: string[];
+  networkAccess?: boolean;
+  excludeTmpdirEnvVar?: boolean;
+  excludeSlashTmp?: boolean;
+}
+
 export interface ThreadReadResponse {
   thread: ThreadRecord;
+  approvalPolicy?: unknown;
+  approvalsReviewer?: string;
+  sandbox?: SandboxPolicyValue;
+  externalWriter?: boolean;
 }
 
 export interface UserInput {

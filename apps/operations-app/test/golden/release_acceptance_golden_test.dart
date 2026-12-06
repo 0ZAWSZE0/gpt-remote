@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:forui/forui.dart';
 import 'package:gpt_remote_operations/app.dart';
 import 'package:gpt_remote_operations/session/supervisor_connector.dart';
 import 'package:gpt_remote_operations/session/supervisor_observation_client.dart';
@@ -28,6 +29,10 @@ void main() {
     final iconLoader = FontLoader('MaterialIcons')
       ..addFont(Future.value(ByteData.sublistView(iconBytes)));
     await iconLoader.load();
+
+    final lucideLoader = FontLoader('packages/forui_lucide/ForuiLucideIcons')
+      ..addFont(rootBundle.load('packages/forui_lucide/assets/lucide.ttf'));
+    await lucideLoader.load();
   });
 
   testWidgets('release acceptance 1024x720 dark tree', (tester) async {
@@ -40,8 +45,150 @@ void main() {
       observationFactory: observation.factory,
     );
     await expectLater(
-      find.byType(Scaffold),
+      find.byKey(const Key('desktop-window-frame')),
       matchesGoldenFile('goldens/connected-dark-1024x720.png'),
+    );
+  });
+
+  testWidgets('release acceptance Logs and Audit page 1440x900 light', (
+    tester,
+  ) async {
+    final observation = _healthyDriver();
+    addTearDown(observation.dispose);
+    await _pump(
+      tester,
+      size: const Size(1440, 900),
+      brightness: Brightness.light,
+      observationFactory: observation.factory,
+      operationFactory: _operationsDriver().factory,
+    );
+    await tester.tap(find.byKey(const Key('workspace-nav-logs')));
+    await tester.pumpAndSettle();
+    await expectLater(
+      find.byKey(const Key('desktop-window-frame')),
+      matchesGoldenFile('goldens/logs-audit-light-1440x900.png'),
+    );
+  });
+
+  testWidgets('release acceptance Logs and Audit page 1024x720 dark', (
+    tester,
+  ) async {
+    final observation = _healthyDriver();
+    addTearDown(observation.dispose);
+    await _pump(
+      tester,
+      size: const Size(1024, 720),
+      brightness: Brightness.dark,
+      observationFactory: observation.factory,
+      operationFactory: _operationsDriver().factory,
+    );
+    await tester.tap(find.byKey(const Key('workspace-nav-logs')));
+    await tester.pumpAndSettle();
+    await expectLater(
+      find.byKey(const Key('desktop-window-frame')),
+      matchesGoldenFile('goldens/logs-audit-dark-1024x720.png'),
+    );
+  });
+
+  testWidgets('release acceptance Settings page 1440x900 light', (
+    tester,
+  ) async {
+    final observation = _healthyDriver();
+    addTearDown(observation.dispose);
+    await _pump(
+      tester,
+      size: const Size(1440, 900),
+      brightness: Brightness.light,
+      observationFactory: observation.factory,
+    );
+    await tester.tap(find.byKey(const Key('workspace-nav-settings')));
+    await tester.pumpAndSettle();
+    await expectLater(
+      find.byKey(const Key('desktop-window-frame')),
+      matchesGoldenFile('goldens/settings-light-1440x900.png'),
+    );
+  });
+
+  testWidgets('release acceptance Settings page 1024x720 dark', (tester) async {
+    final observation = _healthyDriver();
+    addTearDown(observation.dispose);
+    await _pump(
+      tester,
+      size: const Size(1024, 720),
+      brightness: Brightness.dark,
+      observationFactory: observation.factory,
+    );
+    await tester.tap(find.byKey(const Key('workspace-nav-settings')));
+    await tester.pumpAndSettle();
+    await expectLater(
+      find.byKey(const Key('desktop-window-frame')),
+      matchesGoldenFile('goldens/settings-dark-1024x720.png'),
+    );
+  });
+
+  testWidgets('release acceptance Services password card 1440x900 light', (
+    tester,
+  ) async {
+    final observation = _healthyDriver();
+    addTearDown(observation.dispose);
+    await _pump(
+      tester,
+      size: const Size(1440, 900),
+      brightness: Brightness.light,
+      observationFactory: observation.factory,
+      configurationDriver: ConfigurationClientDriver(
+        gatewayPassword: const GatewayPasswordStatus(
+          configured: false,
+          password: null,
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const Key('workspace-nav-services')));
+    await tester.pumpAndSettle();
+    final card = find.byKey(const Key('gateway-password-card'));
+    await tester.scrollUntilVisible(
+      card,
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(card, findsOneWidget);
+    await expectLater(
+      find.byKey(const Key('desktop-window-frame')),
+      matchesGoldenFile('goldens/services-password-light-1440x900.png'),
+    );
+  });
+
+  testWidgets('release acceptance Services password card 1024x720 dark', (
+    tester,
+  ) async {
+    final observation = _healthyDriver();
+    addTearDown(observation.dispose);
+    await _pump(
+      tester,
+      size: const Size(1024, 720),
+      brightness: Brightness.dark,
+      observationFactory: observation.factory,
+      configurationDriver: ConfigurationClientDriver(
+        gatewayPassword: const GatewayPasswordStatus(
+          configured: false,
+          password: null,
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const Key('workspace-nav-services')));
+    await tester.pumpAndSettle();
+    final card = find.byKey(const Key('gateway-password-card'));
+    await tester.scrollUntilVisible(
+      card,
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(card, findsOneWidget);
+    await expectLater(
+      find.byKey(const Key('desktop-window-frame')),
+      matchesGoldenFile('goldens/services-password-dark-1024x720.png'),
     );
   });
 
@@ -97,7 +244,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(FocusManager.instance.primaryFocus, isNotNull);
     await expectLater(
-      find.byType(Scaffold),
+      find.byKey(const Key('desktop-window-frame')),
       matchesGoldenFile('goldens/keyboard-focus-light-1440x900.png'),
     );
   });
@@ -127,8 +274,8 @@ void main() {
       operationFactory: operations.factory,
     );
     await tester.tap(find.byKey(const Key('operation-start-gateway')));
-    await tester.pump();
-    expect(find.byType(AlertDialog), findsNothing);
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(find.byType(FDialog), findsNothing);
     expect(operations.submittedActions, <OperationAction>[
       OperationAction.start,
     ]);
@@ -248,7 +395,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(restart);
     await tester.pumpAndSettle();
-    expect(find.textContaining('正在进行的 Codex Turn 会中断'), findsOneWidget);
+    expect(find.textContaining('正在进行的 Codex 任务会中断'), findsOneWidget);
     await expectLater(
       find.byType(MaterialApp),
       matchesGoldenFile(
@@ -294,16 +441,17 @@ void main() {
         size: const Size(1440, 900),
         brightness: Brightness.light,
         observationFactory: observation.factory,
+        operationFactory: _operationsDriver().factory,
       );
-      final label = find.text('失败分类：${category.wireValue}');
-      await tester.scrollUntilVisible(
-        label,
-        320,
-        scrollable: find.byType(Scrollable).first,
+      final serviceId = _failureServiceId(category);
+      await tester.tap(
+        find.byKey(Key('service-summary-card-${serviceId.wireValue}')),
       );
       await tester.pumpAndSettle();
+      expect(find.byKey(const Key('logs-and-audit-page')), findsOneWidget);
+      expect(find.text('失败分类：${category.wireValue}'), findsOneWidget);
       await expectLater(
-        find.byType(Scaffold),
+        find.byKey(const Key('desktop-window-frame')),
         matchesGoldenFile(
           'goldens/failure-${category.wireValue}-light-1440x900.png',
         ),
@@ -334,7 +482,7 @@ void main() {
       observationFactory: observation.factory,
     );
     await expectLater(
-      find.byType(Scaffold),
+      find.byKey(const Key('desktop-window-frame')),
       matchesGoldenFile('goldens/cached-replay-gap-light-1024x720.png'),
     );
   });
@@ -360,7 +508,7 @@ ObservationStreamDriver _healthyDriver() {
   ]);
 }
 
-ObservationStreamDriver _failureDriver(FailureCategory category) {
+ServiceId _failureServiceId(FailureCategory category) {
   final appServerCategory = switch (category) {
     FailureCategory.codexCliMissing ||
     FailureCategory.codexNotAuthenticated ||
@@ -369,13 +517,17 @@ ObservationStreamDriver _failureDriver(FailureCategory category) {
     FailureCategory.appServerIncompatible => true,
     _ => false,
   };
-  final serviceId = appServerCategory
-      ? ServiceId.codexAppServer
-      : category == FailureCategory.hostAgentInvalidResponse ||
-            category == FailureCategory.hostAgentUnreachable ||
-            category == FailureCategory.hostAgentGatewayDisconnected
-      ? ServiceId.hostAgent
-      : ServiceId.gateway;
+  if (appServerCategory) return ServiceId.codexAppServer;
+  if (category == FailureCategory.hostAgentInvalidResponse ||
+      category == FailureCategory.hostAgentUnreachable ||
+      category == FailureCategory.hostAgentGatewayDisconnected) {
+    return ServiceId.hostAgent;
+  }
+  return ServiceId.gateway;
+}
+
+ObservationStreamDriver _failureDriver(FailureCategory category) {
+  final serviceId = _failureServiceId(category);
   return ObservationStreamDriver(<EventEnvelope>[
     testEnvelope(
       eventType: EventType.snapshot,
@@ -434,6 +586,38 @@ OperationClientDriver _operationsDriver() {
       required clientOperationId,
       confirmation,
     }) async => testStackOperation(action: action),
+    onServiceEvents:
+        ({
+          required serviceId,
+          required after,
+          required limit,
+          severity,
+          failureCategory,
+          kind,
+          operationId,
+        }) async => const ServiceEventPage(
+          items: <ServiceEvent>[],
+          nextCursor: null,
+          asOfSequence: 0,
+          replayFloorSequence: 0,
+          replayGap: false,
+        ),
+    onAuditEntries:
+        ({
+          required serviceId,
+          required after,
+          required limit,
+          severity,
+          outcome,
+          action,
+          operationId,
+        }) async => const AuditEntryPage(
+          items: <AuditEntry>[],
+          nextCursor: null,
+          asOfSequence: 0,
+          replayFloorSequence: 0,
+          replayGap: false,
+        ),
   );
 }
 

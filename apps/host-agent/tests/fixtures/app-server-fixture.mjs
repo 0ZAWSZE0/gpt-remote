@@ -7,6 +7,7 @@ const mode = process.env.GPT_REMOTE_FIXTURE_APP_SERVER_MODE ?? "healthy";
 const pidFile = process.env.GPT_REMOTE_FIXTURE_APP_SERVER_PID_FILE;
 const restartStateFile =
   process.env.GPT_REMOTE_FIXTURE_APP_SERVER_RESTART_STATE_FILE;
+const turnControlFile = process.env.GPT_REMOTE_FIXTURE_TURN_CONTROL_FILE;
 let grandchild = null;
 let initialized = false;
 process.stderr.write("Authorization: Bearer app-server-fixture-secret\n");
@@ -124,4 +125,27 @@ lines.on("close", () => {
   }
   process.exit(0);
 });
+if (turnControlFile) {
+  let processedLines = 0;
+  setInterval(() => {
+    if (!initialized) return;
+    try {
+      const content = fs.readFileSync(turnControlFile, "utf8");
+      const lines = content
+        .split(/\r?\n/)
+        .map((entry) => entry.trim())
+        .filter((entry) => entry.length > 0);
+      while (processedLines < lines.length) {
+        const nextLine = lines[processedLines];
+        processedLines += 1;
+        if (nextLine === "exit") {
+          process.exit(25);
+        }
+        process.stdout.write(nextLine + "\n");
+      }
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
+  }, 25);
+}
 recordPids();

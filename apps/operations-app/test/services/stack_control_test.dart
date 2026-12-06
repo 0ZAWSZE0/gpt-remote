@@ -1,7 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:forui/forui.dart';
 import 'package:gpt_remote_operations/app.dart';
 import 'package:gpt_remote_operations/features/services/operations_overview.dart';
 import 'package:gpt_remote_operations/session/supervisor_connector.dart';
+import 'package:gpt_remote_operations/theme/app_theme.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:operations_protocol/operations_protocol.dart';
 
@@ -19,7 +21,11 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       await tester.pumpWidget(
         MaterialApp(
-          theme: ThemeData(useMaterial3: true),
+          theme: AppTheme.build(Brightness.light),
+          builder: (context, child) => FTheme(
+            data: AppTheme.buildForui(Brightness.light),
+            child: child ?? const SizedBox.shrink(),
+          ),
           home: Scaffold(
             body: ServiceOverview(
               snapshot: snapshot,
@@ -30,35 +36,26 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await _pumpFrames(tester);
 
       await tester.tap(find.byKey(const Key('stack-stop-all')));
-      await tester.pumpAndSettle();
+      await _pumpFrames(tester);
       expect(find.text('全部停止服务栈？'), findsOneWidget);
-      expect(
-        find.textContaining('Host Agent → Codex app-server → Gateway'),
-        findsOneWidget,
-      );
-      expect(
-        find.textContaining('Gateway、Host Agent、Codex app-server'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('本机助手 → Codex 引擎 → 网关'), findsOneWidget);
+      expect(find.textContaining('网关、本机助手、Codex 引擎'), findsOneWidget);
       expect(
         find.byKey(const Key('stack-confirmation-turn-risk')),
         findsOneWidget,
       );
       await tester.tap(find.byKey(const Key('confirm-stack-stop-all')));
-      await tester.pumpAndSettle();
+      await _pumpFrames(tester);
 
       await tester.tap(find.byKey(const Key('stack-start-all')));
-      await tester.pumpAndSettle();
+      await _pumpFrames(tester);
       expect(find.text('全部启动服务栈？'), findsOneWidget);
-      expect(
-        find.textContaining('Gateway → Host Agent → Codex app-server'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('网关 → 本机助手 → Codex 引擎'), findsOneWidget);
       await tester.tap(find.byKey(const Key('confirm-stack-start-all')));
-      await tester.pumpAndSettle();
+      await _pumpFrames(tester);
 
       expect(actions, <OperationAction>[
         OperationAction.stopAll,
@@ -98,29 +95,29 @@ void main() {
       await _pumpApp(tester, operationClient);
 
       await tester.tap(find.byKey(const Key('stack-stop-all')));
-      await tester.pumpAndSettle();
+      await _pumpFrames(tester);
       await tester.tap(find.byKey(const Key('confirm-stack-stop-all')));
-      await tester.pumpAndSettle();
+      await _pumpFrames(tester);
 
       expect(find.byKey(const Key('stack-step-list')), findsOneWidget);
       expect(find.byKey(const Key('stack-turn-risk')), findsOneWidget);
       expect(find.byKey(const Key('stack-choice-panel')), findsOneWidget);
       expect(find.byKey(const Key('stack-choice-force-stop')), findsOneWidget);
       expect(find.byKey(const Key('stack-choice-continue')), findsOneWidget);
-      expect(find.textContaining('Host Agent 未在 15 秒内停止'), findsOneWidget);
+      expect(find.textContaining('本机助手未在 15 秒内停止'), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('stack-choice-force-stop')));
-      await tester.pumpAndSettle();
+      await _pumpFrames(tester);
       final confirm = find.byKey(const Key('confirm-stack-force-stop'));
-      expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+      expect(tester.widget<FButton>(confirm).onPress, isNull);
       await tester.enterText(
         find.byKey(const Key('stack-force-confirmation')),
         'force-stop:host-agent',
       );
       await tester.pump();
-      expect(tester.widget<FilledButton>(confirm).onPressed, isNotNull);
+      expect(tester.widget<FButton>(confirm).onPress, isNotNull);
       await tester.tap(confirm);
-      await tester.pumpAndSettle();
+      await _pumpFrames(tester);
 
       expect(operationClient.chosenStackChoices, <StackChoice>[
         StackChoice.forceStop,
@@ -177,7 +174,7 @@ void main() {
           configurationClientFactory: configurationDriver.factory,
         ),
       );
-      await tester.pumpAndSettle();
+      await _pumpFrames(tester);
 
       expect(lookups, 1);
       expect(find.byKey(const Key('stack-choice-panel')), findsOneWidget);
@@ -232,9 +229,9 @@ void main() {
       await _pumpApp(tester, operationClient);
 
       await tester.tap(find.byKey(const Key('stack-stop-all')));
-      await tester.pumpAndSettle();
+      await _pumpFrames(tester);
       await tester.tap(find.byKey(const Key('confirm-stack-stop-all')));
-      await tester.pumpAndSettle();
+      await _pumpFrames(tester);
 
       final cancel = find.byKey(const Key('cancel-operation'));
       expect(cancel, findsOneWidget);
@@ -243,10 +240,10 @@ void main() {
         findsOneWidget,
       );
       await tester.tap(cancel);
-      await tester.pumpAndSettle();
+      await _pumpFrames(tester);
 
       expect(cancelled, <String>[running.id]);
-      expect(find.textContaining('操作结果：cancelled'), findsOneWidget);
+      expect(find.textContaining('全部停止已取消'), findsOneWidget);
     },
   );
 }
@@ -323,7 +320,7 @@ Future<void> _pumpApp(
       configurationClientFactory: configurationDriver.factory,
     ),
   );
-  await tester.pumpAndSettle();
+  await _pumpFrames(tester);
 }
 
 final class _FixedConnector implements SupervisorConnector {
@@ -333,4 +330,11 @@ final class _FixedConnector implements SupervisorConnector {
 
   @override
   Future<SupervisorConnectionResult> connect() async => result;
+}
+
+Future<void> _pumpFrames(WidgetTester tester) async {
+  await tester.pump();
+  for (var i = 0; i < 12; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
 }

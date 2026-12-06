@@ -6,7 +6,7 @@ use service_supervisor::notifications::{
 };
 use service_supervisor::observation::ObservationStore;
 use service_supervisor::operations_contract::{
-    AppServerInitializationState, AppServerObservation, DesiredState, FailureCategory,
+    AppServerInitializationState, AppServerObservation, DesiredState, EventType, FailureCategory,
     HealthProbeResult, HealthState, LifecycleState, RestartPolicy, ServiceId,
 };
 use service_supervisor::persistence::{
@@ -211,6 +211,7 @@ fn nested_app_server_failure_coalesces_failed_and_unhealthy_and_uses_unknown_cat
         user_agent: None,
         server_capabilities: None,
         checked_at: "2026-11-27T00:00:00.000Z".to_string(),
+        active_turn_count: 0,
     };
 
     store.update_app_server(&failed);
@@ -222,6 +223,72 @@ fn nested_app_server_failure_coalesces_failed_and_unhealthy_and_uses_unknown_cat
     assert_eq!(
         failures[0].failure_category,
         FailureCategory::UnknownFailure
+    );
+}
+
+#[test]
+fn update_app_server_propagates_active_turn_count_and_emits_observation_without_event_spam() {
+    let sink = Arc::new(RecordingSink::default());
+    let store = ObservationStore::try_with_state_and_notifications(
+        vec![ServiceDefinition::observed_app_server()],
+        StateStore::open_in_memory().expect("state store"),
+        sink,
+    )
+    .expect("observation store");
+    let (_, _, _, mut rx) = store.subscribe(None);
+
+    let mut observation = AppServerObservation {
+        protocol_version: "1.0.0".to_string(),
+        protocol_major: 1,
+        initialization_state: AppServerInitializationState::Initialized,
+        lifecycle_state: LifecycleState::Running,
+        health_state: HealthState::Healthy,
+        failure_category: None,
+        instance_id: Some("app-server-1".to_string()),
+        user_agent: Some("codex/1.0".to_string()),
+        server_capabilities: None,
+        checked_at: "2026-11-27T00:00:00.000Z".to_string(),
+        active_turn_count: 0,
+    };
+    store.update_app_server(&observation);
+    assert_eq!(
+        store
+            .service(ServiceId::CodexAppServer)
+            .expect("app-server observation")
+            .active_turn_count,
+        0
+    );
+
+    // Drain initial state-change frames.
+    while rx.try_recv().is_ok() {}
+
+    observation.active_turn_count = 2;
+    store.update_app_server(&observation);
+
+    assert_eq!(
+        store
+            .service(ServiceId::CodexAppServer)
+            .expect("app-server observation")
+            .active_turn_count,
+        2
+    );
+    let emitted = rx.try_recv().expect("service.observation event");
+    assert_eq!(emitted.event_type, EventType::ServiceObservation);
+    assert!(
+        rx.try_recv().is_err(),
+        "turn count update should not emit extra service.event entries"
+    );
+
+    store.mark_app_server_unavailable(
+        FailureCategory::HostAgentUnreachable,
+        "Host Agent unreachable",
+    );
+    assert_eq!(
+        store
+            .service(ServiceId::CodexAppServer)
+            .expect("app-server observation")
+            .active_turn_count,
+        0
     );
 }
 

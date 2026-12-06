@@ -1,5 +1,21 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { getMe, getSetupStatus, login as apiLogin, logout as apiLogout, setupOwner, type MeResponse, type SetupStatus } from "./api";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  getMe,
+  getSetupStatus,
+  login as apiLogin,
+  logout as apiLogout,
+  setupOwner,
+  type MeResponse,
+  type SetupStatus,
+} from "./api";
 
 interface AuthContextValue {
   loading: boolean;
@@ -34,7 +50,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setSetupStatus(status);
       setMe(identity);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Failed to initialize");
+      setError(cause instanceof Error ? cause.message : "初始化失败");
     } finally {
       setLoading(false);
     }
@@ -44,17 +60,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void refresh();
   }, [refresh]);
 
-  const login = useCallback(async (password: string) => {
-    setError(null);
-    await apiLogin(password);
-    await refresh();
-  }, [refresh]);
+  const login = useCallback(
+    async (password: string) => {
+      setError(null);
+      await apiLogin(password);
+      await refresh();
+    },
+    [refresh]
+  );
 
-  const setup = useCallback(async (token: string, password: string) => {
-    setError(null);
-    await setupOwner(token, password);
-    await refresh();
-  }, [refresh]);
+  const setup = useCallback(
+    async (token: string, password: string) => {
+      setError(null);
+      await setupOwner(token, password);
+      await refresh();
+    },
+    [refresh]
+  );
 
   const logout = useCallback(async () => {
     await apiLogout();
@@ -63,9 +85,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<AuthContextValue>(
     () => ({ loading, setupStatus, me, error, refresh, login, setup, logout }),
-    [loading, setupStatus, me, error, refresh, login, setup, logout],
+    [loading, setupStatus, me, error, refresh, login, setup, logout]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
-

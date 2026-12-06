@@ -1,4 +1,9 @@
-import { sqliteTable, text, integer, primaryKey } from "drizzle-orm/sqlite-core";
+import {
+  sqliteTable,
+  text,
+  integer,
+  primaryKey,
+} from "drizzle-orm/sqlite-core";
 
 export const settings = sqliteTable("settings", {
   key: text("key").primaryKey(),
@@ -7,7 +12,7 @@ export const settings = sqliteTable("settings", {
 
 export const owner = sqliteTable("owner", {
   id: integer("id").primaryKey(),
-  passwordHash: text("password_hash").notNull(),
+  passwordValue: text("password_value"),
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
 });
@@ -49,7 +54,7 @@ export const threadSummaries = sqliteTable(
     updatedAt: integer("updated_at").notNull(),
     cachedAt: integer("cached_at").notNull(),
   },
-  (table) => [primaryKey({ columns: [table.hostId, table.threadId] })],
+  (table) => [primaryKey({ columns: [table.hostId, table.threadId] })]
 );
 
 export const leases = sqliteTable(
@@ -64,7 +69,7 @@ export const leases = sqliteTable(
     staleAt: integer("stale_at").notNull(),
     turnId: text("turn_id"),
   },
-  (table) => [primaryKey({ columns: [table.hostId, table.threadId] })],
+  (table) => [primaryKey({ columns: [table.hostId, table.threadId] })]
 );
 
 export type HostRecord = typeof hosts.$inferSelect;

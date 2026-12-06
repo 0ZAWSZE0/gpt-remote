@@ -11,18 +11,58 @@ test("renders the fixed Owner, Host, and Thread without live credentials", async
   await expect(page.locator(".thread-title")).toHaveText(
     "Hermetic release fixture"
   );
-  await expect(page.locator(".host-picker-copy strong")).toHaveText(
-    "Fixture Codex Host"
-  );
   const browserNow = await page.evaluate(() => Date.now());
   expect(browserNow).toBeGreaterThanOrEqual(hermetic.fixture.now);
   expect(browserNow).toBeLessThan(hermetic.fixture.now + 60_000);
-  await expect(page.locator(".thread-row-time").nth(0)).toHaveText("3m");
-  await expect(page.locator(".thread-row-time").nth(1)).toHaveText("2h");
+  await expect(page.locator(".thread-row-time").nth(0)).toHaveText("3 分钟前");
+  await expect(page.locator(".thread-row-time").nth(1)).toHaveText("2 小时前");
   await expect(page.locator(".assistant-message").first()).toContainText(
     "The Web Control Plane is rendering from a deterministic fixture."
   );
   expect(hermetic.controlPlane.connectionCount()).toBe(1);
+});
+test("project section expands by clicking anywhere on its header row", async ({
+  page,
+  hermetic,
+}) => {
+  await page.goto(`/thread/${hermetic.fixture.thread.id}`);
+  const sidebar = page.locator(".sidebar");
+  const heading = sidebar.locator(".sidebar-section-heading").first();
+  const toggle = sidebar.getByRole("button", { name: "项目", exact: true });
+
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator(".project-folder-row")).toHaveCount(0);
+
+  const box = await heading.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.click(box!.x + box!.width * 0.65, box!.y + box!.height / 2);
+
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator(".project-folder-row")).toHaveCount(1);
+});
+test("project folder expands its child Threads without navigating away", async ({
+  page,
+  hermetic,
+}) => {
+  await page.goto("/");
+  const sidebar = page.locator(".sidebar");
+  const project = sidebar.getByRole("button", {
+    name: "gpt-remote",
+    exact: true,
+  });
+
+  await expect(project).toHaveAttribute("aria-expanded", "false");
+  await project.click();
+
+  await expect(project).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator(".project-child-list .thread-row")).toHaveCount(2);
+  await expect(page).toHaveURL(/\/$/);
+
+  await project.click();
+  await expect(project).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator(".project-child-list .thread-row")).toHaveCount(0);
 });
 test("desktop dark Thread remains visually stable at 1440x900", async ({
   page,
@@ -40,8 +80,8 @@ test("desktop dark Thread remains visually stable at 1440x900", async ({
     "The Web Control Plane is rendering from a deterministic fixture."
   );
 
-  await page.getByRole("button", { name: "Toggle activity panel" }).click();
-  await expect(page.getByRole("tab", { name: "Changes" })).toBeVisible();
+  await page.getByRole("button", { name: "切换活动面板" }).click();
+  await expect(page.getByRole("tab", { name: "文件变更" })).toBeVisible();
   await expect(page.locator(".activity-item").first()).toContainText(
     "playwright.config.ts"
   );
@@ -66,7 +106,7 @@ test("desktop light Thread remains visually stable at 1440x900", async ({
     "The Web Control Plane is rendering from a deterministic fixture."
   );
   await expect(
-    page.getByRole("button", { name: "Toggle activity panel" })
+    page.getByRole("button", { name: "切换活动面板" })
   ).toBeVisible();
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
 
@@ -91,15 +131,15 @@ test("phone Thread at 390x844 exercises the drawer, settings, and Activity", asy
 
   await page
     .locator(".view-topbar")
-    .getByRole("button", { name: "Open navigation" })
+    .getByRole("button", { name: "打开导航" })
     .click();
   await expect(page.locator(".sidebar")).toHaveClass(/open/);
-  await expect(page.getByPlaceholder("Search threads")).toBeVisible();
-  await page.getByPlaceholder("Search threads").fill("Hermetic");
-  await expect(page.locator(".thread-row-title")).toHaveText(
-    "Hermetic release fixture"
-  );
-  await page.getByPlaceholder("Search threads").fill("");
+  await expect(page.getByPlaceholder("搜索会话")).toBeVisible();
+  await page.getByPlaceholder("搜索会话").fill("Hermetic");
+  await expect(
+    page.locator(".project-child-list .thread-row-title")
+  ).toHaveText("Hermetic release fixture");
+  await page.getByPlaceholder("搜索会话").fill("");
   await expect(page.locator(".thread-row-title")).toHaveCount(2);
   await page.getByRole("button", { name: /Navigation fixture/ }).click();
   await expect(page).toHaveURL(/\/thread\/thread-fixture-navigation$/);
@@ -109,7 +149,7 @@ test("phone Thread at 390x844 exercises the drawer, settings, and Activity", asy
   );
   await page
     .locator(".view-topbar")
-    .getByRole("button", { name: "Open navigation" })
+    .getByRole("button", { name: "打开导航" })
     .click();
   await page.getByRole("button", { name: /Hermetic release fixture/ }).click();
   await expect(page).toHaveURL(/\/thread\/thread-fixture-001$/);
@@ -120,28 +160,28 @@ test("phone Thread at 390x844 exercises the drawer, settings, and Activity", asy
 
   await page.locator(".model-pill").click();
   await expect(page.locator(".settings-popover")).toBeVisible();
-  await expect(page.locator(".settings-popover")).toContainText("Run settings");
-  await page.getByRole("button", { name: "Close settings" }).click();
+  await expect(page.locator(".settings-popover")).toContainText("运行设置");
+  await page.keyboard.press("Escape");
   await expect(page.locator(".settings-popover")).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Toggle activity panel" }).click();
+  await page.getByRole("button", { name: "切换活动面板" }).click();
   await expect(page.locator(".activity-panel")).toBeVisible();
-  await expect(page.getByRole("tab", { name: "Changes" })).toHaveAttribute(
+  await expect(page.getByRole("tab", { name: "文件变更" })).toHaveAttribute(
     "aria-selected",
     "true"
   );
   await expect(page.locator(".activity-panel")).toContainText(
     "playwright.config.ts"
   );
-  await page.getByRole("tab", { name: "Terminal" }).click();
+  await page.getByRole("tab", { name: "终端" }).click();
   await expect(page.locator(".activity-panel")).toContainText("pnpm test:e2e");
-  await page.getByRole("tab", { name: "Tests" }).click();
+  await page.getByRole("tab", { name: "测试" }).click();
   await expect(page.locator(".activity-panel")).toContainText("pnpm test:e2e");
-  await page.getByRole("tab", { name: "Artifacts" }).click();
+  await page.getByRole("tab", { name: "附件" }).click();
   await expect(page.locator(".activity-panel")).toContainText(
     "thread-desktop-dark-1440x900.png"
   );
-  await page.getByRole("button", { name: "Close activity panel" }).click();
+  await page.getByRole("button", { name: "关闭活动面板" }).click();
   await expect(page.locator(".activity-panel")).toHaveCount(0);
 });
 test("streamed output and the completion notification are rendered from fixture events", async ({
@@ -149,9 +189,9 @@ test("streamed output and the completion notification are rendered from fixture 
   hermetic,
 }) => {
   await page.goto(`/thread/${hermetic.fixture.thread.id}`);
-  const composer = page.getByRole("textbox", { name: "Message Codex" });
+  const composer = page.getByRole("textbox", { name: "给 Codex 发消息" });
   await composer.fill("Stream the fixture response.");
-  await page.getByRole("button", { name: "Send message" }).click();
+  await page.getByRole("button", { name: "发送消息" }).click();
   await expect(page.locator(".typing-row")).toBeVisible();
 
   hermetic.controlPlane.emitAgentDelta("Release fixture ");
@@ -162,7 +202,7 @@ test("streamed output and the completion notification are rendered from fixture 
 
   hermetic.controlPlane.completeTurn();
   await expect(
-    page.getByText("Codex finished a turn.", { exact: true })
+    page.getByText("Codex 已完成本轮。", { exact: true })
   ).toBeVisible();
   await expect(page.locator(".typing-row")).toHaveCount(0);
 });
@@ -175,19 +215,17 @@ test("approval presentation is backed by fixed fixture requests", async ({
   hermetic.controlPlane.requestApproval();
 
   await expect(
-    page
-      .getByRole("status")
-      .filter({ hasText: "Codex is waiting for your approval." })
+    page.getByText("Codex 正在等待你的批准。", { exact: true })
   ).toBeVisible();
   await expect(
-    page.getByRole("heading", { name: "Command approval" })
+    page.getByRole("heading", { name: "命令执行批准" })
   ).toBeVisible();
   await expect(page.locator(".approval-card")).toContainText("pnpm test:e2e");
   await expect(page.locator(".approval-card")).toContainText(
     "Verify the hermetic browser suite."
   );
 
-  await page.getByRole("button", { name: "Approve once" }).click();
+  await page.getByRole("button", { name: "批准一次" }).click();
   await expect
     .poll(() => hermetic.controlPlane.approvalResponses().length)
     .toBe(1);
@@ -197,7 +235,7 @@ test("approval presentation is backed by fixed fixture requests", async ({
   });
   await expect(page.locator(".approval-card")).toHaveCount(0);
 });
-test("login and setup forms are password-manager compatible without browser warnings", async ({
+test("login form stays compatible while setup points to the Operations App", async ({
   page,
   hermetic,
 }) => {
@@ -206,9 +244,7 @@ test("login and setup forms are password-manager compatible without browser warn
     configured: true,
   });
   await page.goto("/login");
-  await expect(
-    page.getByRole("heading", { name: "Welcome back" })
-  ).toBeVisible();
+  await expect(page.getByRole("heading", { name: "欢迎回来" })).toBeVisible();
   const loginForm = page.locator("form");
   await expect(loginForm.locator('input[name="username"]')).toHaveAttribute(
     "autocomplete",
@@ -220,7 +256,7 @@ test("login and setup forms are password-manager compatible without browser warn
     "autocomplete",
     "current-password"
   );
-  await expect(page.getByRole("button", { name: "Sign in" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "登录" })).toBeEnabled();
 
   hermetic.controlPlane.setAuthState({
     authenticated: false,
@@ -228,24 +264,8 @@ test("login and setup forms are password-manager compatible without browser warn
   });
   await page.goto("/setup?token=fixture-token");
   await expect(
-    page.getByRole("heading", { name: "Set the owner password" })
+    page.getByRole("heading", { name: "请在本机应用设置密码" })
   ).toBeVisible();
-  const setupForm = page.locator("form");
-  await expect(setupForm.locator('input[name="username"]')).toHaveAttribute(
-    "autocomplete",
-    "username"
-  );
-  const setupPasswords = setupForm.locator('input[type="password"]');
-  await expect(setupPasswords).toHaveCount(2);
-  await expect(setupPasswords.nth(0)).toHaveAttribute(
-    "autocomplete",
-    "new-password"
-  );
-  await expect(setupPasswords.nth(1)).toHaveAttribute(
-    "autocomplete",
-    "new-password"
-  );
-  await expect(
-    page.getByRole("button", { name: "Create Gateway" })
-  ).toBeEnabled();
+  await expect(page.getByText("服务 → 网页登录密码")).toBeVisible();
+  await expect(page.locator('form input[type="password"]')).toHaveCount(0);
 });

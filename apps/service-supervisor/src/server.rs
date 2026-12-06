@@ -4,6 +4,7 @@ use crate::control::{ControlAction, start_control_server_for_runtime};
 use crate::coordinator::{OperationRejection, ServiceRuntimeCoordinator, SubmittedOperation};
 use crate::definition::ServiceDefinition;
 use crate::descriptor::DescriptorGuard;
+use crate::gateway_password::{GatewayPasswordRuntime, GatewayPasswordRuntimeError};
 use crate::instance::InstanceGuard;
 use crate::network_readiness::{
     NetworkReadinessError, NetworkReadinessRuntime, PowerShellPreflight,
@@ -12,16 +13,19 @@ use crate::notifications::NotificationDispatcher;
 use crate::observation::ObservationStore;
 use crate::operations_contract::{
     ApiError, AuditOutcome, AuditSeverity, ErrorEnvelope, EventEnvelope, EventSeverity, EventType,
-    FailureCategory, GatewayConfiguration, GlobalSettings, HostAgentConfiguration, LifecycleState,
-    OperationAction, OperationCancelRequest, PROTOCOL_MAJOR, PROTOCOL_MAJOR_HEADER,
-    PROTOCOL_VERSION, ServiceEventKind, ServiceId, ServiceOperationRequest, SessionDescriptor,
-    SessionHandshake, StackChoiceRequest,
+    FailureCategory, GATEWAY_PASSWORD_PATH, GatewayConfiguration, GatewayPasswordUpdateRequest,
+    GlobalSettings, HostAgentConfiguration, LifecycleState, OperationAction,
+    OperationCancelRequest, PROTOCOL_MAJOR, PROTOCOL_MAJOR_HEADER, PROTOCOL_VERSION,
+    ServiceEventKind, ServiceId, ServiceOperationRequest, SessionDescriptor, SessionHandshake,
+    StackChoiceRequest,
 };
 use crate::persistence::{AuditEntryQuery, LogExcerptQuery, ServiceEventQuery, StateStore};
 use crate::runtime::RuntimeTasks;
 use crate::settings::{EffectiveHealthSchedule, HealthSchedule, SettingsRuntime};
 use crate::stack::SubmittedStackOperation;
-use crate::task_scheduler::{TaskSchedulerPort, TaskSpec, WindowsTaskScheduler};
+use crate::task_scheduler::{
+    TaskSchedulerPort, TaskSpec, WindowsTaskScheduler, cleanup_retired_supervisor_task,
+};
 use anyhow::{Context, Result};
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -55,6 +59,9 @@ struct ApiState {
     runtime: ServiceRuntimeCoordinator,
     settings: SettingsRuntime,
     network_readiness: NetworkReadinessRuntime,
+    state_store: StateStore,
+    gateway_password: GatewayPasswordRuntime,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
 }
 
 #[derive(Deserialize)]
@@ -107,13 +114,24 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
         config.health.timeout,
         config.health.stale_after,
     );
-    let supervisor_task = match TaskSpec::production() {
-        Ok(spec) => Some(Arc::new(WindowsTaskScheduler::new(spec)) as Arc<dyn TaskSchedulerPort>),
-        Err(error) => {
-            warn!(%error, "Supervisor login task adapter is unavailable");
-            None
+    match TaskSpec::production() {
+        Ok(spec) => {
+            let scheduler = WindowsTaskScheduler::new(spec);
+            match cleanup_retired_supervisor_task(&scheduler) {
+                Ok(true) => {
+                    info!("Removed retired Service Supervisor Task Scheduler logon task");
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    warn!(%error, "Failed to clean up retired Service Supervisor login task");
+                }
+            }
         }
-    };
+        Err(error) => {
+            warn!(%error, "Supervisor login task cleanup skipped");
+        }
+    }
+    let supervisor_task: Option<Arc<dyn TaskSchedulerPort>> = None;
     let operations_app_task = match TaskSpec::operations_app_production() {
         Ok(spec) => Some(Arc::new(WindowsTaskScheduler::new(spec)) as Arc<dyn TaskSchedulerPort>),
         Err(error) => {
@@ -201,6 +219,12 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
         &host_management_token,
         health_schedule,
     );
+    let gateway_password = GatewayPasswordRuntime::new(
+        config.gateway.node_program.clone(),
+        config.gateway.password_admin_entrypoint.clone(),
+        config.gateway.data_dir.clone(),
+    );
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let state = ApiState {
         token: Arc::from(token),
         handshake,
@@ -208,9 +232,12 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
         runtime: runtime.clone(),
         settings,
         network_readiness,
+        state_store: state_store.clone(),
+        gateway_password,
+        shutdown_rx,
     };
     let router = router(state);
-    let _runtime_tasks = RuntimeTasks::start(
+    let runtime_tasks = RuntimeTasks::start(
         &config,
         observations,
         state_store,
@@ -226,9 +253,12 @@ pub async fn run(config: SupervisorConfig) -> Result<()> {
     );
 
     axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown_signal(control_actions))
+        .with_graceful_shutdown(shutdown_signal(control_actions, shutdown_tx))
         .await
         .context("serve Service Supervisor API")?;
+
+    drop(runtime_tasks);
+    runtime.shutdown_managed_stack().await;
 
     Ok(())
 }
@@ -253,6 +283,10 @@ fn router(state: ApiState) -> Router {
         .route(
             "/v1/settings",
             get(get_global_settings).put(put_global_settings),
+        )
+        .route(
+            GATEWAY_PASSWORD_PATH,
+            get(get_gateway_password).put(put_gateway_password),
         )
         .route("/v1/network-readiness/check", post(check_network_readiness))
         .route(
@@ -366,11 +400,12 @@ async fn get_service_configuration(
             Some("Edit the Host Agent Codex CLI path instead."),
         );
     }
-    match state
-        .runtime
-        .gateway_runtime()
-        .configuration_state(service_id, service_is_live(&state, service_id))
-    {
+    let runtime = match service_id {
+        ServiceId::Gateway => state.runtime.gateway_runtime(),
+        ServiceId::HostAgent => state.runtime.host_agent_runtime(),
+        ServiceId::CodexAppServer => unreachable!("app-server configuration handled above"),
+    };
+    match runtime.configuration_state(service_id, service_is_live(&state, service_id)) {
         Ok(configuration) => json_no_store(configuration),
         Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -513,6 +548,114 @@ async fn put_global_settings(
             Some("Restart the Service Supervisor and retry."),
         ),
     }
+}
+
+async fn get_gateway_password(State(state): State<ApiState>) -> Response {
+    let data_dir = match gateway_password_data_dir(&state) {
+        Ok(data_dir) => data_dir,
+        Err(error) => {
+            tracing::error!(%error, "Gateway password data directory lookup failed");
+            return gateway_password_error_response(GatewayPasswordRuntimeError {
+                code: "gateway_password_unavailable",
+                message: "The Gateway password database is unavailable.",
+                unavailable: true,
+            });
+        }
+    };
+    match state.gateway_password.status(&data_dir).await {
+        Ok(status) => json_no_store(status),
+        Err(error) => gateway_password_error_response(error),
+    }
+}
+
+async fn put_gateway_password(
+    State(state): State<ApiState>,
+    request: Result<Json<Value>, JsonRejection>,
+) -> Response {
+    let Json(value) = match request {
+        Ok(request) => request,
+        Err(_) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_password_payload",
+                "The password update request body is not valid JSON.",
+                Some("Use a newPassword value from 8 to 256 characters and retry."),
+            );
+        }
+    };
+    let request = match serde_json::from_value::<GatewayPasswordUpdateRequest>(value) {
+        Ok(request) => request,
+        Err(_) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_password_payload",
+                "The password update request is invalid.",
+                Some("Use a new password from 8 to 256 characters."),
+            );
+        }
+    };
+    let new_length = request.new_password.chars().count();
+    if new_length < 8 {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "password_too_short",
+            "Use at least 8 characters.",
+            Some("Choose a longer Web login password and retry."),
+        );
+    }
+    if new_length > 256 {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_password_payload",
+            "A password field is too long.",
+            Some("Use a new password from 8 to 256 characters."),
+        );
+    }
+    let data_dir = match gateway_password_data_dir(&state) {
+        Ok(data_dir) => data_dir,
+        Err(error) => {
+            tracing::error!(%error, "Gateway password data directory lookup failed");
+            return gateway_password_error_response(GatewayPasswordRuntimeError {
+                code: "gateway_password_unavailable",
+                message: "The Gateway password database is unavailable.",
+                unavailable: true,
+            });
+        }
+    };
+    match state.gateway_password.update(&data_dir, &request).await {
+        Ok(status) => json_no_store(status),
+        Err(error) => gateway_password_error_response(error),
+    }
+}
+
+fn gateway_password_data_dir(state: &ApiState) -> Result<std::path::PathBuf> {
+    let active = state
+        .state_store
+        .active_configuration(ServiceId::Gateway)?
+        .and_then(|revision| revision.gateway)
+        .map(|configuration| std::path::PathBuf::from(configuration.data_directory));
+    Ok(state.gateway_password.effective_data_dir(active))
+}
+
+fn gateway_password_error_response(error: GatewayPasswordRuntimeError) -> Response {
+    let status = if error.unavailable {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else if matches!(
+        error.code,
+        "invalid_password_payload" | "invalid_current_password" | "password_too_short"
+    ) {
+        StatusCode::BAD_REQUEST
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    let remediation = if error.unavailable {
+        "Confirm the installed Gateway helper is present, then restart the Service Supervisor and retry."
+    } else if error.code == "password_too_short" {
+        "Choose a new password with at least 8 characters."
+    } else {
+        "Check the password field, then retry."
+    };
+    error_response(status, error.code, error.message, Some(remediation))
 }
 
 async fn check_network_readiness(State(state): State<ApiState>) -> Response {
@@ -838,9 +981,17 @@ async fn stream_events(socket: WebSocket, state: ApiState, after: Option<u64>) {
             }
         }
     };
+    let mut shutdown_rx = state.shutdown_rx.clone();
     tokio::select! {
         _ = outgoing => {}
         _ = closed => {}
+        _ = async {
+            while !*shutdown_rx.borrow() {
+                if shutdown_rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        } => {}
     }
 }
 
@@ -1093,7 +1244,10 @@ fn generate_session_token() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-async fn shutdown_signal(mut control_actions: tokio::sync::mpsc::UnboundedReceiver<ControlAction>) {
+async fn shutdown_signal(
+    mut control_actions: tokio::sync::mpsc::UnboundedReceiver<ControlAction>,
+    shutdown_tx: tokio::sync::watch::Sender<bool>,
+) {
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {
             info!("Service Supervisor received Ctrl+C");
@@ -1106,4 +1260,5 @@ async fn shutdown_signal(mut control_actions: tokio::sync::mpsc::UnboundedReceiv
             }
         }
     }
+    let _ = shutdown_tx.send(true);
 }

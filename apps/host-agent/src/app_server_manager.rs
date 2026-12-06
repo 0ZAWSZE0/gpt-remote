@@ -6,7 +6,8 @@ use crate::operations_contract::{
     PROTOCOL_VERSION, ServiceId, ServiceOperation,
 };
 use chrono::{SecondsFormat, Utc};
-use std::collections::HashMap;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::sync::{Mutex, OwnedMutexGuard, broadcast};
@@ -38,6 +39,8 @@ struct AppServerManagerState {
     expected_exit_instance_id: Option<String>,
     operations: HashMap<String, ServiceOperation>,
     client_operations: HashMap<String, String>,
+    active_turns: HashSet<String>,
+    anon_active_turns: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -64,6 +67,8 @@ impl AppServerManager {
                     expected_exit_instance_id: None,
                     operations: HashMap::new(),
                     client_operations: HashMap::new(),
+                    active_turns: HashSet::new(),
+                    anon_active_turns: 0,
                 }),
                 events,
                 codex_command,
@@ -357,6 +362,7 @@ impl AppServerManager {
                     state.observation.instance_id = None;
                     state.observation.user_agent = None;
                     state.observation.server_capabilities = None;
+                    clear_active_turns(&mut state);
                     state.observation.checked_at = timestamp();
                 }
             }
@@ -420,6 +426,7 @@ impl AppServerManager {
             state.observation.instance_id = None;
             state.observation.user_agent = None;
             state.observation.server_capabilities = None;
+            clear_active_turns(&mut state);
             state.observation.checked_at = timestamp();
         }
 
@@ -494,6 +501,27 @@ impl AppServerManager {
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
                 };
+                if let AppEvent::Notification { method, params } = &event {
+                    if matches!(
+                        method.as_str(),
+                        "turn/started" | "turn/completed" | "turn/interrupted"
+                    ) {
+                        let mut state = manager
+                            .inner
+                            .state
+                            .lock()
+                            .expect("app-server manager lock poisoned");
+                        let current = state
+                            .server
+                            .as_ref()
+                            .is_some_and(|current| Arc::ptr_eq(current, &server))
+                            && state.observation.instance_id.as_deref()
+                                == Some(instance_id.as_str());
+                        if current {
+                            record_turn_notification(&mut state, method, params);
+                        }
+                    }
+                }
                 if let AppEvent::Exited { status } = &event {
                     let mut state = manager
                         .inner
@@ -517,6 +545,7 @@ impl AppServerManager {
                     state.observation.instance_id = None;
                     state.observation.user_agent = None;
                     state.observation.server_capabilities = None;
+                    clear_active_turns(&mut state);
                     if expected {
                         state.observation.initialization_state =
                             AppServerInitializationState::NotStarted;
@@ -554,7 +583,59 @@ fn initial_observation() -> AppServerObservation {
         user_agent: None,
         server_capabilities: None,
         checked_at: timestamp(),
+        active_turn_count: 0,
     }
+}
+
+fn clear_active_turns(state: &mut AppServerManagerState) {
+    state.active_turns.clear();
+    state.anon_active_turns = 0;
+    state.observation.active_turn_count = 0;
+}
+
+fn record_turn_notification(state: &mut AppServerManagerState, method: &str, params: &Value) {
+    let key = extract_turn_key(params);
+    match method {
+        "turn/started" => {
+            if let Some(key) = key {
+                state.active_turns.insert(key);
+            } else {
+                state.anon_active_turns = state.anon_active_turns.saturating_add(1);
+            }
+        }
+        "turn/completed" | "turn/interrupted" => {
+            if let Some(key) = key {
+                state.active_turns.remove(&key);
+            } else {
+                state.anon_active_turns = state.anon_active_turns.saturating_sub(1);
+            }
+        }
+        _ => return,
+    }
+    state.observation.active_turn_count = u32::try_from(
+        state
+            .active_turns
+            .len()
+            .saturating_add(state.anon_active_turns),
+    )
+    .unwrap_or(u32::MAX);
+}
+
+fn extract_turn_key(params: &Value) -> Option<String> {
+    let turn_id = params
+        .get("turn")
+        .and_then(|turn| turn.get("id"))
+        .and_then(Value::as_str)
+        .or_else(|| params.get("turnId").and_then(Value::as_str))?;
+    let thread_id = params
+        .get("thread")
+        .and_then(|thread| thread.get("id"))
+        .and_then(Value::as_str)
+        .or_else(|| params.get("threadId").and_then(Value::as_str));
+    Some(match thread_id {
+        Some(thread_id) => format!("{thread_id}:{turn_id}"),
+        None => turn_id.to_string(),
+    })
 }
 
 fn is_terminal(status: OperationStatus) -> bool {

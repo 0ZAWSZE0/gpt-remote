@@ -1338,3 +1338,121 @@ async fn release_process_acceptance_emits_machine_readable_evidence() {
 
     shutdown_supervisor_gracefully(&mut supervisor, &environment.runtime_dir).await;
 }
+
+#[tokio::test]
+async fn shutdown_pipe_stops_managed_stack_gracefully_and_preserves_desired_state() {
+    let environment = TestEnvironment::new("healthy");
+    let mut supervisor = environment.start();
+    let port = supervisor.port();
+    let token = supervisor.token();
+    let client = reqwest::Client::new();
+
+    wait_for_gateway(
+        &client,
+        port,
+        &token,
+        |gateway| gateway["lifecycleState"] == "running" && gateway["healthState"] == "healthy",
+        Duration::from_secs(6),
+    )
+    .await;
+    wait_for_host(
+        &client,
+        port,
+        &token,
+        |host| host["lifecycleState"] == "running" && host["healthState"] == "healthy",
+        Duration::from_secs(6),
+    )
+    .await;
+
+    let gateway_pid = read_launch_log(&environment.launch_log)[0]["pid"]
+        .as_u64()
+        .expect("gateway pid") as u32;
+    let host_pid = read_launch_log(&environment.host_launch_log)[0]["pid"]
+        .as_u64()
+        .expect("host pid") as u32;
+
+    shutdown_supervisor_gracefully(&mut supervisor, &environment.runtime_dir).await;
+
+    wait_for_process_exit(gateway_pid).await;
+    wait_for_process_exit(host_pid).await;
+
+    let shutdown_record = environment
+        .gateway_data_dir
+        .join("gateway-fixture-shutdown.json");
+    assert!(
+        shutdown_record.exists(),
+        "Gateway should receive graceful shutdown command before supervisor exits"
+    );
+
+    let store = service_supervisor::persistence::StateStore::open(
+        &environment.data_dir.join("supervisor.sqlite"),
+    )
+    .expect("reopen SQLite state store");
+    assert_eq!(
+        store
+            .desired(service_supervisor::operations_contract::ServiceId::Gateway)
+            .expect("gateway desired state"),
+        service_supervisor::operations_contract::DesiredState::Running
+    );
+    assert_eq!(
+        store
+            .desired(service_supervisor::operations_contract::ServiceId::HostAgent)
+            .expect("host_agent desired state"),
+        service_supervisor::operations_contract::DesiredState::Running
+    );
+    drop(store);
+
+    let mut reopened = environment.start();
+    let reopened_port = reopened.port();
+    let reopened_token = reopened.token();
+    wait_for_gateway(
+        &client,
+        reopened_port,
+        &reopened_token,
+        |gateway| gateway["lifecycleState"] == "running" && gateway["healthState"] == "healthy",
+        Duration::from_secs(6),
+    )
+    .await;
+    wait_for_host(
+        &client,
+        reopened_port,
+        &reopened_token,
+        |host| host["lifecycleState"] == "running" && host["healthState"] == "healthy",
+        Duration::from_secs(6),
+    )
+    .await;
+
+    shutdown_supervisor_gracefully(&mut reopened, &environment.runtime_dir).await;
+}
+
+#[tokio::test]
+async fn shutdown_pipe_leaves_unmanaged_instances_untouched() {
+    let environment = TestEnvironment::new("healthy");
+    let mut external = environment.spawn_external_gateway();
+    wait_for_launch_count(&environment.launch_log, 1, Duration::from_secs(5)).await;
+
+    let mut supervisor = environment.start();
+    let port = supervisor.port();
+    let token = supervisor.token();
+    let client = reqwest::Client::new();
+    wait_for_gateway(
+        &client,
+        port,
+        &token,
+        |gateway| gateway["instanceKind"] == "unmanaged" && gateway["lifecycleState"] == "running",
+        Duration::from_secs(6),
+    )
+    .await;
+
+    shutdown_supervisor_gracefully(&mut supervisor, &environment.runtime_dir).await;
+
+    assert!(
+        external
+            .try_wait()
+            .expect("check external gateway process")
+            .is_none(),
+        "Unmanaged Gateway instance must not be terminated on supervisor shutdown"
+    );
+    let _ = external.kill();
+    let _ = external.wait();
+}

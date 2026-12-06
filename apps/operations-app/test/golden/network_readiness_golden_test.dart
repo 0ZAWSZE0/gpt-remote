@@ -2,7 +2,9 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:forui/forui.dart';
 import 'package:gpt_remote_operations/features/services/service_configuration_panel.dart';
+import 'package:gpt_remote_operations/theme/app_theme.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:operations_protocol/operations_protocol.dart';
 
@@ -77,13 +79,16 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
-        theme: ThemeData(
-          useMaterial3: true,
-          colorScheme: ColorScheme.fromSeed(
-            seedColor: const Color(0xFF006A6A),
-            brightness: Brightness.light,
-          ),
-          fontFamily: 'NotoSansSC',
+        locale: const Locale('zh', 'CN'),
+        supportedLocales: const <Locale>[Locale('zh', 'CN'), Locale('en')],
+        localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
+          FLocalizations.delegate,
+          ...GlobalMaterialLocalizations.delegates,
+        ],
+        theme: AppTheme.build(Brightness.light),
+        builder: (context, widget) => FTheme(
+          data: AppTheme.buildForui(Brightness.light),
+          child: widget ?? const SizedBox.shrink(),
         ),
         home: Scaffold(
           body: SingleChildScrollView(
@@ -92,7 +97,6 @@ void main() {
               child: NetworkReadinessPanel(
                 state: state,
                 checking: false,
-                error: null,
                 lanAddress: '192.168.1.20',
                 onCheck: () async {},
               ),

@@ -6,6 +6,7 @@ pub mod coordinator;
 pub mod definition;
 pub mod descriptor;
 pub mod gateway_migration;
+pub mod gateway_password;
 pub mod health;
 pub mod instance;
 pub mod log_ingest;

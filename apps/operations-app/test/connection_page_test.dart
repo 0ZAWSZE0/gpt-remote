@@ -1,15 +1,42 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gpt_remote_operations/app.dart';
-import 'package:gpt_remote_operations/session/recovery_launcher.dart';
-import 'package:gpt_remote_operations/session/recovery_status_store.dart';
 import 'package:gpt_remote_operations/session/supervisor_log_opener.dart';
 import 'package:gpt_remote_operations/session/supervisor_connector.dart';
+import 'package:gpt_remote_operations/session/supervisor_process_launcher.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:operations_protocol/operations_protocol.dart';
 
 import 'support/service_fixtures.dart';
 
 void main() {
+  testWidgets('shows connecting status while awaiting supervisor connection', (
+    tester,
+  ) async {
+    final completer = Completer<SupervisorConnectionResult>();
+    await tester.pumpWidget(
+      OperationsApp(connector: _PendingConnector(completer.future)),
+    );
+    await tester.pump();
+
+    expect(find.text('正在连接'), findsOneWidget);
+    expect(find.text('正在读取会话文件并完成本机鉴权…'), findsOneWidget);
+    expect(find.bySemanticsLabel('连接状态：正在连接'), findsOneWidget);
+
+    completer.complete(
+      const DisconnectedSupervisorSession(
+        failure: ConnectionFailure(
+          kind: ConnectionFailureKind.unavailable,
+          descriptorPath: testDescriptorPath,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('未连接'), findsOneWidget);
+  });
+
   testWidgets(
     'shows disconnected remediation and enters live overview after Retry',
     (tester) async {
@@ -39,14 +66,16 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(connector.calls, 2);
-      expect(find.text('服务树'), findsOneWidget);
-      expect(find.text('Gateway'), findsOneWidget);
-      expect(find.text('healthy'), findsOneWidget);
-      expect(find.text('running'), findsNWidgets(2));
-      expect(find.text('managed'), findsOneWidget);
+      expect(find.byKey(const Key('services-page')), findsOneWidget);
+      expect(
+        find.byKey(const Key('service-summary-card-gateway')),
+        findsOneWidget,
+      );
+      expect(find.text('网关'), findsOneWidget);
+      expect(find.text('正常'), findsOneWidget);
       expect(
         find.bySemanticsLabel(
-          'Gateway，生命周期状态：running，健康状态：healthy，期望状态：running，实例：managed',
+          '网关，状态：正常，生命周期：running，健康：healthy，期望：running，实例：managed',
         ),
         findsOneWidget,
       );
@@ -57,7 +86,7 @@ void main() {
     'starts the Supervisor from a missing descriptor and reconnects',
     (tester) async {
       final connector = _RecoveryConnector();
-      final launcher = _RecordingRecoveryLauncher();
+      final launcher = _RecordingProcessLauncher();
       final driver = ObservationStreamDriver([
         testEnvelope(
           eventType: EventType.snapshot,
@@ -70,20 +99,21 @@ void main() {
         OperationsApp(
           connector: connector,
           observationClientFactory: driver.factory,
-          recoveryLauncher: launcher,
+          supervisorProcessLauncher: launcher,
         ),
       );
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('start-supervisor')));
       await _pumpRecovery(tester);
 
-      expect(launcher.actions, [SupervisorRecoveryAction.start]);
-      expect(find.text('服务树'), findsOneWidget);
+      expect(launcher.ensureStartedCalls, 1);
+      expect(launcher.restartCalls, 0);
+      expect(find.byKey(const Key('services-page')), findsOneWidget);
     },
   );
 
   testWidgets('restart Supervisor requires confirmation', (tester) async {
-    final launcher = _RecordingRecoveryLauncher();
+    final launcher = _RecordingProcessLauncher();
     final connector = _RecoveryConnector(
       initial: const DisconnectedSupervisorSession(
         failure: ConnectionFailure(
@@ -104,7 +134,7 @@ void main() {
       OperationsApp(
         connector: connector,
         observationClientFactory: driver.factory,
-        recoveryLauncher: launcher,
+        supervisorProcessLauncher: launcher,
       ),
     );
     await tester.pumpAndSettle();
@@ -114,23 +144,24 @@ void main() {
     expect(find.text('重启 Service Supervisor？'), findsOneWidget);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
-    expect(launcher.actions, isEmpty);
+    expect(launcher.restartCalls, 0);
 
     await tester.tap(find.byKey(const Key('restart-supervisor')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('confirm-restart-supervisor')));
     await _pumpRecovery(tester);
 
-    expect(launcher.actions, [SupervisorRecoveryAction.restart]);
-    expect(find.text('服务树'), findsOneWidget);
+    expect(launcher.restartCalls, 1);
+    expect(launcher.ensureStartedCalls, 0);
+    expect(find.byKey(const Key('services-page')), findsOneWidget);
   });
 
-  testWidgets('surfaces a missing fixed recovery handler', (tester) async {
-    final launcher = _FailingRecoveryLauncher();
+  testWidgets('surfaces a failed in-app Supervisor start', (tester) async {
+    final launcher = _FailingProcessLauncher();
     await tester.pumpWidget(
       OperationsApp(
         connector: _RecoveryConnector(connectOnLaunch: false),
-        recoveryLauncher: launcher,
+        supervisorProcessLauncher: launcher,
       ),
     );
     await tester.pumpAndSettle();
@@ -138,26 +169,28 @@ void main() {
     await tester.tap(find.byKey(const Key('start-supervisor')));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('恢复入口不可用'), findsOneWidget);
+    expect(find.textContaining('Service Supervisor 启动失败'), findsOneWidget);
+    expect(find.byKey(const Key('app-notification-toast')), findsOneWidget);
     expect(find.byKey(const Key('retry-connection')), findsOneWidget);
   });
 
-  testWidgets('surfaces a failed recovery task from the status file', (
-    tester,
-  ) async {
+  testWidgets('surfaces a failed in-app Supervisor restart', (tester) async {
+    final launcher = _FailingProcessLauncher();
     await tester.pumpWidget(
       OperationsApp(
         connector: _RecoveryConnector(connectOnLaunch: false),
-        recoveryLauncher: _RecordingRecoveryLauncher(),
-        recoveryStatusReader: _FailedStatusReader(),
+        supervisorProcessLauncher: launcher,
       ),
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const Key('start-supervisor')));
+    await tester.tap(find.byKey(const Key('restart-supervisor')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('confirm-restart-supervisor')));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('恢复失败：登录任务未注册'), findsOneWidget);
+    expect(find.textContaining('Service Supervisor 启动失败'), findsOneWidget);
+    expect(find.byKey(const Key('app-notification-toast')), findsOneWidget);
   });
 
   testWidgets('disconnected state opens the fixed Supervisor log', (
@@ -178,6 +211,15 @@ void main() {
 
     expect(opener.calls, 1);
   });
+}
+
+final class _PendingConnector implements SupervisorConnector {
+  const _PendingConnector(this._future);
+
+  final Future<SupervisorConnectionResult> _future;
+
+  @override
+  Future<SupervisorConnectionResult> connect() => _future;
 }
 
 final class _SequenceConnector implements SupervisorConnector {
@@ -223,36 +265,43 @@ final class _RecoveryConnector implements SupervisorConnector {
   }
 }
 
-final class _RecordingRecoveryLauncher implements SupervisorRecoveryLauncher {
-  final actions = <SupervisorRecoveryAction>[];
+final class _RecordingProcessLauncher implements SupervisorProcessLauncher {
+  int ensureStartedCalls = 0;
+  int restartCalls = 0;
 
   @override
-  Future<void> launch(SupervisorRecoveryAction action) async {
-    actions.add(action);
+  Future<void> ensureStarted() async {
+    ensureStartedCalls += 1;
   }
+
+  @override
+  Future<void> restartSupervisor() async {
+    restartCalls += 1;
+  }
+
+  @override
+  Future<void> shutdownSupervisorAndExit() async {}
 }
 
-final class _FailingRecoveryLauncher implements SupervisorRecoveryLauncher {
+final class _FailingProcessLauncher implements SupervisorProcessLauncher {
   @override
-  Future<void> launch(SupervisorRecoveryAction action) {
-    throw const SupervisorRecoveryLaunchException(
-      'recovery_unavailable',
-      '固定恢复入口尚未注册。',
+  Future<void> ensureStarted() {
+    throw const SupervisorProcessLaunchException(
+      'supervisor_binary_not_found',
+      'Could not locate gpt-remote-service-supervisor.exe.',
     );
   }
-}
 
-final class _FailedStatusReader implements SupervisorRecoveryStatusReader {
   @override
-  Future<SupervisorRecoveryStatus?> read() async {
-    return SupervisorRecoveryStatus(
-      action: 'start',
-      state: SupervisorRecoveryStatusState.failed,
-      code: 'task_missing',
-      message: '登录任务未注册。',
-      updatedAt: DateTime.now().add(const Duration(seconds: 1)),
+  Future<void> restartSupervisor() {
+    throw const SupervisorProcessLaunchException(
+      'supervisor_binary_not_found',
+      'Could not locate gpt-remote-service-supervisor.exe.',
     );
   }
+
+  @override
+  Future<void> shutdownSupervisorAndExit() async {}
 }
 
 final class _RecordingSupervisorLogOpener implements SupervisorLogOpener {

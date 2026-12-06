@@ -4,6 +4,16 @@ import { useAuth } from "./auth-context";
 import { GatewayProvider } from "./gateway-context";
 import { WorkspaceProvider } from "./workspace-context";
 import { AppShell } from "./app-shell";
+import { BrandMark } from "./brand-mark";
+import { Button } from "@/components/ui/button";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
 
 export function AppRoute() {
   const { loading, setupStatus, me, error } = useAuth();
@@ -20,19 +30,29 @@ export function AppRoute() {
 
   if (loading) {
     return (
-      <div className="app-loading">
-        <div className="brand-mark large"><span>›_</span></div>
-        <span>Connecting to your workspace…</span>
+      <div className="app-loading flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+        <BrandMark className="size-12 text-lg" />
+        <span className="flex items-center gap-2">
+          <Spinner /> 正在连接工作区…
+        </span>
       </div>
     );
   }
 
   if (error && !setupStatus) {
     return (
-      <div className="app-loading error-state">
-        <strong>Gateway unavailable</strong>
-        <span>{error}</span>
-        <button className="button secondary" onClick={() => window.location.reload()}>Retry</button>
+      <div className="app-loading error-state flex h-full items-center justify-center p-6">
+        <Empty>
+          <EmptyHeader>
+            <EmptyTitle>网关不可用</EmptyTitle>
+            <EmptyDescription>{error}</EmptyDescription>
+          </EmptyHeader>
+          <EmptyContent>
+            <Button variant="outline" onClick={() => window.location.reload()}>
+              重试
+            </Button>
+          </EmptyContent>
+        </Empty>
       </div>
     );
   }
@@ -49,4 +69,3 @@ export function AppRoute() {
     </GatewayProvider>
   );
 }
-

@@ -6,7 +6,7 @@
 > Integration tip: `03e93c99613c0bb3a3abd4ddddff4a6f181a740d` (ancestor of the evidence commit)
 > Ticket status: `ready-for-human`; this is not a release acceptance or `resolved` claim.
 
-The previous Ticket 16 artifact set and hashes were superseded by the review-fix implementation. The final operations review-fix evidence was produced from the same implementation commit as the source used to build A and B. The acceptance report intentionally keeps the human-only checks unchecked.
+The previous Ticket 16 artifact set and hashes were superseded by the review-fix implementation. The final operations review-fix evidence was produced from the same implementation commit as the source used to build A and B. The acceptance report keeps the remaining human-only checks unchecked.
 
 ## Final artifacts
 
@@ -37,6 +37,24 @@ The failure-injection installers are test-only builds. They were compiled from t
 | Verification gate           | PASS              | 10/10 verifier tests                                                                                                                                       |
 | Worktree                    | PASS              | No tracked working-tree change occurred during the full verification run                                                                                   |
 | Windows Operations evidence | PASS              | Fresh and process-fixture evidence composed successfully; screenshot 1264x761; loopback-only management listeners; no force-kill                           |
+
+## Live desktop bridge evidence
+
+A real Chromium smoke passed against the locally installed ChatGPT/Codex desktop app-server binary on 2026-11-28. The run used an isolated Gateway at `http://127.0.0.1:18787`, enrolled a fresh Host Agent, and did not invoke any ChatGPT/OpenAI login, provider, credential, or configuration path.
+
+| Check                                         | Result | Evidence                                                                          |
+| --------------------------------------------- | ------ | --------------------------------------------------------------------------------- |
+| Real Chromium owner setup and Host enrollment | PASS   | Web UI reached `Online`; Host Agent used desktop `codex.exe` `0.171.0-alpha.13.2` |
+| Desktop app-server initialization             | PASS   | Host Agent `0.1.0` initialized the nested desktop app-server                      |
+| Loaded Thread read/edit readiness             | PASS   | `pnpm live:smoke` checked the loaded Thread through the live Web Control Plane    |
+| Prompt-created Thread and streaming response  | PASS   | `item/agentMessage/delta` observed before `turn/completed` for the new Thread     |
+| Completion notification                       | PASS   | `Codex finished a turn.` toast observed by the live browser test                  |
+| Login/provider mutation                       | NONE   | Suite did not perform or modify ChatGPT/OpenAI login or provider configuration    |
+
+Evidence artifacts:
+
+- `pnpm live:smoke` log: `output/playwright/real-desktop-bridge-20261128.log`, SHA-256 `dbb5c5b2d94801c629f49d1dbb00abaeb8d646ec2940a4e82464dae7e61d551c`.
+- Sanitized main-panel screenshot: `output/playwright/real-desktop-bridge-20261128.png`, 967x1277, SHA-256 `ef77ba24b52d6032d61ed2c3491ddfe5ec582cd5db28193d11a5f464a6f922fd`.
 
 ## Windows integration evidence
 
@@ -71,13 +89,13 @@ ADR-0019 and the spec record that an Unmanaged Instance is observable but never 
 
 ## Human-only residuals
 
-These checks are intentionally unchecked and prevent `resolved` / release acceptance:
+The remaining unchecked checks prevent `resolved` / release acceptance:
 
 - [ ] Run a real sign-out/sign-in test on a clean standard-user Windows VM and confirm both per-user scheduled startup paths.
 - [ ] Visually confirm the final installed-identity toast in Notification Center; automated emission/cooldown tests and WinRT history are not visual acceptance.
 - [ ] Perform manual DPI and accessibility review on real hardware, including screen-reader and keyboard checks beyond automated goldens.
 - [ ] Sign the final installer and binaries with the release certificate and execute the SmartScreen/distribution check.
-- [ ] Exercise the Web UI through the Owner's existing ChatGPT/Codex desktop app-server; the suite must not perform or modify ChatGPT/OpenAI login, and fixture lifecycle evidence is not a desktop-bridge smoke.
+- [x] Exercise the Web UI through the Owner's existing ChatGPT/Codex desktop app-server; PASS on 2026-11-28 with the desktop `codex.exe` app-server, live streaming, completion notification, and no ChatGPT/OpenAI login touched. See the live bridge evidence above.
 - [ ] Owner signs the final artifact hashes, residual decisions, and release disposition.
 
 ## Reproduction

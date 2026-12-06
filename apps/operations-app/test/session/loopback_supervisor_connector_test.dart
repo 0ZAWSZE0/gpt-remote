@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gpt_remote_operations/session/loopback_supervisor_connector.dart';
 import 'package:gpt_remote_operations/session/session_descriptor_store.dart';
 import 'package:gpt_remote_operations/session/supervisor_connector.dart';
+import 'package:gpt_remote_operations/session/supervisor_process_launcher.dart';
 
 const _token = 'test-session-token-abcdefghijklmnopqrstuvwxyz0123456789';
 const _instanceId = '11111111-2222-3333-8444-555555555555';
@@ -226,4 +227,74 @@ void main() {
       ConnectionFailureKind.unavailable,
     );
   });
+
+  test('ensures bound supervisor is started before connecting and waits for descriptor', () async {
+    serveJson(
+      body: {
+        'protocolVersion': '1.0.0',
+        'protocolMajor': 1,
+        'instanceId': _instanceId,
+        'supervisorVersion': '0.1.0',
+        'pid': 4242,
+        'startedAt': _startedAt,
+      },
+    );
+    var ensureCalls = 0;
+    final launcher = _FakeProcessLauncher(() async {
+      ensureCalls += 1;
+      // Simulate Service Supervisor writing its descriptor shortly after spawn.
+      Future<void>.delayed(const Duration(milliseconds: 60), () async {
+        await writeDescriptor();
+      });
+    });
+
+    final boundConnector = LoopbackSupervisorConnector(
+      SessionDescriptorStore(descriptorPath: descriptorPath),
+      processLauncher: launcher,
+      startupWaitTimeout: const Duration(seconds: 2),
+      startupPollInterval: const Duration(milliseconds: 20),
+    );
+
+    final result = await boundConnector.connect();
+
+    expect(ensureCalls, 1);
+    expect(result, isA<ConnectedSupervisorSession>());
+  });
+
+  test('reports unavailable when bound supervisor fails to launch', () async {
+    final launcher = _FakeProcessLauncher(() async {
+      throw const SupervisorProcessLaunchException(
+        'supervisor_binary_not_found',
+        'missing binary',
+      );
+    });
+
+    final boundConnector = LoopbackSupervisorConnector(
+      SessionDescriptorStore(descriptorPath: descriptorPath),
+      processLauncher: launcher,
+    );
+
+    final result = await boundConnector.connect();
+
+    expect(result, isA<DisconnectedSupervisorSession>());
+    expect(
+      (result as DisconnectedSupervisorSession).failure.kind,
+      ConnectionFailureKind.unavailable,
+    );
+  });
+}
+
+final class _FakeProcessLauncher implements SupervisorProcessLauncher {
+  _FakeProcessLauncher(this._onEnsureStarted);
+
+  final Future<void> Function() _onEnsureStarted;
+
+  @override
+  Future<void> ensureStarted() => _onEnsureStarted();
+
+  @override
+  Future<void> restartSupervisor() async {}
+
+  @override
+  Future<void> shutdownSupervisorAndExit() async {}
 }

@@ -758,6 +758,9 @@ async fn failed_start_timeout_leaves_the_process_running_without_claiming_succes
     let failed =
         wait_for_terminal_operation(&client, port, &token, start["id"].as_str().unwrap()).await;
     assert_eq!(failed["status"], "failed", "{failed}");
+    // Terminal persistence is visible before the failed start future releases
+    // the service mutation gate.
+    sleep(Duration::from_millis(100)).await;
     assert!(
         failed["message"]
             .as_str()

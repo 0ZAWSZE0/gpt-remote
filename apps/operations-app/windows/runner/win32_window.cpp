@@ -16,6 +16,26 @@ namespace {
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
 
+#ifndef DWMWA_NCRENDERING_POLICY
+#define DWMWA_NCRENDERING_POLICY 2
+#endif
+
+#ifndef DWMNCRP_DISABLED
+#define DWMNCRP_DISABLED 2
+#endif
+
+#ifndef DWMWA_BORDER_COLOR
+#define DWMWA_BORDER_COLOR 34
+#endif
+
+#ifndef DWMWA_WINDOW_CORNER_PREFERENCE
+#define DWMWA_WINDOW_CORNER_PREFERENCE 33
+#endif
+
+#ifndef DWMWCP_ROUND
+#define DWMWCP_ROUND 2
+#endif
+
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 
 /// Registry key for app theme preference.
@@ -97,7 +117,9 @@ const wchar_t* WindowClassRegistrar::GetWindowClass() {
     window_class.hInstance = GetModuleHandle(nullptr);
     window_class.hIcon =
         LoadIcon(window_class.hInstance, MAKEINTRESOURCE(IDI_APP_ICON));
-    window_class.hbrBackground = 0;
+    // Keep any transient uncovered edge dark instead of exposing a white
+    // system brush while the Flutter surface is being resized or activated.
+    window_class.hbrBackground = CreateSolidBrush(RGB(31, 36, 36));
     window_class.lpszMenuName = nullptr;
     window_class.lpfnWndProc = Win32Window::WndProc;
     RegisterClass(&window_class);
@@ -135,7 +157,9 @@ bool Win32Window::Create(const std::wstring& title,
   double scale_factor = dpi / 96.0;
 
   HWND window = CreateWindow(
-      window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
+      window_class, title.c_str(),
+      WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX |
+          WS_SYSMENU | WS_CLIPCHILDREN,
       Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
       Scale(size.width, scale_factor), Scale(size.height, scale_factor),
       nullptr, nullptr, GetModuleHandle(nullptr), this);
@@ -150,7 +174,18 @@ bool Win32Window::Create(const std::wstring& title,
 }
 
 bool Win32Window::Show() {
-  return ShowWindow(window_handle_, SW_SHOWNORMAL);
+  const BOOL was_visible = ShowWindow(window_handle_, SW_SHOWNORMAL);
+  if (window_handle_ != nullptr) {
+    // Some Windows 11 configurations restore the default DWM border after the
+    // window is first shown. Reapply the transparent border before the first
+    // composed frame so focus changes do not reveal a white outline.
+    UpdateTheme(window_handle_);
+    SetWindowPos(window_handle_, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                     SWP_FRAMECHANGED);
+    DwmFlush();
+  }
+  return was_visible != FALSE;
 }
 
 // static
@@ -179,11 +214,71 @@ Win32Window::MessageHandler(HWND hwnd,
                             WPARAM const wparam,
                             LPARAM const lparam) noexcept {
   switch (message) {
+    case WM_NCCALCSIZE:
+      if (wparam == TRUE) {
+        auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+        if (::IsZoomed(hwnd)) {
+          MONITORINFO monitor_info{};
+          monitor_info.cbSize = sizeof(MONITORINFO);
+          if (::GetMonitorInfoW(
+                  ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                  &monitor_info)) {
+            params->rgrc[0] = monitor_info.rcWork;
+          }
+        }
+        return 0;
+      }
+      break;
+    case WM_NCHITTEST: {
+      if (::IsZoomed(hwnd)) {
+        return HTCLIENT;
+      }
+      RECT window_rect{};
+      if (!::GetWindowRect(hwnd, &window_rect)) {
+        break;
+      }
+      const UINT dpi = GetDpiForWindow(hwnd);
+      const int frame = MulDiv(6, dpi, 96);
+      const int corner = MulDiv(12, dpi, 96);
+      const int x = static_cast<short>(LOWORD(lparam));
+      const int y = static_cast<short>(HIWORD(lparam));
+      const bool left = x >= window_rect.left && x < window_rect.left + frame;
+      const bool right =
+          x < window_rect.right && x >= window_rect.right - frame;
+      const bool top = y >= window_rect.top && y < window_rect.top + frame;
+      const bool bottom =
+          y < window_rect.bottom && y >= window_rect.bottom - frame;
+      const bool near_left_corner =
+          x >= window_rect.left && x < window_rect.left + corner;
+      const bool near_right_corner =
+          x < window_rect.right && x >= window_rect.right - corner;
+      if (top && near_left_corner) return HTTOPLEFT;
+      if (top && near_right_corner) return HTTOPRIGHT;
+      if (bottom && near_left_corner) return HTBOTTOMLEFT;
+      if (bottom && near_right_corner) return HTBOTTOMRIGHT;
+      if (left) return HTLEFT;
+      if (right) return HTRIGHT;
+      if (top) return HTTOP;
+      if (bottom) return HTBOTTOM;
+      return HTCLIENT;
+    }
     case WM_GETMINMAXINFO: {
       auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
       const UINT dpi = GetDpiForWindow(hwnd);
       info->ptMinTrackSize.x = MulDiv(1024, dpi, 96);
       info->ptMinTrackSize.y = MulDiv(720, dpi, 96);
+      MONITORINFO monitor_info{};
+      monitor_info.cbSize = sizeof(MONITORINFO);
+      if (::GetMonitorInfoW(::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                            &monitor_info)) {
+        info->ptMaxPosition.x =
+            monitor_info.rcWork.left - monitor_info.rcMonitor.left;
+        info->ptMaxPosition.y =
+            monitor_info.rcWork.top - monitor_info.rcMonitor.top;
+        info->ptMaxSize.x = monitor_info.rcWork.right - monitor_info.rcWork.left;
+        info->ptMaxSize.y =
+            monitor_info.rcWork.bottom - monitor_info.rcWork.top;
+      }
       return 0;
     }
     case WM_DESTROY:
@@ -214,8 +309,15 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
     }
 
+    case WM_NCACTIVATE:
+      // The custom title bar has no system non-client area. Reassert the DWM
+      // border policy before activation can paint the default white frame.
+      UpdateTheme(hwnd);
+      return TRUE;
+
     case WM_ACTIVATE:
-      if (child_content_ != nullptr) {
+      UpdateTheme(hwnd);
+      if (LOWORD(wparam) != WA_INACTIVE && child_content_ != nullptr) {
         SetFocus(child_content_);
       }
       return 0;
@@ -292,4 +394,13 @@ void Win32Window::UpdateTheme(HWND const window) {
     DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
                           &enable_dark_mode, sizeof(enable_dark_mode));
   }
+  const DWORD border_color = 0xFFFFFFFE;
+  DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, &border_color,
+                        sizeof(border_color));
+  const DWORD nc_rendering_policy = DWMNCRP_DISABLED;
+  DwmSetWindowAttribute(window, DWMWA_NCRENDERING_POLICY,
+                        &nc_rendering_policy, sizeof(nc_rendering_policy));
+  const DWORD corner_preference = DWMWCP_ROUND;
+  DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE,
+                        &corner_preference, sizeof(corner_preference));
 }

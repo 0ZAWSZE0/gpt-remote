@@ -47,12 +47,11 @@ pnpm start
 首次启动会构建共享协议和 Web 资源，然后启动 Gateway。终端会打印类似：
 
 ```text
-First-run setup: http://127.0.0.1:8787/setup?token=...
 LAN access: http://192.168.x.x:8787
 ```
 
-1. 在 Gateway 所在电脑打开首次设置 URL，设置 Owner 密码。
-2. 在手机或另一台电脑访问终端打印的 `LAN access` 地址并登录。
+1. 在 Gateway 所在电脑打开 **GPT Remote Operations**，进入 **服务 → 网页登录密码**；未设置时会自动生成强随机密码。当前密码由本机加密保存并默认回显，点眼睛可查看，点击保存即可更新。
+2. 在手机或另一台电脑访问终端打印的 `LAN access` 地址并登录。WebUI 不再显示密码设置表单。
 3. 新开一个 PowerShell，在 Codex Host 上启动 Agent：
 
 ```powershell
@@ -148,6 +147,9 @@ pnpm dev
 # 构建全部包
 pnpm build
 
+# 完整重建并启动（Gateway/Web + Supervisor + Host Agent + Operations App）
+pnpm rebuild:start
+
 # 快速提交门禁：类型检查、单元测试、Rust 格式、PowerShell 语法、tracker
 pnpm verify:precommit
 
@@ -168,7 +170,9 @@ pnpm host-agent
 
 ## 重置 Owner 密码
 
-交互式重置：
+正常修改路径是本机 **GPT Remote Operations → 服务 → 网页登录密码**。修改成功后会撤销所有已有 WebUI 会话；通常不再需要使用命令行。
+
+兼容/恢复用交互式重置：
 
 ```powershell
 pnpm reset-password

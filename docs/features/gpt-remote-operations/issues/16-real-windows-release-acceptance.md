@@ -44,14 +44,15 @@ Agent-completed verification:
 - Legacy migration rejected by default, accepted explicitly, preserved source primary/WAL hashes, and included WAL-only data.
 - Default uninstall preserved operations and external Codex data; explicit confirmed deletion removed only owned operations data.
 - Process fixture separately passed timeout, force-stop, auto-recovery, and unmanaged detection without force-killing an external process.
+- Real Chromium live desktop bridge smoke passed through pnpm live:smoke against the installed desktop codex.exe app-server; loaded Thread readiness, prompt-created streaming Thread, `turn/completed`, and completion notification passed without ChatGPT/OpenAI login or provider changes.
 
 ## Human-only Acceptance
 
-The following checks remain intentionally unchecked. Ticket 16 must stay `ready-for-human` until the Owner records evidence.
+The remaining checks stay open. Ticket 16 must stay `ready-for-human` until the Owner records the remaining environment, accessibility, signing, and release evidence.
 
 - [ ] Execute real sign-out/sign-in on a clean standard-user Windows VM and verify both per-user login-start paths.
 - [ ] Capture and visually confirm the toast in Notification Center for the final installed identity.
 - [ ] Perform manual DPI and accessibility visual acceptance on real hardware, including screen-reader and keyboard review beyond automated goldens.
 - [ ] Code-sign the final installer and binaries, then verify SmartScreen/distribution behavior.
-- [ ] Run one live Web UI bridge smoke against the Owner's existing ChatGPT/Codex desktop app-server; no ChatGPT/OpenAI login by the suite.
+- [x] Run one live Web UI bridge smoke against the Owner's existing ChatGPT/Codex desktop app-server; PASS on 2026-11-28, including live streaming and completion notification, with no ChatGPT/OpenAI login by the suite.
 - [ ] Owner signs off artifact hashes, residual decisions, and release disposition.

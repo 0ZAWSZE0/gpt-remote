@@ -189,13 +189,41 @@
     },
     {
       "id": "real-desktop-bridge",
-      "status": "pending",
-      "requirement": "Exercise the Web UI through the Owner's existing ChatGPT/Codex desktop app-server; the suite must not perform or modify ChatGPT/OpenAI login."
+      "status": "passed",
+      "requirement": "Exercise the Web UI through the Owner's existing ChatGPT/Codex desktop app-server; the suite must not perform or modify ChatGPT/OpenAI login.",
+      "evidenceSha256": "dbb5c5b2d94801c629f49d1dbb00abaeb8d646ec2940a4e82464dae7e61d551c",
+      "screenshotSha256": "ef77ba24b52d6032d61ed2c3491ddfe5ec582cd5db28193d11a5f464a6f922fd"
     },
     {
       "id": "owner-release-signoff",
       "status": "pending",
       "requirement": "Owner approves final hashes, residual decisions, and the release disposition."
     }
-  ]
+  ],
+  "liveDesktopBridge": {
+    "status": "passed",
+    "date": "2026-11-28 Asia/Shanghai",
+    "gatewayUrl": "http://127.0.0.1:18787",
+    "desktopCodexVersion": "0.171.0-alpha.13.2",
+    "hostAgentVersion": "0.1.0",
+    "command": "pnpm live:smoke",
+    "exitCode": 0,
+    "loginOrProviderConfigurationTouched": false,
+    "checks": [
+      "real Chromium owner setup",
+      "Host Agent enrollment",
+      "desktop codex.exe app-server initialization",
+      "loaded Thread read/edit readiness",
+      "prompt-created Thread reached Host",
+      "item/agentMessage/delta observed before completion",
+      "turn/completed observed",
+      "completion notification raised"
+    ],
+    "logPath": "output/playwright/real-desktop-bridge-20261128.log",
+    "logSha256": "dbb5c5b2d94801c629f49d1dbb00abaeb8d646ec2940a4e82464dae7e61d551c",
+    "screenshotPath": "output/playwright/real-desktop-bridge-20261128.png",
+    "screenshotSha256": "ef77ba24b52d6032d61ed2c3491ddfe5ec582cd5db28193d11a5f464a6f922fd",
+    "screenshotWidth": 967,
+    "screenshotHeight": 1277
+  }
 }

@@ -53,6 +53,7 @@ ServiceObservation testGatewayObservation({
   InstanceKind? instanceKind = InstanceKind.managed,
   HealthEvidence? healthEvidence,
   String? currentOperationId,
+  int activeTurnCount = 0,
 }) {
   return ServiceObservation(
     serviceId: serviceId,
@@ -79,6 +80,7 @@ ServiceObservation testGatewayObservation({
     restartPolicy: const RestartPolicy(automatic: true),
     lastTransitionAt: testStartedAt,
     currentOperationId: currentOperationId,
+    activeTurnCount: activeTurnCount,
   );
 }
 
@@ -707,19 +709,31 @@ final class ConfigurationClientDriver implements SupervisorConfigurationClient {
     ServiceConfigurationState? hostAgentConfiguration,
     GlobalSettingsState? globalSettings,
     NetworkReadinessState? networkReadiness,
+    GatewayPasswordStatus? gatewayPassword,
   }) : gatewayConfiguration = gatewayConfiguration ?? testConfigurationState(),
        hostAgentConfiguration =
            hostAgentConfiguration ??
            testConfigurationState(serviceId: ServiceId.hostAgent),
        globalSettings = globalSettings ?? testGlobalSettingsState(),
-       networkReadiness = networkReadiness ?? testNetworkReadinessState();
+       networkReadiness = networkReadiness ?? testNetworkReadinessState(),
+       gatewayPassword =
+           gatewayPassword ??
+           const GatewayPasswordStatus(
+             configured: true,
+             password: 'Current-password-123!',
+           );
 
   ServiceConfigurationState gatewayConfiguration;
   ServiceConfigurationState hostAgentConfiguration;
   GlobalSettingsState globalSettings;
   NetworkReadinessState networkReadiness;
+  GatewayPasswordStatus gatewayPassword;
   int configurationReads = 0;
   int networkReadinessChecks = 0;
+  int passwordReads = 0;
+  int passwordReadFailures = 0;
+  int passwordSaves = 0;
+  String? lastNewPassword;
   GatewayConfiguration? lastGatewaySave;
   HostAgentConfiguration? lastHostAgentSave;
   GlobalSettings? lastGlobalSettingsSave;
@@ -780,6 +794,32 @@ final class ConfigurationClientDriver implements SupervisorConfigurationClient {
       effects: globalSettings.effects,
     );
     return globalSettings;
+  }
+
+  @override
+  Future<GatewayPasswordStatus> getGatewayPasswordStatus() async {
+    passwordReads += 1;
+    if (passwordReadFailures > 0) {
+      passwordReadFailures -= 1;
+      throw const SupervisorConfigurationException(
+        code: 'supervisor_unavailable',
+        message: 'The local Supervisor configuration request timed out.',
+      );
+    }
+    return gatewayPassword;
+  }
+
+  @override
+  Future<GatewayPasswordStatus> saveGatewayPassword({
+    required String newPassword,
+  }) async {
+    passwordSaves += 1;
+    lastNewPassword = newPassword;
+    gatewayPassword = GatewayPasswordStatus(
+      configured: true,
+      password: newPassword,
+    );
+    return gatewayPassword;
   }
 
   @override

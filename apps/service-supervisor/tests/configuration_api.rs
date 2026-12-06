@@ -31,9 +31,17 @@ impl RunningSupervisor {
             .join("tests")
             .join("fixtures")
             .join("gateway-fixture.mjs");
+        let password_admin_entrypoint = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("password-admin-fixture.mjs");
         let child = Command::new(env!("CARGO_BIN_EXE_gpt-remote-service-supervisor"))
             .env("GPT_REMOTE_OPERATIONS_RUNTIME_DIR", &runtime_path)
             .env("GPT_REMOTE_OPERATIONS_GATEWAY_ENTRYPOINT", &entrypoint)
+            .env(
+                "GPT_REMOTE_OPERATIONS_GATEWAY_PASSWORD_ADMIN_ENTRYPOINT",
+                &password_admin_entrypoint,
+            )
             .env("GPT_REMOTE_OPERATIONS_GATEWAY_DATA_DIR", &gateway_data_dir)
             .env(
                 "GPT_REMOTE_OPERATIONS_GATEWAY_WEB_DIST",
@@ -146,9 +154,16 @@ async fn wait_for_gateway(supervisor: &RunningSupervisor) {
 }
 
 async fn get_configuration(supervisor: &RunningSupervisor) -> reqwest::Response {
+    get_service_configuration(supervisor, "gateway").await
+}
+
+async fn get_service_configuration(
+    supervisor: &RunningSupervisor,
+    service: &str,
+) -> reqwest::Response {
     client()
         .get(format!(
-            "http://127.0.0.1:{}/v1/services/gateway/configuration",
+            "http://127.0.0.1:{}/v1/services/{service}/configuration",
             supervisor.port()
         ))
         .bearer_auth(supervisor.token())
@@ -549,6 +564,11 @@ async fn restart_applies_pending_configuration_retains_failed_health_and_rolls_b
 #[tokio::test]
 async fn host_agent_configuration_accepts_only_display_name_and_existing_codex_path() {
     let supervisor = RunningSupervisor::start();
+    let initial = get_service_configuration(&supervisor, "host-agent").await;
+    assert_eq!(initial.status(), reqwest::StatusCode::OK);
+    let initial: Value = initial.json().await.unwrap();
+    assert_eq!(initial["serviceId"], "host-agent");
+    assert_eq!(initial["active"]["serviceId"], "host-agent");
     let codex_path = std::env::current_exe()
         .expect("test executable path")
         .display()
@@ -584,4 +604,68 @@ async fn host_agent_configuration_accepts_only_display_name_and_existing_codex_p
         "Owner desktop"
     );
     assert_eq!(valid["pending"]["hostAgent"]["codexCliPath"], codex_path);
+}
+
+async fn get_gateway_password(supervisor: &RunningSupervisor) -> reqwest::Response {
+    client()
+        .get(format!(
+            "http://127.0.0.1:{}/v1/gateway/password",
+            supervisor.port()
+        ))
+        .bearer_auth(supervisor.token())
+        .header(PROTOCOL_HEADER, "1")
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn put_gateway_password(
+    supervisor: &RunningSupervisor,
+    new_password: &str,
+) -> reqwest::Response {
+    client()
+        .put(format!(
+            "http://127.0.0.1:{}/v1/gateway/password",
+            supervisor.port()
+        ))
+        .bearer_auth(supervisor.token())
+        .header(PROTOCOL_HEADER, "1")
+        .json(&json!({ "newPassword": new_password }))
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn gateway_password_is_only_a_bounded_local_operation() {
+    let supervisor = RunningSupervisor::start();
+
+    let initial = get_gateway_password(&supervisor).await;
+    assert_eq!(initial.status(), reqwest::StatusCode::OK);
+    let initial: Value = initial.json().await.unwrap();
+    assert_eq!(initial, json!({ "configured": false, "password": null }));
+
+    let initial_set = put_gateway_password(&supervisor, "first-owner-password").await;
+    assert_eq!(initial_set.status(), reqwest::StatusCode::OK);
+    let initial_set: Value = initial_set.json().await.unwrap();
+    assert_eq!(
+        initial_set,
+        json!({ "configured": true, "password": "first-owner-password" })
+    );
+
+    let configured = get_gateway_password(&supervisor).await;
+    assert_eq!(configured.status(), reqwest::StatusCode::OK);
+    let configured: Value = configured.json().await.unwrap();
+    assert_eq!(
+        configured,
+        json!({ "configured": true, "password": "first-owner-password" })
+    );
+
+    let updated = put_gateway_password(&supervisor, "second-owner-password").await;
+    assert_eq!(updated.status(), reqwest::StatusCode::OK);
+    let updated: Value = updated.json().await.unwrap();
+    assert_eq!(
+        updated,
+        json!({ "configured": true, "password": "second-owner-password" })
+    );
 }

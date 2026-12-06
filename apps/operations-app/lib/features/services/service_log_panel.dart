@@ -3,8 +3,13 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
+import 'package:forui/forui.dart';
+import 'package:material_ui/material_ui.dart' show SelectableText;
 import 'package:operations_protocol/operations_protocol.dart';
+
+import '../../notifications/app_notifications.dart';
+import '../../theme/app_theme.dart';
 
 typedef ServiceLogsLoader = Future<LogPage> Function({
   required ServiceId serviceId,
@@ -26,6 +31,7 @@ final class ServiceLogPanel extends StatefulWidget {
     required this.events,
     this.exportLogs,
     this.initiallyExpanded = false,
+    this.embedded = false,
   });
 
   final ServiceId serviceId;
@@ -33,6 +39,7 @@ final class ServiceLogPanel extends StatefulWidget {
   final Stream<LogExcerpt> events;
   final LogExporter? exportLogs;
   final bool initiallyExpanded;
+  final bool embedded;
 
   @override
   State<ServiceLogPanel> createState() => _ServiceLogPanelState();
@@ -49,11 +56,23 @@ final class _ServiceLogPanelState extends State<ServiceLogPanel> {
   bool _loading = false;
   bool _loaded = false;
   bool _gap = false;
-  String? _error;
+  bool _expanded = false;
   int _request = 0;
   int _retentionDays = 7;
   int _retentionBytes = 2 * 1024 * 1024;
   int? _nextCursor;
+
+  @override
+  void initState() {
+    super.initState();
+    _expanded = widget.initiallyExpanded;
+    if (widget.embedded || _expanded) {
+      _subscription = widget.events.listen(_onStreamEvent);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_loaded && !_loading) unawaited(_reload());
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -63,106 +82,166 @@ final class _ServiceLogPanelState extends State<ServiceLogPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return ExpansionTile(
-      key: Key('service-logs-${widget.serviceId.wireValue}'),
-      tilePadding: const EdgeInsets.symmetric(horizontal: 4),
-      childrenPadding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
-      initiallyExpanded: widget.initiallyExpanded,
-      leading: Icon(Icons.receipt_long_outlined, color: scheme.primary),
-      title: const Text('日志摘录'),
-      subtitle: Text(
-        '实时脱敏输出 · ${_formatRetention(_retentionBytes)} / '
-        '$_retentionDays 天保留上限',
-      ),
-      onExpansionChanged: (expanded) {
-        if (expanded) {
-          unawaited(_subscription?.cancel());
-          _subscription = widget.events.listen(_onStreamEvent);
-          if (!_loaded && !_loading) unawaited(_reload());
-        } else {
-          unawaited(_subscription?.cancel());
-          _subscription = null;
-        }
-      },
-      children: <Widget>[
-        if (_gap)
-          const _LogNotice(
-            key: Key('service-log-gap'),
-            message: '日志回放存在缺口；较早内容已按保留策略或容量上限清理。',
-          ),
-        if (_items.any((item) => item.truncated || item.hadInvalidUtf8))
-          const _LogNotice(
-            key: Key('service-log-truncated'),
-            message: '部分日志行发生截断或包含无效 UTF-8，已使用有损替换文本。',
-          ),
-        if (_error != null)
-          _LogError(message: _error!, onRetry: () => unawaited(_reload())),
-        if (_loading && !_loaded)
-          const Padding(
-            padding: EdgeInsets.all(20),
-            child: Center(child: CircularProgressIndicator()),
-          )
-        else if (_loaded && _items.isEmpty)
-          const Padding(padding: EdgeInsets.all(16), child: Text('还没有保留的日志摘录。'))
-        else
-          ..._items.map(
-            (item) => ListTile(
-              key: Key('log-excerpt-${item.sequence}'),
-              dense: true,
-              leading: Icon(
-                item.stream == LogStream.stderr
-                    ? Icons.error_outline
-                    : Icons.terminal,
-                color: item.gap ? scheme.error : scheme.onSurfaceVariant,
-              ),
-              title: SelectableText(
-                item.text,
-                style: const TextStyle(fontFamily: 'monospace'),
-              ),
-              subtitle: Text(
-                '${item.occurredAt} · ${item.stream.wireValue} · '
-                'seq ${item.sequence} · ${item.sourceGeneration}'
-                '${item.gap ? ' · GAP ${item.gapReason?.wireValue ?? ''}' : ''}'
-                '${item.truncated ? ' · truncated' : ''}',
-              ),
+    final theme = FTheme.of(context);
+    final colors = theme.colors;
+    final statusColors = theme.statusColors;
+    final children = <Widget>[
+      if (_gap)
+        const _LogNotice(
+          key: Key('service-log-gap'),
+          message: '日志回放存在缺口；较早内容已按保留策略或容量上限清理。',
+        ),
+      if (_items.any((item) => item.truncated || item.hadInvalidUtf8))
+        const _LogNotice(
+          key: Key('service-log-truncated'),
+          message: '部分日志行发生截断或包含无效 UTF-8，已使用有损替换文本。',
+        ),
+
+      if (_loading && !_loaded)
+        const Padding(
+          padding: EdgeInsets.all(20),
+          child: Center(child: FCircularProgress()),
+        )
+      else if (_loaded && _items.isEmpty)
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(
+            '还没有保留的日志摘录。',
+            style: theme.typography.body.sm.copyWith(
+              color: colors.mutedForeground,
             ),
           ),
-        if (_loaded)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: <Widget>[
-                OutlinedButton.icon(
-                  key: const Key('logs-copy'),
-                  onPressed: _items.isEmpty ? null : _copy,
-                  icon: const Icon(Icons.copy_all_outlined),
-                  label: const Text('复制可见日志'),
-                ),
-                OutlinedButton.icon(
-                  key: const Key('logs-export'),
-                  onPressed: _items.isEmpty ? null : _export,
-                  icon: const Icon(Icons.save_alt_outlined),
-                  label: const Text('导出脱敏日志'),
-                ),
-                if (_nextCursor != null)
-                  FilledButton.tonalIcon(
-                    key: const Key('logs-load-more'),
-                    onPressed: _loading ? null : () => unawaited(_loadMore()),
-                    icon: _loading
-                        ? const SizedBox.square(
-                            dimension: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.expand_more),
-                    label: const Text('加载更多'),
+        )
+      else if (_items.isNotEmpty)
+        FItemGroup(
+          divider: FItemDivider.full,
+          children: _items
+              .map(
+                (item) => FItem(
+                  key: Key('log-excerpt-${item.sequence}'),
+                  prefix: Icon(
+                    item.stream == LogStream.stderr
+                        ? FLucideIcons.circleAlert
+                        : FLucideIcons.terminal,
+                    size: 16,
+                    color: item.gap
+                        ? statusColors.stopped
+                        : colors.mutedForeground,
                   ),
-              ],
-            ),
+                  title: SelectableText(
+                    item.text,
+                    style: theme.typography.body.sm.copyWith(
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                  subtitle: Text(
+                    '${item.occurredAt} · ${item.stream.wireValue} · '
+                    'seq ${item.sequence} · ${item.sourceGeneration}'
+                    '${item.gap ? ' · GAP ${item.gapReason?.wireValue ?? ''}' : ''}'
+                    '${item.truncated ? ' · truncated' : ''}',
+                  ),
+                ),
+              )
+              .toList(growable: false),
+        ),
+      if (_loaded)
+        Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              FButton(
+                key: const Key('logs-copy'),
+                variant: FButtonVariant.outline,
+                size: FButtonSizeVariant.sm,
+                mainAxisSize: MainAxisSize.min,
+                onPress: _items.isEmpty ? null : _copy,
+                prefix: const Icon(FLucideIcons.copy, size: 15),
+                child: const Text('复制可见日志'),
+              ),
+              FButton(
+                key: const Key('logs-export'),
+                variant: FButtonVariant.outline,
+                size: FButtonSizeVariant.sm,
+                mainAxisSize: MainAxisSize.min,
+                onPress: _items.isEmpty ? null : _export,
+                prefix: const Icon(FLucideIcons.download, size: 15),
+                child: const Text('导出脱敏日志'),
+              ),
+              if (_nextCursor != null)
+                FButton(
+                  key: const Key('logs-load-more'),
+                  variant: FButtonVariant.secondary,
+                  size: FButtonSizeVariant.sm,
+                  mainAxisSize: MainAxisSize.min,
+                  onPress: _loading ? null : () => unawaited(_loadMore()),
+                  prefix: _loading
+                      ? const FCircularProgress(
+                          size: FCircularProgressSizeVariant.xs,
+                        )
+                      : const Icon(FLucideIcons.chevronDown, size: 15),
+                  child: const Text('加载更多'),
+                ),
+            ],
           ),
-      ],
+        ),
+    ];
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: children,
+    );
+    if (widget.embedded) {
+      return Padding(
+        key: Key('service-logs-${widget.serviceId.wireValue}'),
+        padding: const EdgeInsets.only(top: 4),
+        child: content,
+      );
+    }
+    return FCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          FItem(
+            key: Key('service-logs-${widget.serviceId.wireValue}'),
+            semanticsExpanded: _expanded,
+            prefix: Icon(
+              FLucideIcons.scrollText,
+              size: 18,
+              color: colors.primary,
+            ),
+            title: const Text('日志摘录'),
+            subtitle: Text(
+              '实时脱敏输出 · ${_formatRetention(_retentionBytes)} / '
+              '$_retentionDays 天保留上限',
+            ),
+            suffix: Icon(
+              _expanded ? FLucideIcons.chevronUp : FLucideIcons.chevronDown,
+              size: 16,
+              color: colors.mutedForeground,
+            ),
+            onPress: () {
+              final nextExpanded = !_expanded;
+              setState(() => _expanded = nextExpanded);
+              if (nextExpanded) {
+                unawaited(_subscription?.cancel());
+                _subscription = widget.events.listen(_onStreamEvent);
+                if (!_loaded && !_loading) unawaited(_reload());
+              } else {
+                unawaited(_subscription?.cancel());
+                _subscription = null;
+              }
+            },
+          ),
+          if (_expanded) ...<Widget>[
+            const FDivider(),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              child: content,
+            ),
+          ],
+        ],
+      ),
     );
   }
 
@@ -176,10 +255,7 @@ final class _ServiceLogPanelState extends State<ServiceLogPanel> {
 
   Future<void> _reload() async {
     final request = ++_request;
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+    setState(() => _loading = true);
     try {
       final page = await widget.loadLogs(
         serviceId: widget.serviceId,
@@ -200,7 +276,14 @@ final class _ServiceLogPanelState extends State<ServiceLogPanel> {
       });
     } on Object catch (error) {
       if (!mounted || request != _request) return;
-      setState(() => _error = error.toString());
+      AppNotificationScope.maybeOf(context)?.show(
+        message: '日志加载失败 · $error',
+        tone: AppNotificationTone.error,
+        action: AppNotificationAction(
+          label: '重试',
+          onPressed: () => unawaited(_reload()),
+        ),
+      );
     } finally {
       if (mounted && request == _request) {
         setState(() => _loading = false);
@@ -233,7 +316,14 @@ final class _ServiceLogPanelState extends State<ServiceLogPanel> {
       });
     } on Object catch (error) {
       if (!mounted || request != _request) return;
-      setState(() => _error = error.toString());
+      AppNotificationScope.maybeOf(context)?.show(
+        message: '日志加载失败 · $error',
+        tone: AppNotificationTone.error,
+        action: AppNotificationAction(
+          label: '重试',
+          onPressed: () => unawaited(_reload()),
+        ),
+      );
     } finally {
       if (mounted && request == _request) {
         setState(() => _loading = false);
@@ -275,6 +365,10 @@ final class _ServiceLogPanelState extends State<ServiceLogPanel> {
 
   Future<void> _copy() async {
     await Clipboard.setData(ClipboardData(text: _exportText()));
+    if (mounted) {
+      AppNotificationScope.maybeOf(context)
+          ?.show(message: '可见日志已复制。', tone: AppNotificationTone.success);
+    }
   }
 
   Future<void> _export() async {
@@ -287,8 +381,9 @@ final class _ServiceLogPanelState extends State<ServiceLogPanel> {
     if (path == null || path.trim().isEmpty) return;
     await File(path.trim()).writeAsString(_exportText());
     if (mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('已导出脱敏日志：${path.trim()}')));
+      final message = '已导出脱敏日志：${path.trim()}';
+      AppNotificationScope.maybeOf(context)
+          ?.show(message: message, tone: AppNotificationTone.success);
     }
   }
 
@@ -319,29 +414,50 @@ final class _ServiceLogPanelState extends State<ServiceLogPanel> {
                 'gpt-remote-${widget.serviceId.wireValue}-logs.txt',
     );
     try {
-      return await showDialog<String>(
+      return await showFDialog<String>(
         context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('导出脱敏日志'),
-          content: TextField(
-            key: const Key('log-export-path'),
-            controller: controller,
-            decoration: const InputDecoration(
-              labelText: '文件路径',
-              helperText: '文件仅包含当前可见、已脱敏的 Log Excerpts。',
-            ),
-          ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              key: const Key('log-export-confirm'),
-              onPressed: () => Navigator.of(context).pop(controller.text),
-              child: const Text('导出'),
-            ),
-          ],
+        builder: (context, style, animation) => FDialog(
+          animation: animation,
+          builder: (context, style) {
+            final theme = FTheme.of(context);
+            return Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Text('导出脱敏日志', style: theme.typography.display.lg),
+                  const SizedBox(height: 12),
+                  FTextField(
+                    key: const Key('log-export-path'),
+                    control: FTextFieldControl.managed(controller: controller),
+                    label: const Text('文件路径'),
+                    description: const Text('文件仅包含当前可见、已脱敏的 Log Excerpts。'),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: <Widget>[
+                      FButton(
+                        variant: FButtonVariant.outline,
+                        mainAxisSize: MainAxisSize.min,
+                        onPress: () => Navigator.of(context).pop(),
+                        child: const Text('取消'),
+                      ),
+                      const SizedBox(width: 8),
+                      FButton(
+                        key: const Key('log-export-confirm'),
+                        mainAxisSize: MainAxisSize.min,
+                        onPress: () =>
+                            Navigator.of(context).pop(controller.text),
+                        child: const Text('导出'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            );
+          },
         ),
       );
     } finally {
@@ -357,45 +473,12 @@ final class _LogNotice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: scheme.tertiaryContainer,
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Text(message, style: TextStyle(color: scheme.onTertiaryContainer)),
-    );
-  }
-}
-
-final class _LogError extends StatelessWidget {
-  const _LogError({required this.message, required this.onRetry});
-
-  final String message;
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: scheme.errorContainer,
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: Text(
-              message,
-              style: TextStyle(color: scheme.onErrorContainer),
-            ),
-          ),
-          TextButton(onPressed: onRetry, child: const Text('重试')),
-        ],
+    final statusColors = FTheme.of(context).statusColors;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: FAlert(
+        icon: Icon(FLucideIcons.triangleAlert, color: statusColors.degraded),
+        title: Text(message),
       ),
     );
   }

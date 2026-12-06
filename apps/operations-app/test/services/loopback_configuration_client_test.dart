@@ -188,4 +188,82 @@ void main() {
       ),
     );
   });
+  test(
+    'reads and updates the WebUI password only through the Supervisor',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final requests = <String>[];
+      final bodies = <Map<String, dynamic>>[];
+      server.listen((request) async {
+        requests.add('${request.method} ${request.uri.path}');
+        if (request.method == 'PUT') {
+          bodies.add(
+            jsonDecode(await utf8.decoder.bind(request).join())
+                as Map<String, dynamic>,
+          );
+        }
+        request.response
+          ..statusCode = HttpStatus.ok
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode(
+              const GatewayPasswordStatus(
+                configured: true,
+                password: 'current-password',
+              ).toJson(),
+            ),
+          );
+        await request.response.close();
+      });
+      final client = LoopbackSupervisorConfigurationClient(
+        testConnectedSession(port: server.port),
+      );
+
+      final read = await client.getGatewayPasswordStatus();
+      final saved = await client.saveGatewayPassword(
+        newPassword: 'new-password',
+      );
+
+      expect(read.configured, isTrue);
+      expect(read.password, 'current-password');
+      expect(saved.configured, isTrue);
+      expect(saved.password, 'current-password');
+      expect(requests, <String>[
+        'GET /v1/gateway/password',
+        'PUT /v1/gateway/password',
+      ]);
+      expect(bodies.single, <String, dynamic>{'newPassword': 'new-password'});
+    },
+  );
+  test(
+    'allows a cold password helper response to exceed three seconds',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        await Future<void>.delayed(const Duration(milliseconds: 3200));
+        request.response
+          ..statusCode = HttpStatus.ok
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode(
+              const GatewayPasswordStatus(
+                configured: true,
+                password: 'current-password',
+              ).toJson(),
+            ),
+          );
+        await request.response.close();
+      });
+      final client = LoopbackSupervisorConfigurationClient(
+        testConnectedSession(port: server.port),
+      );
+
+      final status = await client.getGatewayPasswordStatus();
+
+      expect(status.configured, isTrue);
+      expect(status.password, 'current-password');
+    },
+  );
 }

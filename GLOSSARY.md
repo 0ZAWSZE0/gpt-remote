@@ -9,12 +9,20 @@ The sole human account authorized to use this deployment and the owner of all pa
 _Avoid_: User, tenant, admin
 
 **Bootstrap**:
-The one-time first-run process that establishes the Owner's password and control-plane configuration.
+The one-time first-run process that establishes the Owner's password and control-plane configuration. The normal first-run path is the local Operations App; Gateway setup APIs may remain available for compatibility and recovery.
 _Avoid_: Signup, registration, onboarding
 
 **Codex Host**:
 A machine that owns projects, tool execution, Codex credentials, and app-server state for one or more Threads.
 _Avoid_: Server, node, computer
+
+**Project**:
+A named local workspace known to a Codex Host, with one or more root paths. Every Thread belongs to at most one Project.
+_Avoid_: Repository, folder, workspace tab
+
+**Project Tree**:
+The Web Control Plane sidebar presentation that lists Project folders separately from a collapsible Recent section containing Threads. A Thread may be associated by Project ID or by its working directory when older records omit the Project ID.
+_Avoid_: Chat list, flat history, other conversations
 
 **Host Agent**:
 The process on a Codex Host that maintains the Host's connection to the Gateway and carries out operations requested through the Web Control Plane.
@@ -31,6 +39,10 @@ _Avoid_: Proxy, relay, backend
 **Web Control Plane**:
 The browser-facing service through which the Owner selects Codex Hosts and operates Threads.
 _Avoid_: Web app, dashboard, portal
+
+**Web Login Password**:
+The single Owner password that authenticates a browser to the Web Control Plane. It is stored by the Gateway in a reversible AES-GCM-encrypted local record, using a user-local key, so the authenticated Operations App can echo the current value. It is configured from the Services page in the local Operations App. When absent, the Operations App generates a strong random password.
+_Avoid_: Gateway password, admin password, setup password
 
 **Device**:
 A phone or browser installation authenticated as the Owner for access to allowlisted Codex Hosts.
@@ -60,6 +72,10 @@ _Avoid_: Controller, owner, writer
 A Device receiving a Thread's live events without the right to drive its Turn.
 _Avoid_: Watcher, observer, reader
 
+**Thread Activity Group**:
+A contiguous run of reasoning, intermediate commentary, file, command, and tool activity within a Turn, presented as a live process stream while running and a collapsible summary once completed.
+_Avoid_: Tool card, activity batch, raw tool log
+
 **Turn**:
 One execution cycle in a Thread initiated by an Owner instruction and ending when Codex completes or is interrupted.
 _Avoid_: Run, request, job
@@ -73,11 +89,11 @@ One of the known GPT Remote runtime components managed by the Service Supervisor
 _Avoid_: Service, process, daemon
 
 **Service Supervisor**:
-The local background process started in the Owner's Windows session that controls Managed Services and remains available when the Gateway is down.
+The local process spawned and lifecycle-bound by the **Operations App** in the **Owner**'s Windows session that controls **Managed Services** and remains available when the **Gateway** is down.
 _Avoid_: Manager, watchdog, controller, Windows Service
 
 **Operations App**:
-The Flutter desktop application through which the Owner inspects and controls Managed Services via the Service Supervisor.
+The Flutter desktop application that owns the lifecycle of the **Service Supervisor** and **Managed Services**, through which the **Owner** inspects and controls them.
 _Avoid_: Management app, admin app, dashboard
 
 **Nested Managed Service**:
@@ -175,3 +191,23 @@ _Avoid_: Command, job, task
 **Service Observation**:
 The composite operational view of a Managed Service built from its Lifecycle State, Health State, and recent status events or log evidence.
 _Avoid_: Metric, dashboard status
+
+**Service Summary Card**:
+A compact presentation of one Managed Service on the Services page, containing its operational state and immediate controls but not detailed events, logs, or configuration.
+_Avoid_: Service tile, service widget
+
+**Service Status Point**:
+A color indicator on a Service Summary Card that represents end-to-end availability from Lifecycle State, Health State, Gateway Connectivity where applicable, and ownership; it supplements and never replaces explicit text status.
+_Avoid_: Health light, process light
+
+**Services Page**:
+The Operations App page where Managed Services are summarized as minimal icon-led Service Summary Cards connected by directional arrows in `网关 → 本机助手 → Codex 引擎` order, with lifecycle controls, Web Login Password management, and detailed evidence linked through Logs and Audit.
+_Avoid_: Dashboard, service tree page
+
+**Logs and Audit Page**:
+The Operations App page that presents Service Events, Audit Entries, and Log Excerpts for the selected Managed Service.
+_Avoid_: Logs page, event page
+
+**Settings Page**:
+The Operations App page that presents Service Configuration, rollback, global runtime settings, and Network Readiness.
+_Avoid_: Configuration page, admin page

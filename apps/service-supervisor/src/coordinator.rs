@@ -105,6 +105,11 @@ impl ServiceRuntimeCoordinator {
         self.host_agent.clone()
     }
 
+    pub async fn shutdown_managed_stack(&self) {
+        self.host_agent.shutdown_for_supervisor_exit().await;
+        self.gateway.shutdown_for_supervisor_exit().await;
+    }
+
     pub async fn choose_stack_operation(
         &self,
         operation_id: &str,

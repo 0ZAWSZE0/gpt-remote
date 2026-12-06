@@ -3,7 +3,7 @@ use crate::operations_contract::{
     StartupSettingEffect,
 };
 use crate::persistence::StateStore;
-use crate::task_scheduler::TaskSchedulerPort;
+use crate::task_scheduler::{TaskSchedulerPort, cleanup_retired_supervisor_task};
 use anyhow::Result;
 use std::sync::Arc;
 use std::time::Duration;
@@ -167,10 +167,9 @@ impl SettingsRuntime {
                     settings.log_retention_days
                 ),
             },
-            supervisor_login_start: startup_effect(
+            supervisor_login_start: retired_supervisor_startup_effect(
                 settings.supervisor_login_start,
                 self.supervisor_task.as_ref(),
-                "Service Supervisor",
             ),
             operations_app_login_start: startup_effect(
                 settings.operations_app_login_start,
@@ -178,6 +177,41 @@ impl SettingsRuntime {
                 "Operations App",
             ),
         }
+    }
+}
+
+fn retired_supervisor_startup_effect(
+    requested: bool,
+    task: Option<&Arc<dyn TaskSchedulerPort>>,
+) -> StartupSettingEffect {
+    if let Some(task) = task
+        && let Err(error) = cleanup_retired_supervisor_task(task.as_ref())
+    {
+        return StartupSettingEffect {
+            requested,
+            observed: None,
+            status: SettingEffectStatus::Failed,
+            message: format!(
+                "Service Supervisor login startup is retired, but the legacy task could not be cleaned up: {error:#}"
+            ),
+        };
+    }
+
+    StartupSettingEffect {
+        requested,
+        observed: Some(false),
+        status: if requested {
+            SettingEffectStatus::Unsupported
+        } else {
+            SettingEffectStatus::Applied
+        },
+        message: if requested {
+            "Service Supervisor login startup is retired; Service Supervisor lifecycle is bound to the Operations App."
+                .to_string()
+        } else {
+            "Service Supervisor login startup is retired and disabled; no credential is stored."
+                .to_string()
+        },
     }
 }
 

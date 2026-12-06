@@ -1,7 +1,11 @@
 import 'dart:io';
+import 'dart:math';
 
+import 'package:forui/forui.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:operations_protocol/operations_protocol.dart';
+
+import '../../theme/app_theme.dart';
 
 typedef SaveGatewayConfiguration = Future<void> Function(
   GatewayConfiguration configuration,
@@ -10,6 +14,9 @@ typedef SaveHostAgentConfiguration = Future<void> Function(
   HostAgentConfiguration configuration,
 );
 typedef SaveGlobalSettings = Future<void> Function(GlobalSettings settings);
+typedef SaveGatewayPassword = Future<void> Function({
+  required String newPassword,
+});
 typedef RollbackConfiguration = Future<void> Function(ServiceId serviceId);
 typedef RunNetworkReadinessCheck = Future<void> Function();
 
@@ -21,16 +28,17 @@ final class ConfigurationWorkspace extends StatelessWidget {
     required this.globalSettings,
     required this.networkReadiness,
     required this.checkingNetwork,
-    required this.networkError,
     required this.saving,
-    required this.error,
     required this.onSaveGateway,
     required this.onSaveHostAgent,
     required this.onSaveGlobalSettings,
     required this.onRunNetworkReadiness,
     required this.onRollback,
     this.focusedServiceId,
+    this.showServiceConfiguration = true,
     this.showGlobalSettings = true,
+    this.showNetworkReadiness = true,
+    this.showHeader = true,
   });
 
   final ServiceConfigurationState? gatewayConfiguration;
@@ -38,46 +46,53 @@ final class ConfigurationWorkspace extends StatelessWidget {
   final GlobalSettingsState? globalSettings;
   final NetworkReadinessState? networkReadiness;
   final bool checkingNetwork;
-  final String? networkError;
   final bool saving;
-  final String? error;
   final SaveGatewayConfiguration onSaveGateway;
   final SaveHostAgentConfiguration onSaveHostAgent;
   final SaveGlobalSettings onSaveGlobalSettings;
   final RunNetworkReadinessCheck onRunNetworkReadiness;
   final RollbackConfiguration onRollback;
   final ServiceId? focusedServiceId;
+  final bool showServiceConfiguration;
   final bool showGlobalSettings;
+  final bool showNetworkReadiness;
+  final bool showHeader;
 
   @override
   Widget build(BuildContext context) {
+    final theme = FTheme.of(context);
     final showGateway =
-        focusedServiceId == null || focusedServiceId == ServiceId.gateway;
+        showServiceConfiguration &&
+        (focusedServiceId == null || focusedServiceId == ServiceId.gateway);
     final showHostAgent =
-        focusedServiceId == null || focusedServiceId == ServiceId.hostAgent;
+        showServiceConfiguration &&
+        (focusedServiceId == null || focusedServiceId == ServiceId.hostAgent);
     final showNetwork =
-        focusedServiceId == null || focusedServiceId == ServiceId.gateway;
+        showNetworkReadiness &&
+        (focusedServiceId == null || focusedServiceId == ServiceId.gateway);
     final scope = switch (focusedServiceId) {
-      ServiceId.gateway => 'Gateway',
-      ServiceId.hostAgent => 'Host Agent',
+      ServiceId.gateway => '网关',
+      ServiceId.hostAgent => '本机助手',
       ServiceId.codexAppServer || null => null,
     };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        Text(
-          scope == null ? '配置与回滚' : '配置与回滚 · $scope',
-          style: Theme.of(context).textTheme.headlineSmall,
-        ),
-        const SizedBox(height: 6),
-        Text(
-          '只允许固定字段。保存会创建 Pending Configuration；重新启动后才整体应用并更新 Last Known Good。',
-          style: Theme.of(context).textTheme.bodyMedium
-              ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
-        ),
-        if (error case final message?) ...<Widget>[
-          const SizedBox(height: 14),
-          _ConfigurationError(message: message),
+        if (showHeader) ...<Widget>[
+          Text(
+            scope == null ? '配置与回滚' : '配置与回滚 · $scope',
+            style: theme.typography.display.sm.copyWith(
+              color: theme.colors.foreground,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '只允许固定字段。保存会创建 Pending Configuration；重新启动后才整体应用并更新 Last Known Good。',
+            style: theme.typography.body.md.copyWith(
+              color: theme.colors.mutedForeground,
+            ),
+          ),
         ],
         const SizedBox(height: 16),
         if (showGateway) ...<Widget>[
@@ -89,7 +104,7 @@ final class ConfigurationWorkspace extends StatelessWidget {
               onRollback: onRollback,
             )
           else
-            const _ConfigurationLoading(label: 'Gateway 配置加载中…'),
+            const _ConfigurationLoading(label: '网关配置加载中…'),
           const SizedBox(height: 14),
         ],
         if (showHostAgent) ...<Widget>[
@@ -101,7 +116,7 @@ final class ConfigurationWorkspace extends StatelessWidget {
               onRollback: onRollback,
             )
           else
-            const _ConfigurationLoading(label: 'Host Agent 配置加载中…'),
+            const _ConfigurationLoading(label: '本机助手配置加载中…'),
           const SizedBox(height: 14),
         ],
         if (showGlobalSettings) ...<Widget>[
@@ -119,7 +134,6 @@ final class ConfigurationWorkspace extends StatelessWidget {
           NetworkReadinessPanel(
             state: networkReadiness,
             checking: checkingNetwork,
-            error: networkError,
             lanAddress: globalSettings?.settings.lanAddress,
             onCheck: onRunNetworkReadiness,
           ),
@@ -191,8 +205,8 @@ final class _GatewayConfigurationEditorState
   @override
   Widget build(BuildContext context) {
     return _ConfigurationCard(
-      icon: Icons.dns_outlined,
-      title: 'Gateway',
+      icon: FLucideIcons.server,
+      title: '网关',
       serviceId: ServiceId.gateway,
       configuration: widget.configuration,
       saving: widget.saving,
@@ -200,15 +214,12 @@ final class _GatewayConfigurationEditorState
       formKey: _formKey,
       onSave: _save,
       fields: <Widget>[
-        TextFormField(
+        FTextFormField(
           key: const Key('gateway-port'),
-          controller: _port,
+          control: FTextFieldControl.managed(controller: _port),
           keyboardType: TextInputType.number,
-          decoration: const InputDecoration(
-            labelText: '端口',
-            helperText: '1-65535，仅允许固定 Gateway 端口',
-            border: OutlineInputBorder(),
-          ),
+          label: const Text('端口'),
+          description: const Text('1-65535，仅允许固定网关端口'),
           validator: (value) {
             final port = int.tryParse(value ?? '');
             if (port == null || port < 1 || port > 65535) {
@@ -218,14 +229,11 @@ final class _GatewayConfigurationEditorState
           },
         ),
         const SizedBox(height: 12),
-        TextFormField(
+        FTextFormField(
           key: const Key('gateway-data-directory'),
-          controller: _dataDirectory,
-          decoration: const InputDecoration(
-            labelText: '数据目录',
-            helperText: '必须是绝对路径；不能使用相对路径或 ..',
-            border: OutlineInputBorder(),
-          ),
+          control: FTextFieldControl.managed(controller: _dataDirectory),
+          label: const Text('数据目录'),
+          description: const Text('必须是绝对路径；不能使用相对路径或 ..'),
           validator: (value) {
             final path = value?.trim() ?? '';
             if (path.isEmpty) return '数据目录不能为空。';
@@ -320,8 +328,8 @@ final class _HostAgentConfigurationEditorState
   @override
   Widget build(BuildContext context) {
     return _ConfigurationCard(
-      icon: Icons.smart_toy_outlined,
-      title: 'Host Agent',
+      icon: FLucideIcons.bot,
+      title: '本机助手',
       serviceId: ServiceId.hostAgent,
       configuration: widget.configuration,
       saving: widget.saving,
@@ -329,15 +337,12 @@ final class _HostAgentConfigurationEditorState
       formKey: _formKey,
       onSave: _save,
       fields: <Widget>[
-        TextFormField(
+        FTextFormField(
           key: const Key('host-agent-display-name'),
-          controller: _displayName,
+          control: FTextFieldControl.managed(controller: _displayName),
           maxLength: 64,
-          decoration: const InputDecoration(
-            labelText: '显示名称',
-            helperText: '用于 Host Agent 在 Gateway 中展示的名称',
-            border: OutlineInputBorder(),
-          ),
+          label: const Text('显示名称'),
+          description: const Text('用于本机助手在网关中展示的名称'),
           validator: (value) {
             final name = value?.trim() ?? '';
             if (name.isEmpty) return '显示名称不能为空。';
@@ -348,15 +353,12 @@ final class _HostAgentConfigurationEditorState
             return null;
           },
         ),
-        const SizedBox(height: 8),
-        TextFormField(
+        const SizedBox(height: 12),
+        FTextFormField(
           key: const Key('host-agent-codex-path'),
-          controller: _codexPath,
-          decoration: const InputDecoration(
-            labelText: 'Codex CLI 路径',
-            helperText: '必须是绝对文件路径；Codex app-server 继承此值',
-            border: OutlineInputBorder(),
-          ),
+          control: FTextFieldControl.managed(controller: _codexPath),
+          label: const Text('Codex CLI 路径'),
+          description: const Text('必须是绝对文件路径；Codex 引擎继承此值'),
           validator: (value) {
             final path = value?.trim() ?? '';
             if (path.isEmpty) return 'Codex CLI 路径不能为空。';
@@ -440,13 +442,9 @@ final class _GlobalSettingsEditorState extends State<_GlobalSettingsEditor> {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      elevation: 0,
-      color: Theme.of(context).colorScheme.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
-      ),
+    final theme = FTheme.of(context);
+    final colors = theme.colors;
+    return FCard(
       child: Padding(
         padding: const EdgeInsets.all(20),
         child: Form(
@@ -456,18 +454,31 @@ final class _GlobalSettingsEditorState extends State<_GlobalSettingsEditor> {
             children: <Widget>[
               Row(
                 children: <Widget>[
-                  const Icon(Icons.tune),
+                  Icon(
+                    FLucideIcons.slidersHorizontal,
+                    size: 20,
+                    color: colors.foreground,
+                  ),
                   const SizedBox(width: 10),
-                  Text('全局运行设置', style: Theme.of(context).textTheme.titleLarge),
+                  Text(
+                    '全局运行设置',
+                    style: theme.typography.display.sm.copyWith(
+                      color: colors.foreground,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                   const Spacer(),
-                  Chip(label: Text('revision ${widget.state.revision}')),
+                  FBadge(
+                    variant: FBadgeVariant.secondary,
+                    child: Text('revision ${widget.state.revision}'),
+                  ),
                 ],
               ),
               const SizedBox(height: 8),
               Text(
                 '这些是热设置，不属于服务配置的 Pending / Last Known Good 指针。启动项只切换当前用户登录触发器；凭据不会保存，Network Readiness 只读。',
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                style: theme.typography.body.sm.copyWith(
+                  color: colors.mutedForeground,
                 ),
               ),
               const SizedBox(height: 16),
@@ -477,14 +488,13 @@ final class _GlobalSettingsEditorState extends State<_GlobalSettingsEditor> {
                 children: <Widget>[
                   SizedBox(
                     width: 220,
-                    child: TextFormField(
+                    child: FTextFormField(
                       key: const Key('health-interval-seconds'),
-                      controller: _healthInterval,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(
-                        labelText: '健康探测间隔（秒）',
-                        border: OutlineInputBorder(),
+                      control: FTextFieldControl.managed(
+                        controller: _healthInterval,
                       ),
+                      keyboardType: TextInputType.number,
+                      label: const Text('健康探测间隔（秒）'),
                       validator: (value) {
                         final interval = int.tryParse(value ?? '');
                         if (interval == null || interval < 5 || interval > 60) {
@@ -496,14 +506,13 @@ final class _GlobalSettingsEditorState extends State<_GlobalSettingsEditor> {
                   ),
                   SizedBox(
                     width: 220,
-                    child: TextFormField(
+                    child: FTextFormField(
                       key: const Key('log-retention-days'),
-                      controller: _logRetention,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(
-                        labelText: '日志保留（天）',
-                        border: OutlineInputBorder(),
+                      control: FTextFieldControl.managed(
+                        controller: _logRetention,
                       ),
+                      keyboardType: TextInputType.number,
+                      label: const Text('日志保留（天）'),
                       validator: (value) {
                         final days = int.tryParse(value ?? '');
                         if (days == null || days < 1 || days > 7) {
@@ -515,50 +524,39 @@ final class _GlobalSettingsEditorState extends State<_GlobalSettingsEditor> {
                   ),
                   SizedBox(
                     width: 260,
-                    child: TextFormField(
+                    child: FTextFormField(
                       key: const Key('lan-address'),
-                      controller: _lanAddress,
-                      decoration: const InputDecoration(
-                        labelText: 'RFC1918 LAN 地址（可留空）',
-                        helperText: '例如 192.168.1.20；不接受公网地址',
-                        border: OutlineInputBorder(),
+                      control: FTextFieldControl.managed(
+                        controller: _lanAddress,
                       ),
+                      label: const Text('RFC1918 LAN 地址（可留空）'),
+                      description: const Text('例如 192.168.1.20；不接受公网地址'),
                       validator: _validateLanAddress,
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
-              CheckboxListTile(
-                key: const Key('supervisor-login-start'),
-                value: _supervisorLoginStart,
-                onChanged: (value) {
-                  setState(() => _supervisorLoginStart = value ?? false);
-                },
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Supervisor 登录后自动启动'),
-                subtitle: const Text('切换固定当前用户任务的登录触发器；不会保存 Windows 密码。'),
-              ),
-              CheckboxListTile(
+              const SizedBox(height: 14),
+              FCheckbox(
                 key: const Key('operations-app-login-start'),
                 value: _operationsAppLoginStart,
-                onChanged: (value) {
-                  setState(() => _operationsAppLoginStart = value ?? false);
+                onChange: (value) {
+                  setState(() => _operationsAppLoginStart = value);
                 },
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Operations App 登录后启动（可选）'),
-                subtitle: const Text('默认关闭；启用时同样只切换登录触发器。'),
+                label: const Text('Operations App 登录后启动（可选）'),
+                description: const Text('默认关闭；启用时同样只切换登录触发器。'),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 14),
               _SettingsEffects(effects: widget.state.effects),
-              const SizedBox(height: 10),
+              const SizedBox(height: 14),
               Align(
                 alignment: Alignment.centerRight,
-                child: FilledButton.icon(
+                child: FButton(
                   key: const Key('save-global-settings'),
-                  onPressed: widget.saving ? null : _save,
-                  icon: const Icon(Icons.save_outlined),
-                  label: const Text('保存全局设置'),
+                  mainAxisSize: MainAxisSize.min,
+                  onPress: widget.saving ? null : _save,
+                  prefix: const Icon(FLucideIcons.save),
+                  child: const Text('保存全局设置'),
                 ),
               ),
             ],
@@ -605,17 +603,20 @@ final class _SettingsEffects extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(14),
-      ),
+    final theme = FTheme.of(context);
+    return FCard(
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            Text('设置效果', style: Theme.of(context).textTheme.titleSmall),
+            Text(
+              '设置效果',
+              style: theme.typography.body.sm.copyWith(
+                color: theme.colors.foreground,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
             const SizedBox(height: 10),
             Wrap(
               spacing: 10,
@@ -630,18 +631,6 @@ final class _SettingsEffects extends StatelessWidget {
                   label: '日志保留',
                   status: effects.logRetention.status,
                   detail: effects.logRetention.message,
-                ),
-                _EffectBadge(
-                  label: 'Supervisor 启动',
-                  status: effects.supervisorLoginStart.status,
-                  detail:
-                      '请求 ${effects.supervisorLoginStart.requested ? '启用' : '禁用'}'
-                      '；观察 ${effects.supervisorLoginStart.observed == null
-                          ? '未知'
-                          : effects.supervisorLoginStart.observed!
-                          ? '启用'
-                          : '禁用'}。'
-                      '${effects.supervisorLoginStart.message}',
                 ),
                 _EffectBadge(
                   label: 'App 启动',
@@ -664,6 +653,180 @@ final class _SettingsEffects extends StatelessWidget {
   }
 }
 
+final class GatewayPasswordCard extends StatefulWidget {
+  const GatewayPasswordCard({
+    super.key,
+    required this.state,
+    required this.saving,
+    required this.onSave,
+  });
+
+  final GatewayPasswordStatus state;
+  final bool saving;
+  final SaveGatewayPassword onSave;
+
+  @override
+  State<GatewayPasswordCard> createState() => _GatewayPasswordCardState();
+}
+
+String generateStrongPassword({Random? random}) {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '!@#%^&*()-_=+?';
+  const all = '$upper$lower$digits$symbols';
+  const length = 24;
+  final source = random ?? Random.secure();
+  String pick(String values) => values[source.nextInt(values.length)];
+  final characters = <String>[
+    pick(upper),
+    pick(lower),
+    pick(digits),
+    pick(symbols),
+  ];
+  while (characters.length < length) {
+    characters.add(pick(all));
+  }
+  characters.shuffle(source);
+  return characters.join();
+}
+
+final class _GatewayPasswordCardState extends State<GatewayPasswordCard> {
+  final _formKey = GlobalKey<FormState>();
+  final _newPassword = TextEditingController();
+  bool _revealNew = false;
+  bool _generatedInitialPassword = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _generateInitialPasswordIfNeeded();
+  }
+
+  @override
+  void didUpdateWidget(covariant GatewayPasswordCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _generateInitialPasswordIfNeeded();
+  }
+
+  void _generateInitialPasswordIfNeeded() {
+    if (_generatedInitialPassword || _newPassword.text.isNotEmpty) {
+      return;
+    }
+    if (widget.state.password case final password?) {
+      _newPassword.text = password;
+      _generatedInitialPassword = true;
+      return;
+    }
+    _newPassword.text = generateStrongPassword();
+    _generatedInitialPassword = true;
+  }
+
+  @override
+  void dispose() {
+    _newPassword.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (!_formKey.currentState!.validate()) return;
+    await widget.onSave(newPassword: _newPassword.text);
+  }
+
+  void _resetPassword() {
+    final password = generateStrongPassword();
+    setState(() {
+      _newPassword.value = TextEditingValue(
+        text: password,
+        selection: TextSelection.collapsed(offset: password.length),
+      );
+    });
+    _formKey.currentState?.validate();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = FTheme.of(context);
+    return FCard(
+      key: const Key('gateway-password-card'),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Form(
+          key: _formKey,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: <Widget>[
+              Icon(
+                FLucideIcons.lock,
+                size: 18,
+                color: theme.colors.mutedForeground,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '网页密码',
+                style: theme.typography.body.md.copyWith(
+                  color: theme.colors.foreground,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: FTextFormField(
+                  key: const Key('gateway-new-password'),
+                  control: FTextFieldControl.managed(controller: _newPassword),
+                  obscureText: !_revealNew,
+                  enableSuggestions: false,
+                  autocorrect: false,
+                  autofillHints: const <String>[AutofillHints.newPassword],
+                  hint: '输入密码',
+                  suffixBuilder: (context, style, states) => FButton.icon(
+                    key: const Key('toggle-gateway-password-visibility'),
+                    variant: FButtonVariant.ghost,
+                    onPress: () {
+                      setState(() => _revealNew = !_revealNew);
+                    },
+                    child: Icon(
+                      _revealNew ? FLucideIcons.eyeOff : FLucideIcons.eye,
+                      size: 18,
+                    ),
+                  ),
+                  validator: (value) {
+                    if (value == null || value.isEmpty) {
+                      return '请输入密码。';
+                    }
+                    if (value.length < 8) {
+                      return '密码至少需要 8 个字符。';
+                    }
+                    if (value.length > 256) {
+                      return '密码不能超过 256 个字符。';
+                    }
+                    return null;
+                  },
+                ),
+              ),
+              const SizedBox(width: 10),
+              FButton(
+                key: const Key('reset-gateway-password'),
+                variant: FButtonVariant.outline,
+                mainAxisSize: MainAxisSize.min,
+                onPress: widget.saving ? null : _resetPassword,
+                child: const Text('重置密码'),
+              ),
+              const SizedBox(width: 8),
+              FButton(
+                key: const Key('save-gateway-password'),
+                mainAxisSize: MainAxisSize.min,
+                onPress: widget.saving ? null : _save,
+                child: Text(widget.saving ? '保存中…' : '保存'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 final class _EffectBadge extends StatelessWidget {
   const _EffectBadge({
     required this.label,
@@ -677,15 +840,17 @@ final class _EffectBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = FTheme.of(context);
+    final statusColors = theme.statusColors;
     final color = switch (status) {
-      SettingEffectStatus.applied => Colors.green.shade700,
-      SettingEffectStatus.failed => Theme.of(context).colorScheme.error,
-      SettingEffectStatus.unsupported => Theme.of(context).colorScheme.tertiary,
+      SettingEffectStatus.applied => statusColors.running,
+      SettingEffectStatus.failed => statusColors.stopped,
+      SettingEffectStatus.unsupported => statusColors.degraded,
     };
     final icon = switch (status) {
-      SettingEffectStatus.applied => Icons.check_circle_outline,
-      SettingEffectStatus.failed => Icons.error_outline,
-      SettingEffectStatus.unsupported => Icons.info_outline,
+      SettingEffectStatus.applied => FLucideIcons.circleCheck,
+      SettingEffectStatus.failed => FLucideIcons.circleAlert,
+      SettingEffectStatus.unsupported => FLucideIcons.info,
     };
     final labelText = switch (status) {
       SettingEffectStatus.applied => '已应用',
@@ -705,11 +870,18 @@ final class _EffectBadge extends StatelessWidget {
               children: <Widget>[
                 Text(
                   '$label · $labelText',
-                  style: Theme.of(context).textTheme.labelLarge
-                      ?.copyWith(color: color, fontWeight: FontWeight.w700),
+                  style: theme.typography.body.sm.copyWith(
+                    color: color,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
                 const SizedBox(height: 2),
-                Text(detail, style: Theme.of(context).textTheme.bodySmall),
+                Text(
+                  detail,
+                  style: theme.typography.body.xs.copyWith(
+                    color: theme.colors.mutedForeground,
+                  ),
+                ),
               ],
             ),
           ),
@@ -724,28 +896,22 @@ final class NetworkReadinessPanel extends StatelessWidget {
     super.key,
     required this.state,
     required this.checking,
-    required this.error,
     required this.lanAddress,
     required this.onCheck,
   });
 
   final NetworkReadinessState? state;
   final bool checking;
-  final String? error;
   final String? lanAddress;
   final RunNetworkReadinessCheck onCheck;
 
   @override
   Widget build(BuildContext context) {
+    final theme = FTheme.of(context);
+    final colors = theme.colors;
     final report = state?.result;
     final addressConfigured = lanAddress != null && lanAddress!.isNotEmpty;
-    return Card(
-      elevation: 0,
-      color: Theme.of(context).colorScheme.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
-      ),
+    return FCard(
       child: Padding(
         padding: const EdgeInsets.all(20),
         child: Column(
@@ -753,7 +919,7 @@ final class NetworkReadinessPanel extends StatelessWidget {
           children: <Widget>[
             Row(
               children: <Widget>[
-                const Icon(Icons.lan_outlined),
+                Icon(FLucideIcons.network, size: 20, color: colors.foreground),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
@@ -761,59 +927,59 @@ final class NetworkReadinessPanel extends StatelessWidget {
                     children: <Widget>[
                       Text(
                         'Network Readiness（只读）',
-                        style: Theme.of(context).textTheme.titleLarge,
+                        style: theme.typography.display.sm.copyWith(
+                          color: colors.foreground,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                       const SizedBox(height: 3),
                       Text(
                         '使用已保存的明确 LAN 地址执行现有预检；不猜测网卡，不修改防火墙，不自动提权。',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        style: theme.typography.body.sm.copyWith(
+                          color: colors.mutedForeground,
                         ),
                       ),
                     ],
                   ),
                 ),
                 const SizedBox(width: 12),
-                FilledButton.tonalIcon(
+                FButton(
                   key: const Key('run-network-readiness'),
-                  onPressed: addressConfigured && !checking ? onCheck : null,
-                  icon: checking
-                      ? const SizedBox.square(
-                          dimension: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                  variant: FButtonVariant.secondary,
+                  mainAxisSize: MainAxisSize.min,
+                  onPress: addressConfigured && !checking ? onCheck : null,
+                  prefix: checking
+                      ? const FCircularProgress(
+                          size: FCircularProgressSizeVariant.sm,
                         )
-                      : const Icon(Icons.play_arrow_outlined),
-                  label: Text(checking ? '检查中…' : '运行检查'),
+                      : const Icon(FLucideIcons.play),
+                  child: Text(checking ? '检查中…' : '运行检查'),
                 ),
               ],
             ),
             if (!addressConfigured) ...<Widget>[
               const SizedBox(height: 12),
-              Text(
-                '先在全局设置中填写并保存一个明确的 RFC1918 LAN 地址。',
-                style: TextStyle(color: Theme.of(context).colorScheme.tertiary),
+              FAlert(
+                icon: const Icon(FLucideIcons.info),
+                title: const Text('先在全局设置中填写并保存一个明确的 RFC1918 LAN 地址。'),
               ),
-            ],
-            if (error case final message?) ...<Widget>[
-              const SizedBox(height: 12),
-              _ConfigurationError(message: message),
             ],
             if (state?.stale == true) ...<Widget>[
               const SizedBox(height: 12),
-              Text(
-                '输入已变化：当前 LAN 地址或 Gateway 端口与最近结果不同。请重新运行检查。',
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: Theme.of(context).colorScheme.tertiary,
-                  fontWeight: FontWeight.w600,
+              FAlert(
+                icon: Icon(
+                  FLucideIcons.triangleAlert,
+                  color: theme.statusColors.degraded,
                 ),
+                title: const Text('输入已变化：当前 LAN 地址或网关端口与最近结果不同。请重新运行检查。'),
               ),
             ],
             if (report == null) ...<Widget>[
               const SizedBox(height: 12),
               Text(
                 '尚无 Network Readiness 结果。',
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                style: theme.typography.body.md.copyWith(
+                  color: colors.mutedForeground,
                 ),
               ),
             ] else ...<Widget>[
@@ -839,6 +1005,7 @@ final class _NetworkOverallBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = FTheme.of(context);
     final label = switch (report.overall) {
       NetworkReadinessOverall.pass => 'PASS',
       NetworkReadinessOverall.partial => 'PARTIAL EVIDENCE',
@@ -848,44 +1015,27 @@ final class _NetworkOverallBanner extends StatelessWidget {
     };
     final color = _networkOverallColor(context, report.overall);
     final icon = switch (report.overall) {
-      NetworkReadinessOverall.pass => Icons.verified_outlined,
-      NetworkReadinessOverall.partial => Icons.incomplete_circle_outlined,
+      NetworkReadinessOverall.pass => FLucideIcons.shieldCheck,
+      NetworkReadinessOverall.partial => FLucideIcons.circleDashed,
       NetworkReadinessOverall.insufficientPrivileges =>
-        Icons.admin_panel_settings_outlined,
-      NetworkReadinessOverall.fail => Icons.cancel_outlined,
+        FLucideIcons.shieldAlert,
+      NetworkReadinessOverall.fail => FLucideIcons.circleX,
     };
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.10),
-        border: Border.all(color: color),
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Row(
-          children: <Widget>[
-            Icon(icon, color: color),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    label,
-                    style: Theme.of(context).textTheme.titleMedium
-                        ?.copyWith(color: color, fontWeight: FontWeight.w800),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    '检查时间 ${report.checkedAt} · 权限 '
-                    '${report.privilege == NetworkReadinessPrivilege.elevated ? 'elevated' : 'standard'}',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ],
-              ),
-            ),
-          ],
+    return FAlert(
+      variant: report.overall == NetworkReadinessOverall.fail
+          ? FAlertVariant.destructive
+          : FAlertVariant.primary,
+      icon: Icon(icon, color: color),
+      title: Text(
+        label,
+        style: theme.typography.body.md.copyWith(
+          color: color,
+          fontWeight: FontWeight.w800,
         ),
+      ),
+      subtitle: Text(
+        '检查时间 ${report.checkedAt} · 权限 '
+        '${report.privilege == NetworkReadinessPrivilege.elevated ? 'elevated' : 'standard'}',
       ),
     );
   }
@@ -898,6 +1048,8 @@ final class _NetworkCheckTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = FTheme.of(context);
+    final colors = theme.colors;
     final color = _networkCheckColor(context, check.status);
     final label = switch (check.status) {
       NetworkReadinessCheckStatus.pass => 'PASS',
@@ -906,12 +1058,7 @@ final class _NetworkCheckTile extends StatelessWidget {
         'INSUFFICIENT_PRIVILEGES',
       NetworkReadinessCheckStatus.fail => 'FAIL',
     };
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
-      ),
+    return FCard(
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
@@ -933,40 +1080,51 @@ final class _NetworkCheckTile extends StatelessWidget {
                 Expanded(
                   child: Text(
                     '${check.id} · $label',
-                    style: Theme.of(context).textTheme.labelLarge
-                        ?.copyWith(color: color, fontWeight: FontWeight.w700),
+                    style: theme.typography.body.sm.copyWith(
+                      color: color,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
                 if (check.failureCategory case final category?)
                   Text(
                     category.wireValue,
-                    style: Theme.of(context).textTheme.labelSmall
-                        ?.copyWith(color: color),
+                    style: theme.typography.body.xs.copyWith(color: color),
                   ),
               ],
             ),
             const SizedBox(height: 5),
-            Text(check.summary),
+            Text(
+              check.summary,
+              style: theme.typography.body.md.copyWith(
+                color: colors.foreground,
+              ),
+            ),
             for (final action in check.nextActions) ...<Widget>[
               const SizedBox(height: 8),
               Text(
                 'Next: ${action.text}',
-                style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(fontWeight: FontWeight.w600),
+                style: theme.typography.body.sm.copyWith(
+                  color: colors.foreground,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
               if (action.command case final command?) ...<Widget>[
                 const SizedBox(height: 4),
                 SelectableText(
                   command,
-                  style: Theme.of(context).textTheme.bodySmall
-                      ?.copyWith(fontFamily: 'NotoSansSC'),
+                  style: theme.typography.body.sm.copyWith(
+                    fontFamily: 'NotoSansSC',
+                    color: colors.foreground,
+                  ),
                 ),
               ],
               if (action.requiresElevation)
                 Text(
                   '需要手动在管理员 PowerShell 中执行；应用不会自动提权。',
-                  style: Theme.of(context).textTheme.bodySmall
-                      ?.copyWith(color: Theme.of(context).colorScheme.tertiary),
+                  style: theme.typography.body.sm.copyWith(
+                    color: theme.statusColors.degraded,
+                  ),
                 ),
             ],
           ],
@@ -980,11 +1138,12 @@ Color _networkOverallColor(
   BuildContext context,
   NetworkReadinessOverall overall,
 ) {
+  final statusColors = FTheme.of(context).statusColors;
   return switch (overall) {
-    NetworkReadinessOverall.pass => Colors.green.shade700,
-    NetworkReadinessOverall.partial => Colors.orange.shade800,
-    NetworkReadinessOverall.insufficientPrivileges => Colors.orange.shade900,
-    NetworkReadinessOverall.fail => Theme.of(context).colorScheme.error,
+    NetworkReadinessOverall.pass => statusColors.running,
+    NetworkReadinessOverall.partial => statusColors.degraded,
+    NetworkReadinessOverall.insufficientPrivileges => statusColors.degraded,
+    NetworkReadinessOverall.fail => statusColors.stopped,
   };
 }
 
@@ -992,12 +1151,12 @@ Color _networkCheckColor(
   BuildContext context,
   NetworkReadinessCheckStatus status,
 ) {
+  final statusColors = FTheme.of(context).statusColors;
   return switch (status) {
-    NetworkReadinessCheckStatus.pass => Colors.green.shade700,
-    NetworkReadinessCheckStatus.partial => Colors.orange.shade800,
-    NetworkReadinessCheckStatus.insufficientPrivileges =>
-      Colors.orange.shade900,
-    NetworkReadinessCheckStatus.fail => Theme.of(context).colorScheme.error,
+    NetworkReadinessCheckStatus.pass => statusColors.running,
+    NetworkReadinessCheckStatus.partial => statusColors.degraded,
+    NetworkReadinessCheckStatus.insufficientPrivileges => statusColors.degraded,
+    NetworkReadinessCheckStatus.fail => statusColors.stopped,
   };
 }
 
@@ -1026,15 +1185,11 @@ final class _ConfigurationCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = FTheme.of(context);
+    final colors = theme.colors;
+    final statusColors = theme.statusColors;
     final wire = serviceId.wireValue;
-    return Card(
-      elevation: 0,
-      color: scheme.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: BorderSide(color: scheme.outlineVariant),
-      ),
+    return FCard(
       child: Padding(
         padding: const EdgeInsets.all(20),
         child: Form(
@@ -1044,15 +1199,32 @@ final class _ConfigurationCard extends StatelessWidget {
             children: <Widget>[
               Row(
                 children: <Widget>[
-                  Icon(icon),
+                  Icon(icon, size: 20, color: colors.foreground),
                   const SizedBox(width: 10),
-                  Text(title, style: Theme.of(context).textTheme.titleLarge),
+                  Text(
+                    title,
+                    style: theme.typography.display.sm.copyWith(
+                      color: colors.foreground,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                   const Spacer(),
                   if (configuration.restartRequired)
-                    Chip(
+                    FBadge(
                       key: Key('restart-required-$wire'),
-                      avatar: const Icon(Icons.restart_alt, size: 16),
-                      label: const Text('重启后生效'),
+                      variant: FBadgeVariant.outline,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Icon(
+                            FLucideIcons.rotateCw,
+                            size: 14,
+                            color: colors.foreground,
+                          ),
+                          const SizedBox(width: 6),
+                          const Text('重启后生效'),
+                        ],
+                      ),
                     ),
                 ],
               ),
@@ -1065,68 +1237,53 @@ final class _ConfigurationCard extends StatelessWidget {
                     key: Key('configuration-applied-$wire'),
                     label: '已应用',
                     revision: configuration.applied,
-                    color: scheme.primary,
+                    color: statusColors.info,
                   ),
                   _RevisionBadge(
                     key: Key('configuration-pending-$wire'),
                     label: 'Pending',
                     revision: configuration.pending,
-                    color: scheme.tertiary,
+                    color: statusColors.degraded,
                   ),
                   _RevisionBadge(
                     key: Key('configuration-lkg-$wire'),
                     label: 'Last Known Good',
                     revision: configuration.lastKnownGood,
-                    color: scheme.secondary,
+                    color: statusColors.running,
                   ),
                 ],
               ),
               if (configuration.failedAttempt case final attempt?) ...<Widget>[
                 const SizedBox(height: 12),
-                Container(
+                FAlert(
                   key: Key('configuration-failed-attempt-$wire'),
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: scheme.errorContainer.withValues(alpha: 0.65),
-                    borderRadius: BorderRadius.circular(12),
+                  variant: FAlertVariant.destructive,
+                  icon: const Icon(FLucideIcons.circleAlert),
+                  title: Text(
+                    attempt.status == ConfigurationAttemptStatus.failed
+                        ? '失败尝试 revision ${attempt.revisionId}'
+                        : '最近尝试 revision ${attempt.revisionId}：${attempt.status.wireValue}',
                   ),
-                  child: Row(
+                  subtitle: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Icon(Icons.error_outline, color: scheme.onErrorContainer),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(
-                              attempt.status ==
-                                      ConfigurationAttemptStatus.failed
-                                  ? '失败尝试 revision ${attempt.revisionId}'
-                                  : '最近尝试 revision ${attempt.revisionId}：${attempt.status.wireValue}',
-                              style: TextStyle(
-                                color: scheme.onErrorContainer,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              attempt.failureCategory?.wireValue ??
-                                  attempt.message,
-                              style: TextStyle(color: scheme.onErrorContainer),
-                            ),
-                          ],
-                        ),
+                      Text(
+                        attempt.failureCategory?.wireValue ?? attempt.message,
                       ),
-                      if (configuration.rollbackAvailable)
-                        OutlinedButton.icon(
+                      if (configuration.rollbackAvailable) ...<Widget>[
+                        const SizedBox(height: 10),
+                        FButton(
                           key: Key('rollback-$wire'),
-                          onPressed: saving
+                          variant: FButtonVariant.outline,
+                          size: FButtonSizeVariant.sm,
+                          mainAxisSize: MainAxisSize.min,
+                          onPress: saving
                               ? null
                               : () => _confirmRollback(context),
-                          icon: const Icon(Icons.undo),
-                          label: const Text('回滚并重启'),
+                          prefix: const Icon(FLucideIcons.undo2),
+                          child: const Text('回滚并重启'),
                         ),
+                      ],
                     ],
                   ),
                 ),
@@ -1136,11 +1293,12 @@ final class _ConfigurationCard extends StatelessWidget {
               const SizedBox(height: 14),
               Align(
                 alignment: Alignment.centerRight,
-                child: FilledButton.icon(
+                child: FButton(
                   key: Key('save-$wire-configuration'),
-                  onPressed: saving ? null : onSave,
-                  icon: const Icon(Icons.save_outlined),
-                  label: const Text('保存为 Pending Configuration'),
+                  mainAxisSize: MainAxisSize.min,
+                  onPress: saving ? null : onSave,
+                  prefix: const Icon(FLucideIcons.save),
+                  child: const Text('保存为 Pending Configuration'),
                 ),
               ),
             ],
@@ -1151,24 +1309,45 @@ final class _ConfigurationCard extends StatelessWidget {
   }
 
   Future<void> _confirmRollback(BuildContext context) async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showFDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text('回滚并重启 $title？'),
-        content: const Text(
-          '将使用 Last Known Good Configuration 重新启动。失败的健康尝试不会自动回滚；此操作需要你明确确认。',
+      builder: (context, style, animation) => FDialog(
+        animation: animation,
+        builder: (context, style) => Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text('回滚并重启 $title？', style: style.titleTextStyle),
+              const SizedBox(height: 8),
+              Text(
+                '将使用 Last Known Good Configuration 重新启动。失败的健康尝试不会自动回滚；此操作需要你明确确认。',
+                style: style.bodyTextStyle,
+              ),
+              const SizedBox(height: 18),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: <Widget>[
+                  FButton(
+                    variant: FButtonVariant.outline,
+                    mainAxisSize: MainAxisSize.min,
+                    onPress: () => Navigator.of(context).pop(false),
+                    child: const Text('取消'),
+                  ),
+                  const SizedBox(width: 8),
+                  FButton(
+                    key: const Key('confirm-configuration-rollback'),
+                    variant: FButtonVariant.destructive,
+                    mainAxisSize: MainAxisSize.min,
+                    onPress: () => Navigator.of(context).pop(true),
+                    child: const Text('确认回滚并重启'),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            key: const Key('confirm-configuration-rollback'),
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('确认回滚并重启'),
-          ),
-        ],
       ),
     );
     if (confirmed == true && context.mounted) {
@@ -1198,34 +1377,9 @@ final class _RevisionBadge extends StatelessWidget {
         : hostAgent != null
         ? 'r${revision!.revisionId} · ${hostAgent.displayName}'
         : '无';
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.1),
-        border: Border.all(color: color.withValues(alpha: 0.35)),
-        borderRadius: BorderRadius.circular(12),
-      ),
+    return FBadge(
+      variant: FBadgeVariant.outline,
       child: Text('$label：$detail'),
-    );
-  }
-}
-
-final class _ConfigurationError extends StatelessWidget {
-  const _ConfigurationError({required this.message});
-
-  final String message;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      key: const Key('configuration-error'),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: scheme.errorContainer,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Text(message, style: TextStyle(color: scheme.onErrorContainer)),
     );
   }
 }
@@ -1237,19 +1391,20 @@ final class _ConfigurationLoading extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      elevation: 0,
+    final theme = FTheme.of(context);
+    return FCard(
       child: Padding(
         padding: const EdgeInsets.all(20),
         child: Row(
           children: <Widget>[
-            const SizedBox(
-              width: 18,
-              height: 18,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            ),
+            const FCircularProgress(size: FCircularProgressSizeVariant.sm),
             const SizedBox(width: 12),
-            Text(label),
+            Text(
+              label,
+              style: theme.typography.body.md.copyWith(
+                color: theme.colors.mutedForeground,
+              ),
+            ),
           ],
         ),
       ),
